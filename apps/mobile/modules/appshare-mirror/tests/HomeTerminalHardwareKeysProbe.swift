@@ -45,6 +45,11 @@ private struct HomeTerminalHardwareKeysProbe {
     expect(sequence(.up, [.shift, .alternate, .control]) == "\u{1B}[1;8A")
     expect(sequence(.left, .control) == "\u{1B}[1;5D")
     expect(sequence(.right, .alternate) == "\u{1B}[1;3C")
+    // DECCKM: application cursor keys use SS3 for a plain arrow only; a
+    // modified arrow keeps CSI 1;<mod> in either mode.
+    expect(sequence(.up, cursorKeysApplication: true) == "\u{1B}OA")
+    expect(sequence(.left, cursorKeysApplication: true) == "\u{1B}OD")
+    expect(sequence(.up, .control, cursorKeysApplication: true) == "\u{1B}[1;5A")
 
     // Tab and its back-tab; Escape; the hardware Forward Delete.
     expect(sequence(.tab) == "\t")
@@ -73,23 +78,35 @@ private struct HomeTerminalHardwareKeysProbe {
       view.contains("HomeTerminalHardwareKeys.combos.map"),
       "the UIKeyCommands must come from the shared table")
     expect(
-      view.contains("HomeTerminalHardwareKeys.sequence(for: combo)"),
+      view.contains("HomeTerminalHardwareKeys.sequence("),
       "a delivered hardware key must use the shared mapping")
     expect(
       view.contains("commands.append(command(\"v\", .command))"),
       "only the paste chord is captured beyond the table")
+    let pasteBranch = "if input == \"v\", command.modifierFlags.contains(.command)"
+    let commandGuard = "guard !command.modifierFlags.contains(.command) else { return }"
+    expect(view.contains(pasteBranch), "Cmd+V must be claimed explicitly")
     expect(
-      view.contains("guard !command.modifierFlags.contains(.command) else { return }"),
+      view.contains(commandGuard),
       "a delivered Cmd chord must be refused, not encoded as its bare key")
+    if let pasteRange = view.range(of: pasteBranch), let guardRange = view.range(of: commandGuard) {
+      expect(pasteRange.lowerBound < guardRange.lowerBound, "paste runs before the Cmd refusal")
+      expect(
+        view[pasteRange.upperBound..<guardRange.lowerBound].contains("onPaste?()"),
+        "Cmd+V reaches the native paste instead of being dropped")
+    }
     print(
       "PASS home terminal hardware keys: ctrl letters and symbols, modified arrows, no dead row")
   }
 
   private static func sequence(
     _ key: HomeTerminalHardwareKeys.Key,
-    _ modifiers: HomeTerminalHardwareKeys.Modifiers = []
+    _ modifiers: HomeTerminalHardwareKeys.Modifiers = [],
+    cursorKeysApplication: Bool = false
   ) -> String? {
-    HomeTerminalHardwareKeys.sequence(for: .init(key: key, modifiers: modifiers))
+    HomeTerminalHardwareKeys.sequence(
+      for: .init(key: key, modifiers: modifiers),
+      cursorKeysApplication: cursorKeysApplication)
   }
 
   private static func expect(_ condition: Bool, _ message: @autoclosure () -> String = "") {

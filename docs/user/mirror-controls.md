@@ -1,0 +1,45 @@
+# Mirror controls
+
+Watch the Mac's shared screen from your phone. The controls live in reserved bands around the picture — never on top of it — so the Mac's screen stays fully visible inside its frame.
+
+## Top bar
+
+One row across the top: the **display name** (opens the window chooser), **Disconnect**, an **input mode** toggle when the screen offers one, the **keyboard** button, **help**, and **more options**.
+
+- The **display name** opens the window chooser, so you can switch which shared window or display you're watching.
+- **×** ends the session. It asks you to confirm first — backing out of the confirmation leaves the share running.
+- The **keyboard** button shows or hides the keyboard.
+- **?** opens the gesture cheat sheet for the input mode you're using.
+- **⋯** opens the overflow menu below.
+
+## Overflow menu (⋯)
+
+One anchored panel, never a centered dialog. Every row shows its current value; direct toggles and radio rows carry a checkmark, and rows with more options carry a chevron into a submenu that replaces the panel — the **Back** header steps out one level.
+
+- **Window** — switch which shared window or display you're watching.
+- **Spaces** — jump to another Space on the Mac.
+- **Keys** — turn the key strip on or off.
+- **Gestures & help** — open the gesture cheat sheet.
+- **Input** — **Trackpad** (slide to move the Mac pointer, tap to click) or **Direct Touch** (tap where you point).
+- **Mac audio** / **Phone mic for Codex** — where offered, turn the Mac's audio into your phone or your phone's mic into a Codex input.
+- **Gather windows on Match** — pull the Mac's windows onto the display you're watching.
+- **Scaling** — **Fit** the whole picture inside its frame, **Fill screen**, or **Reset zoom**.
+- **Split at fold** — on a folding phone bent like a laptop, split the layout at the crease or keep everything on one half.
+- **Quality**, **Frame rate**, **Resolution** — how sharp and how smooth the picture is. Frame rate is for screen shares; Auto lets the Mac decide.
+
+## Bottom corners
+
+- The **keyboard** button sits in the bottom-right corner: show or hide the keyboard. On very short landscape screens it moves up into the top bar.
+- The **clipboard** button sits in the bottom-left corner whenever clipboard send is available. If the corner is empty, the Mac side doesn't offer it — there is never a dead button.
+
+## Duo rail
+
+On a folding iPhone opened like a book, the controls move into a slim rail along one edge instead of a top bar: Disconnect, the display, input mode, help, more options and the keyboard. Drag the handle (or tap it) to dock the rail at the right edge or along the bottom.
+
+## Key strip
+
+**Keys** in the overflow menu adds a scrollable key row that docks above the keyboard: modifiers (Cmd, Ctrl, Option, Shift), Esc, Tab, arrows, Return, Home/End, Page Up/Down and Forward Delete. A latched modifier applies to the next key only. The strip's hide button stays pinned at the right, and it only appears when there is room for it.
+
+## Gestures
+
+Open **?** any time for the cheat sheet. With **Trackpad**: slide to move the Mac pointer, tap to click, two-finger tap to right-click, two-finger drag to scroll, pinch for a local zoom (double-tap resets it). With **Direct Touch**: tap clicks where you point, and touch-and-hold drags.

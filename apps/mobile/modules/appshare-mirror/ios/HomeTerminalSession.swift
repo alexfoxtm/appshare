@@ -104,6 +104,9 @@ final class HomeTerminalSession {
   // episode, so a chunk still queued in the link can never commit after resume.
   private var inputFence = HomeTerminalInputFence()
   private var pendingInput = HomeTerminalPendingInput()
+  // The opened/closed state of bracketed pastes, so a suspension can restore
+  // the program's paste mode instead of leaving it waiting for a closer.
+  private var pasteTracker = HomeTerminalPaste.Tracker()
   private var pendingResize: HomeTerminalGrid?
   private var lastSentGrid: HomeTerminalGrid?
   private var inFlightResize: HomeTerminalGrid?
@@ -179,6 +182,53 @@ final class HomeTerminalSession {
     enqueue(data, isReply: false)
   }
 
+  enum PasteOutcome: Equatable {
+    case sent
+    /// Not now: covered, suspended, ended, replaced or detached.
+    case refused
+    /// Over the Mac's safe waiting-input bound: nothing was queued.
+    case tooLong
+  }
+
+  /// Bytes already queued for the Mac, counted against the paste cap.
+  var pendingInputBytes: Int { pendingInput.bytes }
+
+  /// One encoded paste as ordinary fenced user input. It never takes the
+  /// fatal queue path: a paste that does not fit the 32 KiB Mac bound is
+  /// refused whole, never silently truncated. The tracker remembers an opened
+  /// bracketed paste so a suspension can close it.
+  func sendPaste(_ encoded: Data, bracketed: Bool) -> PasteOutcome {
+    let input = inputFence.snapshot()
+    guard !finished, opened, input.active, attachment != nil, owner.isCurrent(epoch),
+      isAttached(), UIApplication.shared.applicationState == .active, !encoded.isEmpty
+    else { return .refused }
+    guard HomeTerminalPaste.admits(encodedBytes: encoded.count, pendingInputBytes: pendingInput.bytes)
+    else { return .tooLong }
+    let frames = HomeTerminalPaste.frames(encoded)
+    guard !frames.isEmpty,
+      frames.allSatisfy({ (1...HomeTerminalLimits.maxChunkBytes).contains($0.count) })
+    else { return .refused }
+    // The tracker is told by the writer when each frame commits, so a second
+    // paste queued behind the first opens only after the first closer.
+    for (index, frame) in frames.enumerated() {
+      let mark: HomeTerminalPendingInput.Entry.PasteMark
+      if !bracketed {
+        mark = .none
+      } else if frames.count == 1 {
+        mark = .whole
+      } else if index == 0 {
+        mark = .opener
+      } else if index == frames.count - 1 {
+        mark = .closer
+      } else {
+        mark = .frame
+      }
+      pendingInput.append(frame, paste: mark)
+    }
+    pumpWrites()
+    return .sent
+  }
+
   /// A VT reply from the renderer: terminal-generated state, not user input.
   /// It is kept while user input is suspended and written for the exact kept
   /// attachment, so a covered or interrupted Terminal never loses the Mac's
@@ -207,10 +257,15 @@ final class HomeTerminalSession {
 
   /// Stops user input for a short foreground loss. Queued user input is dropped,
   /// never replayed after resume; queued VT replies and output stay live under
-  /// the cover.
+  /// the cover. A bracketed paste cut open gets its closer queued as a reply so
+  /// the program leaves paste mode.
   func suspendInput() {
     inputFence.setActive(false)
     pendingInput.removeUserInput()
+    if let closers = pasteTracker.closersForSuspension() {
+      pendingInput.append(closers, isReply: true)
+      pumpWrites()
+    }
   }
 
   /// Re-enables input only for the exact kept attachment, still current. The
@@ -715,6 +770,7 @@ final class HomeTerminalSession {
       let resize: HomeTerminalGrid?
       let inputGenerationAtSend: UInt64?
       let isReply: Bool
+      var pasteMark: HomeTerminalPendingInput.Entry.PasteMark = .none
       if fence.active, HomeTerminalWriteInterleave.servesResize(
         hasInput: !pendingInput.isEmpty, hasResize: pendingResize != nil,
         inputsSinceResize: inputsSinceResize), let next = pendingResize
@@ -730,6 +786,7 @@ final class HomeTerminalSession {
         frame = HomeTerminalFrame(id: attachment, command: .input(entry.bytes))
         resize = nil
         isReply = entry.isReply
+        pasteMark = entry.paste
         inputGenerationAtSend = isReply ? nil : fence.generation
         inputsSinceResize += 1
       } else if fence.active, let next = pendingResize {
@@ -763,6 +820,24 @@ final class HomeTerminalSession {
               if let sent = resize {
                 self.lastSentGrid = sent
                 self.inFlightResize = nil
+              }
+              // Marked with the write itself, before any later suspension can
+              // mistake a committed closer for a dropped one. The tracker
+              // follows the wire: a paste queued behind another opens only
+              // when its own opener commits.
+              switch pasteMark {
+              case .none:
+                break
+              case .opener:
+                self.pasteTracker.began()
+                self.pasteTracker.frameSent(closesPaste: false)
+              case .frame:
+                self.pasteTracker.frameSent(closesPaste: false)
+              case .closer:
+                self.pasteTracker.frameSent(closesPaste: true)
+              case .whole:
+                self.pasteTracker.began()
+                self.pasteTracker.frameSent(closesPaste: true)
               }
             })
         })

@@ -332,6 +332,9 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
         nativeSink?.onInput("\u001b[3~".repeat(count).toByteArray(Charsets.UTF_8))
       }
     }
+    nativeInputView.onPaste = {
+      if (nativeInputEnabled) nativeSink?.onPaste()
+    }
     container.addView(nativeInputView, FrameLayout.LayoutParams(1, 1))
     // One labeled action for the grid; the invisible editor is not a second stop.
     terminalCanvas.contentDescription = "Terminal keyboard"
@@ -347,6 +350,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     nativeInputView.onText = null
     nativeInputView.onDelete = null
     nativeInputView.onForwardDelete = null
+    nativeInputView.onPaste = null
     nativeInputView.enabledForInput = false
     nativeInputView.clearComposition()
     container.removeView(nativeInputView)
@@ -403,11 +407,34 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   fun nativeCellHeightDp(): Float? =
     if (nativeMode) terminalCanvas.cellSizeDp().second else null
 
+  /** DECCKM of the shown terminal: arrows are SS3 in application mode. */
+  fun nativeApplicationCursorKeys(): Boolean =
+    if (nativeMode && terminalHandle != 0L) {
+      GhosttyBridge.nativeModeEnabled(terminalHandle, 1)
+    } else {
+      false
+    }
+
   fun nativeFeed(bytes: ByteArray) {
     if (!nativeMode || bytes.isEmpty()) return
     // The bytes are applied now; the frame they produce is drawn once.
     feedOutput(bytes)
     snapshotFrames.schedule()
+  }
+
+  /**
+   * Encodes paste text exactly as the renderer would write it: its own control
+   * byte rule, CR for line breaks outside bracketed paste, and the bracketed
+   * frame when the remote program set mode 2004. Null when there is no
+   * renderer or nothing to paste.
+   */
+  fun nativeEncodePaste(text: String): ByteArray? {
+    if (!nativeMode || terminalHandle == 0L || text.isEmpty()) return null
+    val encoded = GhosttyBridge.nativeEncodePaste(
+      terminalHandle,
+      text.toByteArray(Charsets.UTF_8),
+    )
+    return encoded.takeIf { it.isNotEmpty() }
   }
 
   fun nativeSendText(text: String): Boolean {
@@ -570,7 +597,10 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
         onInput(mapOf("data" to "\r"))
       },
     )
-    val navigationKeys = TerminalNavigationKeyListener { onInput(mapOf("data" to it)) }
+    val navigationKeys = TerminalNavigationKeyListener(
+      { onInput(mapOf("data" to it)) },
+      { nativeApplicationCursorKeys() },
+    )
     inputView.setOnKeyListener { _, keyCode, event ->
       if (readOnly) return@setOnKeyListener true
       if (navigationKeys.onKey(inputView, keyCode, event)) return@setOnKeyListener true

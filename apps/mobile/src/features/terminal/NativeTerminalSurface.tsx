@@ -38,6 +38,7 @@ import {
   getMobileTerminalTheme,
   type TerminalTheme,
 } from "./terminalTheme";
+import { terminalGridSizeForArea, type TerminalCursorKeysMode } from "./terminalKeySequences";
 import type { HomeTerminalViewProps } from "./homeTerminalView";
 import { useTerminalSurfaceBuffer } from "./useTerminalSurfaceBuffer";
 import { createTerminalOutputWriter } from "./terminalOutputWriter";
@@ -76,24 +77,13 @@ interface TerminalSurfaceProps extends ViewProps {
   readonly onInput: (data: string) => void;
   readonly onPaste?: (text: string) => void;
   readonly onResize: (size: { readonly cols: number; readonly rows: number }) => void;
+  /** iOS: the terminal entered or left application cursor keys (DECCKM). */
+  readonly onModes?: (mode: TerminalCursorKeysMode) => void;
 }
 
 type ReadyTerminalSurfaceProps = Omit<TerminalSurfaceProps, "buffer"> & {
   readonly buffer: string;
 };
-
-function estimateGridSize(input: {
-  readonly width: number;
-  readonly height: number;
-  readonly fontSize: number;
-}): { readonly cols: number; readonly rows: number } {
-  const cellWidth = input.fontSize * 0.62;
-  const cellHeight = input.fontSize * 1.35;
-  return {
-    cols: Math.max(20, Math.min(400, Math.floor(input.width / cellWidth))),
-    rows: Math.max(5, Math.min(200, Math.floor(input.height / cellHeight))),
-  };
-}
 
 const FallbackTerminalSurface = memo(function FallbackTerminalSurface({
   ref,
@@ -117,7 +107,7 @@ const FallbackTerminalSurface = memo(function FallbackTerminalSurface({
 
   const handleLayout = (event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
-    props.onResize(estimateGridSize({ width, height, fontSize }));
+    props.onResize(terminalGridSizeForArea({ width, height, fontSize }));
   };
 
   useImperativeHandle(ref, () => ({
@@ -341,6 +331,7 @@ const ReadyTerminalSurface = memo(function ReadyTerminalSurface({
     });
   };
 
+  // oxlint-disable react/static-components -- resolveNativeTerminalSurfaceView returns one cached component per module, so no state can reset.
   if (NativeTerminalSurfaceView) {
     return (
       <View style={props.style}>
@@ -360,6 +351,7 @@ const ReadyTerminalSurface = memo(function ReadyTerminalSurface({
             if (props.isRunning && !props.readOnly) props.onPaste?.(event.nativeEvent.text);
           }}
           onResize={handleNativeResize}
+          onModes={(event) => props.onModes?.(event.nativeEvent.cursorKeys)}
           captureRequest={props.captureRequest}
           onCapture={(event) => props.onCapture?.(event.nativeEvent.text)}
         />

@@ -1,6 +1,6 @@
 import { useGT } from "gt-react-native";
 import { AppearanceScrollView } from "./appearance/components/AppearanceScrollView";
-import { Platform, View } from "react-native";
+import { Platform, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { nativeApplicationVersion, nativeBuildVersion } from "expo-application";
 // oxlint-disable-next-line t3code/no-mobile-uniwind-theme-escape-hatches -- the hover tone is compared to the grouped-card tone at runtime; no semantic class expresses that equality
@@ -9,6 +9,7 @@ import { useCSSVariable } from "uniwind";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
+import { cn } from "../../lib/cn";
 import { useNavigationContentClearance } from "../navigation/useNavigationContentClearance";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -22,6 +23,11 @@ import { ThemeAppearanceSection } from "./appearance/sections/ThemeAppearanceSec
 
 export function SettingsAppearanceRouteScreen() {
   const gt = useGT();
+  const { fontScale } = useWindowDimensions();
+  // At accessibility text sizes the retry button no longer fits beside its
+  // message on a phone; it takes its own full-width line instead of running
+  // off the edge.
+  const stacked = fontScale >= 1.5;
   const {
     isReady,
     preferencesLoadState,
@@ -66,7 +72,12 @@ export function SettingsAppearanceRouteScreen() {
       >
         {failure ? (
           <SettingsSection>
-            <View className="flex-row flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <View
+              className={cn(
+                "flex-wrap gap-2 px-4 py-3",
+                stacked ? "flex-col items-stretch" : "flex-row items-center justify-between",
+              )}
+            >
               <AppText
                 accessibilityRole="alert"
                 accessibilityLiveRegion="polite"
@@ -80,6 +91,7 @@ export function SettingsAppearanceRouteScreen() {
                   label={failure.label}
                   icon="arrow.clockwise"
                   tone="secondary"
+                  fullWidth={stacked}
                   onPress={failure.retry}
                 />
               ) : null}

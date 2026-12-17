@@ -41,6 +41,12 @@ internal class HomeTerminalSession(
   private sealed interface Outbound {
     class Input(val bytes: ByteArray, val generation: Long) : Outbound
 
+    /**
+     * Already encoded paste text, framed by the renderer. [bracketed] is what
+     * the remote program asked for, so a cut paste can close its frame.
+     */
+    class Paste(val bytes: ByteArray, val generation: Long, val bracketed: Boolean) : Outbound
+
     /** A renderer-generated VT reply, never user input and never suspended. */
     class Reply(val bytes: ByteArray) : Outbound
 
@@ -124,6 +130,39 @@ internal class HomeTerminalSession(
       pendingInput.release(bytes.size)
       if (!gesture && inputFence.allows(input.generation)) finish("failed")
     }
+  }
+
+  /** Bytes already queued for the Mac, counted against the paste cap. */
+  val pendingInputBytes: Int get() = pendingInput.bytes
+
+  enum class PasteOutcome {
+    SENT,
+
+    /** Not now: covered, suspended, ended, replaced or detached. */
+    REFUSED,
+
+    /** Over the Mac's safe waiting-input bound: nothing was queued. */
+    TOO_LONG,
+  }
+
+  /**
+   * One encoded paste as ordinary fenced user input. It never takes the fatal
+   * queue path: a paste that does not fit the 32 KiB Mac bound is refused
+   * whole, never silently truncated. The writer remembers an opened bracketed
+   * paste so a suspension can close it.
+   */
+  fun sendPaste(bytes: ByteArray, bracketed: Boolean): PasteOutcome {
+    val input = inputFence.snapshot()
+    if (bytes.isEmpty() || ended.get() || !ready || !input.active || !interactive()) {
+      return PasteOutcome.REFUSED
+    }
+    if (!HomeTerminalPaste.admits(bytes.size, pendingInput.bytes)) return PasteOutcome.TOO_LONG
+    if (!pendingInput.tryReserve(bytes.size)) return PasteOutcome.TOO_LONG
+    if (outbound.trySend(Outbound.Paste(bytes, input.generation, bracketed)).isFailure) {
+      pendingInput.release(bytes.size)
+      return PasteOutcome.REFUSED
+    }
+    return PasteOutcome.SENT
   }
 
   /** A VT reply: terminal-generated state, kept while user input is suspended. */
@@ -497,6 +536,7 @@ internal class HomeTerminalSession(
             inputFence.sendChunks(item.bytes, item.generation, HomeTerminalProtocol.MAX_DATA_BYTES) { bytes, current ->
               writeFenced(owned, token, HomeTerminalProtocol.input(token, bytes), current)
             }
+          is Outbound.Paste -> writePaste(owned, token, item)
           // A renderer reply aggregates a whole feed, so one frame could exceed
           // the protocol limit and its encoder would throw, ending the session.
           // Write consecutive protocol-sized frames instead; each keeps its own
@@ -523,8 +563,44 @@ internal class HomeTerminalSession(
         flushPendingResize()
       } finally {
         // The entry leaves the queue whether or not every chunk was written.
-        if (item is Outbound.Input) pendingInput.release(item.bytes.size)
+        when (item) {
+          is Outbound.Input -> pendingInput.release(item.bytes.size)
+          is Outbound.Paste -> pendingInput.release(item.bytes.size)
+          else -> Unit
+        }
       }
+    }
+  }
+
+  /**
+   * Writes one encoded paste frame by frame, each fenced like a key. A cut
+   * paste (suspension, viewer loss, end) never replays. If it was bracketed
+   * and at least one frame was written, the closing marker is written as
+   * protocol traffic so the remote program leaves paste mode; the marker may
+   * travel under the cover because it restores terminal state and carries no
+   * text.
+   */
+  private suspend fun writePaste(owned: MirrorLink, token: String, paste: Outbound.Paste) {
+    var written = false
+    var cut = false
+    for (frame in HomeTerminalPaste.frames(paste.bytes)) {
+      if (ended.get() || link !== owned) {
+        cut = true
+        break
+      }
+      val current = { inputFence.allows(paste.generation) }
+      if (!current()) {
+        cut = true
+        break
+      }
+      if (!writeFenced(owned, token, HomeTerminalProtocol.input(token, frame), current)) {
+        cut = true
+        break
+      }
+      written = true
+    }
+    if (cut && written && paste.bracketed && !ended.get() && link === owned) {
+      writeFenced(owned, token, HomeTerminalProtocol.input(token, HomeTerminalPaste.BRACKETED_END))
     }
   }
 

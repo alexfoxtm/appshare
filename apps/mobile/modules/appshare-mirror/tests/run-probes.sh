@@ -130,7 +130,7 @@ canonical_probe() {
 
 is_session_probe() {
   case "$1" in
-    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe|MirrorWindowTitleProbe) return 0 ;;
+    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe|MirrorWindowTitleProbe|HomeFileProbe) return 0 ;;
   esac
   return 1
 }
@@ -180,6 +180,9 @@ session_sources() {
 
 probe_sources() {
   case "$1" in
+    HomeTerminalKeysProbe)
+      printf '%s\n' HomeTerminalKeys.swift
+      ;;
     HomeTerminalWireProbe)
       printf '%s\n' HomeTerminalWire.swift
       ;;
@@ -194,6 +197,9 @@ probe_sources() {
       ;;
     HomeTerminalReplyProbe)
       printf '%s\n' HomeTerminalWire.swift
+      ;;
+    HomeTerminalPasteProbe)
+      printf '%s\n' HomeTerminalWire.swift HomeTerminalPaste.swift
       ;;
     HomeTerminalHardwareKeysProbe)
       printf '%s\n' HomeTerminalHardwareKeys.swift
@@ -254,6 +260,10 @@ probe_sources() {
       printf '%s\n' MirrorGeometry.swift MirrorTouchFeedback.swift
       ;;
     MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe|MirrorWindowTitleProbe)
+      session_sources
+      ;;
+    HomeFileProbe)
+      printf '%s\n' HomeFileWire.swift HomeFileSession.swift HomeFilePicks.swift
       session_sources
       ;;
     *)

@@ -31,7 +31,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /** What one link may carry. A Terminal link never admits picture or input kinds. */
-internal enum class MirrorLiveChannel { MIRROR, TERMINAL }
+internal enum class MirrorLiveChannel { MIRROR, TERMINAL, FILES }
 
 /** The dialer owns all partially opened connections until it returns a ready paired LAN socket. */
 internal fun interface MirrorLocalDialer {
@@ -77,14 +77,27 @@ internal data class MirrorNegotiatedHello(
   val mirrorControlConsent: Int? = null,
   /** The singleWindow marker this Mirror link negotiates: 2 only on the marked paired profile. */
   val singleWindow: Int = 1,
+  /** The dedicated Files link: exactly the upload fields, no viewer feature at all. */
+  val filesOnly: Boolean = false,
 ) {
   init {
     require(!terminal || mirrorControlConsent == null)
     require(mirrorControlConsent == null || mirrorControlConsent == MirrorControlConsent.VERSION)
     require(singleWindow == 1 || singleWindow == 2)
+    require(!filesOnly || (!terminal && mirrorControlConsent == null))
   }
 
-  fun payload(): ByteArray = JSONObject().apply {
+  fun payload(): ByteArray = if (filesOnly) JSONObject().apply {
+    // The Mac decides this link's class from these fields alone: a viewer
+    // feature here would make it a mixed Hello and it would be refused.
+    put("appVersion", appVersion)
+    put("build", build)
+    put("protocol", protocolVersion)
+    put("device", device)
+    put("fileSend", 1)
+    put("uploadGrantBinding", 1)
+    put("filesOnly", 1)
+  }.toString().toByteArray(Charsets.UTF_8) else JSONObject().apply {
     put("appVersion", appVersion)
     put("build", build)
     put("protocol", protocolVersion)
@@ -145,9 +158,20 @@ internal class MirrorLiveTransport(
     try {
       val opened = withTimeout((remaining - 1) / 1_000_000 + 1) {
         val connection = dial(macId, deadline, cancelDial)
+        // A files link obeys a slow uplink: the Mac still accepts a transfer
+        // whose write or silence is longer than the Mirror's 3 s and 8 s.
+        val linkWriteTimeout =
+          if (channel == MirrorLiveChannel.FILES) maxOf(writeTimeoutMillis, FILES_TIMEOUT_MILLIS)
+          else writeTimeoutMillis
+        val linkTiming =
+          if (channel == MirrorLiveChannel.FILES) {
+            livenessTiming.copy(floorMillis = maxOf(livenessTiming.floorMillis, FILES_TIMEOUT_MILLIS))
+          } else {
+            livenessTiming
+          }
         val socket = MirrorLiveSocket(
-          connection, owner, writeTimeoutMillis, pictureSink, onMessage, onClose, channel,
-          livenessTiming, nowMillis,
+          connection, owner, linkWriteTimeout, pictureSink, onMessage, onClose, channel,
+          linkTiming, nowMillis,
         )
         link = socket
         socket.sendHello(payload, deadline)
@@ -188,6 +212,9 @@ internal class MirrorLiveTransport(
       worker.start()
     }
 }
+
+/** How long a files link tolerates a slow uplink before it calls it silent. */
+private const val FILES_TIMEOUT_MILLIS = 30_000L
 
 private fun deadlineAfter(millis: Long): Long = System.nanoTime() + millis * 1_000_000
 
@@ -258,7 +285,7 @@ private class MirrorLiveSocket(
     // A dedicated Terminal link is revoked by the host on any ping, so it is
     // never probed: its strict ingress, the host's goodbye and a dead socket
     // are its only signals, and zero probes is the only correct count.
-    if (channel == MirrorLiveChannel.MIRROR) startProbing()
+    if (channel != MirrorLiveChannel.TERMINAL) startProbing()
   }
 
   /**
@@ -351,6 +378,8 @@ private class MirrorLiveSocket(
     if (channel == MirrorLiveChannel.TERMINAL) {
       require(kind == MirrorWireKind.VIEWER_MODE_REQUEST || kind == MirrorWireKind.TERMINAL)
     }
+    // A dedicated Files link carries upload frames and nothing else.
+    if (channel == MirrorLiveChannel.FILES) require(kind == MirrorWireKind.FILE)
     // The absolute handshake deadline can only tighten the ordinary write bound.
     write(kind, payload, minOf(deadline, deadlineAfter(writeTimeoutMillis)), authorize)
   }
@@ -529,7 +558,7 @@ private class MirrorLiveSocket(
       // link probes, so only it consumes a pong. A dedicated Terminal never
       // probes: a pong there is stray traffic and stays subject to its strict
       // ingress below.
-      if (channel == MirrorLiveChannel.MIRROR && first == MirrorWireKind.PONG.value) {
+      if (channel != MirrorLiveChannel.TERMINAL && first == MirrorWireKind.PONG.value) {
         if (length > MAX_PROBE_PAYLOAD) throw IOException("Oversized Mirror probe packet")
         val payload = ByteArray(length.toInt())
         readFully(input, payload)
@@ -588,6 +617,8 @@ private class MirrorLiveSocket(
           MirrorWireKind.WINDOW_ARTWORK.takeIf { channel == MirrorLiveChannel.MIRROR }
         MirrorWireKind.TERMINAL.value ->
           MirrorWireKind.TERMINAL.takeIf { channel == MirrorLiveChannel.TERMINAL }
+        MirrorWireKind.FILE.value ->
+          MirrorWireKind.FILE.takeIf { channel == MirrorLiveChannel.FILES }
         else -> null
       }
       // Only the ordinary Mirror link drains what it does not use. A dedicated

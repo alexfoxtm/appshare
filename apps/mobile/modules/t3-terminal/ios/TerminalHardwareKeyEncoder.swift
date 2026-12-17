@@ -56,18 +56,20 @@ enum TerminalHardwareKeyEncoder {
     return command
   }
 
-  static func sequence(input: String, modifiers: UIKeyModifierFlags) -> String? {
+  static func sequence(
+    input: String, modifiers: UIKeyModifierFlags, cursorKeysApplication: Bool = false
+  ) -> String? {
     switch input {
     case UIKeyCommand.inputEscape:
       return "\u{1B}"
     case UIKeyCommand.inputUpArrow:
-      return "\u{1B}[A"
+      return cursorKeysApplication ? "\u{1B}OA" : "\u{1B}[A"
     case UIKeyCommand.inputDownArrow:
-      return "\u{1B}[B"
+      return cursorKeysApplication ? "\u{1B}OB" : "\u{1B}[B"
     case UIKeyCommand.inputRightArrow:
-      return "\u{1B}[C"
+      return cursorKeysApplication ? "\u{1B}OC" : "\u{1B}[C"
     case UIKeyCommand.inputLeftArrow:
-      return "\u{1B}[D"
+      return cursorKeysApplication ? "\u{1B}OD" : "\u{1B}[D"
     case forwardDeleteInput:
       // The terminal's Forward Delete key; Backspace stays the text system's DEL.
       return "\u{1B}[3~"

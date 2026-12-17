@@ -269,26 +269,28 @@ function SavedMacRow(props: {
   // The ordinal separates equal names, so it stays in every spoken label as
   // well as its own untruncated slot.
   const spokenLabel = props.ordinal ? `${props.label} · ${props.ordinal}` : props.label;
-  const translateX = useRef(new Animated.Value(0)).current;
+  const [translateX] = useState(() => new Animated.Value(0));
   // The Forget panel is anchored at the logical trailing edge, so RTL reveals
   // it from the left: the content moves right and the drag direction mirrors.
   const swipeOffset = I18nManager.isRTL ? SWIPE_ACTION_WIDTH : -SWIPE_ACTION_WIDTH;
-  const offset = useRef(0);
-  const startOffset = useRef(0);
-  const swiping = useRef(false);
-  const started = useRef<object | null>(null);
+  const offsetRef = useRef(0);
+  const startOffsetRef = useRef(0);
+  const swipingRef = useRef(false);
+  const startedRef = useRef<object | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a changed presentation resets the held swipe before the next gesture
   useLayoutEffect(() => {
-    started.current = null;
-    swiping.current = false;
-    startOffset.current = 0;
-    offset.current = 0;
+    startedRef.current = null;
+    swipingRef.current = false;
+    startOffsetRef.current = 0;
+    offsetRef.current = 0;
     translateX.stopAnimation?.();
     translateX.setValue(0);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- presentation is the reset trigger, not a value read here
   }, [props.presentation, translateX]);
 
   const settle = useCallback(
     (value: number) => {
-      offset.current = value;
+      offsetRef.current = value;
       if (props.reduceMotion) {
         translateX.setValue(value);
         return;
@@ -305,18 +307,19 @@ function SavedMacRow(props: {
 
   // The parent owns which row is open, so another row closing or a blur can
   // settle this one even when the gesture did not originate here.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- settles the row's native swipe offset when the parent opens or closes it
   useEffect(() => {
     settle(props.open ? swipeOffset : 0);
   }, [props.open, settle, swipeOffset]);
 
   const finishSwipe = () => {
-    if (started.current !== props.presentation) return;
-    started.current = null;
+    if (startedRef.current !== props.presentation) return;
+    startedRef.current = null;
     if (!props.maySwipe()) {
       settle(0);
       return;
     }
-    const shouldOpen = Math.abs(offset.current) >= SWIPE_OPEN_THRESHOLD;
+    const shouldOpen = Math.abs(offsetRef.current) >= SWIPE_OPEN_THRESHOLD;
     settle(shouldOpen ? swipeOffset : 0);
     // Releasing only reveals the action. It never forgets.
     if (shouldOpen) props.onOpen();
@@ -325,6 +328,8 @@ function SavedMacRow(props: {
 
   // Always enabled: a row that cannot swipe (a Network Mac has no Forget)
   // still has to cancel its press on a drag, so the gesture must see the touch.
+  /* oxlint-disable react/refs -- the gesture callbacks run on touch events after render; the refs only hold the swipe in progress */
+  // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory, not a React component.
   const pan = Gesture.Pan()
     // Horizontal intent only: a vertical drag stays with the scroll view.
     .activeOffsetX([-10, 10])
@@ -333,38 +338,39 @@ function SavedMacRow(props: {
     .onBegin(() => {
       // A new touch clears the last swipe's press guard before the Pressable
       // can see it; the guard then stays set until this touch ends.
-      swiping.current = false;
+      swipingRef.current = false;
       if (!props.maySwipe()) return;
-      started.current = props.presentation;
-      startOffset.current = offset.current;
+      startedRef.current = props.presentation;
+      startOffsetRef.current = offsetRef.current;
     })
     .onStart(() => {
       // Only a real horizontal drag blocks the row's press. A tap must still
       // reach the Pressable, so this cannot live in onBegin. The guard is set
       // for every drag, removable or not.
-      swiping.current = true;
-      if (started.current !== props.presentation || !props.maySwipe()) return;
+      swipingRef.current = true;
+      if (startedRef.current !== props.presentation || !props.maySwipe()) return;
     })
     .onUpdate((event) => {
-      if (started.current !== props.presentation || !props.maySwipe()) return;
+      if (startedRef.current !== props.presentation || !props.maySwipe()) return;
       const next =
         swipeOffset < 0
-          ? Math.min(0, Math.max(swipeOffset, startOffset.current + event.translationX))
-          : Math.max(0, Math.min(swipeOffset, startOffset.current + event.translationX));
-      offset.current = next;
+          ? Math.min(0, Math.max(swipeOffset, startOffsetRef.current + event.translationX))
+          : Math.max(0, Math.min(swipeOffset, startOffsetRef.current + event.translationX));
+      offsetRef.current = next;
       translateX.setValue(next);
     })
     // Runs on release and on cancellation, so an aborted swipe settles instead
     // of leaving the row half open or the press held.
     .onFinalize(() => finishSwipe());
+  /* oxlint-enable react/refs */
 
   // A drag owns the release of the touch that began it, so a press with a
   // press-in behind it is dropped while the guard is set. Keyboard and
   // screen-reader activation has no touch to own and also retires the guard so
   // it cannot outlive the drag.
   const claimPress = (fromTouch: boolean) => {
-    if (fromTouch) return !swiping.current;
-    swiping.current = false;
+    if (fromTouch) return !swipingRef.current;
+    swipingRef.current = false;
     return true;
   };
 
@@ -397,7 +403,7 @@ function SavedMacRow(props: {
   };
 
   // Every press names the tab, the action and the exact Mac revision it began
-  // on, so a release can be matched against the touch that started it.
+  // on, so a release can be matched against the touch that startedRef it.
   const actionToken = (action: string) => `${props.tab}|${action}|${rowKey(props.row)}`;
   const rowPress = usePressIntent(actionToken("row"), pressRow);
 
@@ -794,7 +800,7 @@ function SavedMacsHeader(props: { readonly collapsed: boolean; readonly onToggle
     >
       <Text
         accessibilityRole="header"
-        numberOfLines={1}
+        numberOfLines={2}
         style={{ fontSize: 20, fontWeight: "700" }}
         className="shrink text-foreground"
       >
@@ -903,23 +909,25 @@ function SavedMacsContent(props: {
         : Math.floor((measuredWidth - GRID_GAP * (columns - 1)) / columns)
       : undefined;
 
-  const rowNodes = useRef(new Map<string, ComponentRef<typeof View> | null>());
-  const emptyMessage = useRef<ComponentRef<typeof View> | null>(null);
-  const pendingFocus = useRef<{ readonly removed: string; readonly target: string } | null>(null);
-  const [actionRow, setActionRow] = useState<Row | null>(null);
+  const rowNodesRef = useRef(new Map<string, ComponentRef<typeof View> | null>());
+  const emptyMessageRef = useRef<ComponentRef<typeof View> | null>(null);
+  const pendingFocusRef = useRef<{ readonly removed: string; readonly target: string } | null>(
+    null,
+  );
+  const [actionMenu, setActionMenu] = useState<{
+    readonly row: Row;
+    readonly presentation: object;
+  } | null>(null);
+  // A menu belongs to the presentation it opened in: a tab, search or list
+  // change retires it instead of letting it act on a row that is gone.
+  const actionRow =
+    actionMenu !== null && actionMenu.presentation === props.presentation ? actionMenu.row : null;
   const actionKey = actionRow ? rowKey(actionRow) : null;
 
-  // The menu belongs to one presentation and one row: a tab, search or list
-  // change retires it instead of letting it act on a row that is gone.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a changed presentation retires the open menu
-  useLayoutEffect(() => {
-    setActionRow(null);
-  }, [props.presentation]);
-
   const closeActions = useCallback(() => {
-    setActionRow(null);
+    setActionMenu(null);
     if (actionKey === null) return;
-    const node = rowNodes.current.get(actionKey);
+    const node = rowNodesRef.current.get(actionKey);
     if (!node || typeof findNodeHandle !== "function") return;
     const tag = findNodeHandle(node);
     if (typeof tag === "number" && typeof AccessibilityInfo.setAccessibilityFocus === "function") {
@@ -932,12 +940,14 @@ function SavedMacsContent(props: {
   // previous one, or the empty message instead of leaving it nowhere.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves native accessibility focus after the list changes
   useLayoutEffect(() => {
-    const pending = pendingFocus.current;
+    const pending = pendingFocusRef.current;
     if (pending === null) return;
-    pendingFocus.current = null;
+    pendingFocusRef.current = null;
     if (props.filtered.some((row) => rowKey(row) === pending.removed)) return;
     const node =
-      pending.target === "empty" ? emptyMessage.current : rowNodes.current.get(pending.target);
+      pending.target === "empty"
+        ? emptyMessageRef.current
+        : rowNodesRef.current.get(pending.target);
     if (!node || typeof findNodeHandle !== "function") return;
     try {
       const tag = findNodeHandle(node);
@@ -957,7 +967,7 @@ function SavedMacsContent(props: {
       const removed = rowKey(row);
       const index = props.filtered.findIndex((candidate) => rowKey(candidate) === removed);
       const neighbor = props.filtered[index + 1] ?? props.filtered[index - 1] ?? null;
-      pendingFocus.current = { removed, target: neighbor ? rowKey(neighbor) : "empty" };
+      pendingFocusRef.current = { removed, target: neighbor ? rowKey(neighbor) : "empty" };
     }
     props.onToggleFavorite?.(row);
   };
@@ -1049,8 +1059,8 @@ function SavedMacsContent(props: {
         cardWidth={cardWidth}
         availableWidth={props.layout === "list" ? measuredWidth : undefined}
         rowRef={(node) => {
-          if (node) rowNodes.current.set(key, node);
-          else rowNodes.current.delete(key);
+          if (node) rowNodesRef.current.set(key, node);
+          else rowNodesRef.current.delete(key);
         }}
         separated={props.layout === "list" && index > 0}
         canView={props.viewable === true && row.state === "saved"}
@@ -1078,11 +1088,16 @@ function SavedMacsContent(props: {
         onShowActions={() => {
           if (!props.eligible(row)) return;
           props.onDismiss(row);
-          setActionRow(row);
+          setActionMenu({ row, presentation: props.presentation });
         }}
       />
     );
   };
+
+  // oxlint-disable-next-line react/refs -- renderRow only stores row nodes from ref callbacks, which React calls after mount
+  const renderedRows = props.filtered.map(renderRow);
+  // oxlint-disable-next-line react/refs -- the menu actions run on press; the row-node ref is read then, not here
+  const actionItems = actionRow ? actionsFor(actionRow, fullLabelOf(actionRow)) : [];
 
   return (
     <View style={{ gap: 12 }}>
@@ -1092,7 +1107,7 @@ function SavedMacsContent(props: {
           query={props.query}
           onClearQuery={props.onClearQuery}
           messageRef={(node) => {
-            emptyMessage.current = node;
+            emptyMessageRef.current = node;
           }}
         />
       ) : props.layout === "list" ? (
@@ -1100,20 +1115,20 @@ function SavedMacsContent(props: {
           onLayout={(event: LayoutChangeEvent) => setMeasuredWidth(event.nativeEvent.layout.width)}
           style={{ overflow: "hidden", backgroundColor: palette.background }}
         >
-          {props.filtered.map(renderRow)}
+          {renderedRows}
         </View>
       ) : (
         <View
           onLayout={(event: LayoutChangeEvent) => setMeasuredWidth(event.nativeEvent.layout.width)}
           style={{ flexDirection: "row", flexWrap: "wrap", gap: GRID_GAP, marginHorizontal: 6 }}
         >
-          {props.filtered.map(renderRow)}
+          {renderedRows}
         </View>
       )}
       {actionRow ? (
         <SavedMacActionsMenu
           label={fullLabelOf(actionRow)}
-          actions={actionsFor(actionRow, fullLabelOf(actionRow))}
+          actions={actionItems}
           palette={palette}
           onClose={closeActions}
         />
@@ -1175,6 +1190,7 @@ export function SavedMacMirrorSection({
   // The notice is a live region on Android; iOS ignores it, so announce a new
   // one once there. The row it is about has already changed underneath.
   const announcedNotice = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- iOS ignores live regions, so a new notice is announced once here
   useEffect(() => {
     if (!notice) {
       announcedNotice.current = null;
@@ -1255,6 +1271,7 @@ export function SavedMacMirrorSection({
     () => ({ tab, query, layout, collapsed, visibleSignature, snapshot, viewable }),
     [tab, query, layout, collapsed, visibleSignature, snapshot, viewable],
   );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the ref in step with the latest callback instead of re-subscribing
   useLayoutEffect(() => {
     reconcile.current = onReconcileFavorites;
   }, [onReconcileFavorites]);
@@ -1262,6 +1279,7 @@ export function SavedMacMirrorSection({
   useLayoutEffect(() => {
     committed.current = presentation;
     confirming.current = null;
+    // oxlint-disable-next-line react/set-state-in-effect -- closing the revealed row is the point of retiring a presentation
     reveal(null);
     return () => {
       if (committed.current === presentation) {
@@ -1295,6 +1313,7 @@ export function SavedMacMirrorSection({
     };
   }, [navigation, invalidate, refresh]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a refresh version asks native storage to be read again
   useLayoutEffect(refresh, [refresh, refreshVersion]);
 
   const hasPeer = rows.some((row) => row.peer !== undefined);
@@ -1306,6 +1325,7 @@ export function SavedMacMirrorSection({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the engine's peer list is external state read on a timer
   useEffect(() => {
     if (!hasPeer) {
+      // oxlint-disable-next-line react/set-state-in-effect -- no peer left means no online claim to keep
       setOnlinePeers(null);
       return;
     }
@@ -1407,13 +1427,9 @@ export function SavedMacMirrorSection({
         const request = generation.current;
         const result = await home.forgetHomeMac(row.macId, row.revision);
         // A confirmed removal forgets the Mac's remembered display and quality
-        // before the focus/generation guards below: a blur or background during
-        // the await retires this prompt, but the pairing is gone either way.
-        // Only a confirmed `forgotten` removal forgets; a stale pairing, a
-        // network-managed row or a failed removal keeps its picks. The write
-        // goes through the reactive preferences command so the Mirror screen's
-        // atom sees it in this session; a save failure surfaces in the notice
-        // instead of leaving a stale preselection silently.
+        // even if a blur retires this prompt mid-await; only `forgotten` clears
+        // them, and the write goes through the reactive preferences command so
+        // the Mirror screen sees it. A save failure surfaces in the notice.
         let memoryLingered = false;
         if (shouldForgetMirrorDisplayOnRemoval(result.status)) {
           try {
@@ -1474,11 +1490,10 @@ export function SavedMacMirrorSection({
               {gt`Saved Macs`}
             </Text>
           </View>
-          {/* Recovery only: the empty state otherwise leads with one
-            instruction and Add Mac (the parent's emptyAction). Starting
-            discovery here could prompt for Local Network access, so
-            discovery-dependent steps stay pending until pairing observes
-            them; only a blocked step earns this checklist. */}
+          {/* Recovery only: the empty state otherwise leads with one instruction
+            and Add Mac. Starting discovery here could prompt for Local Network
+            access, so discovery-dependent steps stay pending until pairing
+            observes them; only a blocked step earns this checklist. */}
           {tab === "devices" && !query.trim() && showRecoveryChecklist ? (
             <SetupChecklistSection
               discovery={null}

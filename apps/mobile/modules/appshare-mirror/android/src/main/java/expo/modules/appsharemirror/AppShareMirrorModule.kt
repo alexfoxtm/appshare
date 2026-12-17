@@ -1,12 +1,17 @@
 package expo.modules.appsharemirror
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.view.Display
 import android.os.Handler
+import expo.modules.kotlin.Promise
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import android.os.Looper
@@ -17,6 +22,12 @@ import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * `AppShareMirror`: functions and events for Macs, the connection and what
@@ -104,6 +115,24 @@ class AppShareMirrorModule : Module() {
     pathNetwork = null
   }
 
+  /**
+   * The Files screen holds the screen on only while a file is really sending.
+   * The session calls this from its own thread; the window flag is main-thread.
+   */
+  private fun keepScreenOn(on: Boolean) {
+    val activity = appContext.currentActivity ?: return
+    val apply = Runnable {
+      val window = activity.window ?: return@Runnable
+      if (on) {
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      } else {
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      }
+    }
+    if (Looper.myLooper() == Looper.getMainLooper()) apply.run()
+    else Handler(Looper.getMainLooper()).post(apply)
+  }
+
   override fun definition() = ModuleDefinition {
     Name("AppShareMirror")
 
@@ -120,15 +149,18 @@ class AppShareMirrorModule : Module() {
       val stale = HomeTerminalRegistry.bindModule(owner, resumed)
       if (stale.isNotEmpty()) Handler(Looper.getMainLooper()).post { stale.forEach { it.onHostDestroy() } }
       startPathWatch()
+      HomeFileRegistry.bindModule(owner, resumed)
     }
     OnActivityEntersForeground {
       if (lifetime.isModule(owner)) {
+        clearStopWatch()
         lifetime.resume(owner)
         refreshTerminalWindow()
         HomeTerminalAdmission.setForeground(owner, true)
         HomeTerminalRegistry.onForeground()
         // A retry that survived a brief inactive period dials at once on return.
         MirrorSessionStore.existing()?.onAppReturnedToForeground()
+        HomeFileRegistry.onForeground()
       }
     }
     OnActivityEntersBackground {
@@ -137,15 +169,20 @@ class AppShareMirrorModule : Module() {
         HomeTerminalAdmission.setForeground(owner, false)
         lifetime.pause(owner)
         HomeTerminalRegistry.onBackground()
+        // The shade or split screen only pauses; a send ends when the activity
+        // really stops (home, app switch, screen lock), never on a rotation.
+        watchForRealStop()
       }
     }
     OnDestroy {
       stopPathWatch()
+      clearStopWatch()
       terminalFocusContext?.removeWindowFocusChangeListener(terminalFocus)
       terminalFocusContext = null
       Handler(Looper.getMainLooper()).post { terminalDecorFocus.close() }
       if (lifetime.isModule(owner)) {
         HomeTerminalAdmission.releaseModule(owner)
+        HomeFileRegistry.destroy(owner)
         lifetime.destroy(owner)
         // Captured now, on this exact module, and cleaned on main: a late
         // destroy from a replaced module never touches the current one.
@@ -159,14 +196,7 @@ class AppShareMirrorModule : Module() {
       }
     }
 
-    Events(
-      "onConnectionStateChanged",
-      "onSourcesChanged",
-      "onShareStateChanged",
-      "onHostSettingsChanged",
-      "onSlowLinkChanged",
-      "onWindowArtwork",
-    )
+    Events(*HOME_EVENTS.toTypedArray())
 
     // MARK: - Connect (§4.2)
 
@@ -525,6 +555,148 @@ class AppShareMirrorModule : Module() {
       }
     }
 
+    // MARK: - Send files (§ files)
+    //
+    // One dedicated files-only link per owner. The picks are opened while the
+    // picker's grant is live and never cross to JavaScript as URIs.
+
+    AsyncFunction("openHomeFiles").Coroutine { ownerToken: Int, macId: String, revision: String ->
+      try {
+        val context = appContext.reactContext ?: throw MirrorModuleError("cancelled", "Cancelled.")
+        MirrorSessionStore.awaitHomeSettled()
+        if (!lifetime.isModule(owner)) throw MirrorModuleError("cancelled", "Cancelled.")
+        require(macId.matches(Regex("[0-9A-HJKMNP-TV-Z]{16}")) && revision.matches(Regex("[A-Za-z0-9_-]{1,96}")))
+        // The same owner is the same session: Try Again reconnects and keeps the
+        // picks from every closed or failed link state, and never leaks a second
+        // picks folder.
+        val existing = HomeFileRegistry.session(ownerToken)
+        if (existing != null && existing.macId == macId && existing.revision == revision) {
+          existing.reconnectForStatus()
+          return@Coroutine
+        }
+        val source = MirrorSessionStore.homeSource()
+          ?: throw MirrorModuleError("homeRouteUnavailable", "This saved Mac isn’t available on your local network.")
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        val hello = MirrorNegotiatedHello(
+          info.versionName ?: "0", info.longVersionCode.toString(), 1, Build.MODEL ?: "Android",
+          filesOnly = true,
+        )
+        // The sweep and lock of the copies folder are disk work, never main-thread.
+        val picks = withContext(Dispatchers.IO) {
+          HomeFilePicks(java.io.File(context.cacheDir, "appshare-send"))
+        }
+        val session = HomeFileRegistry.open(
+          owner, ownerToken, macId, revision, source, hello, picks,
+          keepAwake = ::keepScreenOn,
+        ) { event ->
+          if (lifetime.isModule(owner)) sendEvent("homeFiles", homeFilesPayload(event))
+        } ?: throw MirrorModuleError("cancelled", "Cancelled.")
+        session.start()
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        // The screen fires this call and never reads its promise: a rejection
+        // would leave it on "Connecting…" for ever. Say the link is unreachable.
+        val session = HomeFileRegistry.session(ownerToken)
+        if (session != null) {
+          session.unreachable()
+        } else if (lifetime.isModule(owner)) {
+          sendEvent("homeFiles", homeFilesPayload(HomeFilesEvent(
+            owner = ownerToken,
+            link = HomeFileLink.UNREACHABLE,
+            sending = false,
+            stop = null,
+            folder = null,
+            items = emptyList(),
+          )))
+        }
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("sendHomeFiles") { ownerToken: Int, ids: List<String> ->
+      HomeFileRegistry.session(ownerToken)?.send(ids)
+      Unit
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("stopHomeFiles") { ownerToken: Int ->
+      HomeFileRegistry.session(ownerToken)?.stop()
+      Unit
+    }.runOnQueue(Queues.MAIN)
+
+    Function("removeHomeFile") { ownerToken: Int, id: String ->
+      HomeFileRegistry.session(ownerToken)?.remove(id)
+      Unit
+    }
+
+    AsyncFunction("closeHomeFiles").Coroutine { ownerToken: Int ->
+      // A system picker cannot be dismissed from here, so its late result is
+      // dropped and the waiting promise is answered as nothing picked.
+      val waiting = pendingPicks.filterValues { it.owner == ownerToken }.keys.toList()
+      for (request in waiting) {
+        pendingPicks.remove(request)?.promise?.resolve(mapOf("added" to 0, "refused" to 0))
+      }
+      HomeFileRegistry.remove(ownerToken)?.let { session ->
+        withContext(Dispatchers.IO) { session.close() }
+      }
+      Unit
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("pickHomeFiles") { ownerToken: Int, kind: String, promise: Promise ->
+      if (HomeFileRegistry.session(ownerToken) == null) {
+        throw MirrorModuleError("cancelled", "Open the file screen first.")
+      }
+      val activity = appContext.currentActivity
+        ?: throw MirrorModuleError("cancelled", "Cancelled.")
+      val intent = when (kind) {
+        "photos" -> HomeFilePicker.photos(Build.VERSION.SDK_INT)
+        "files" -> HomeFilePicker.files()
+        else -> throw MirrorModuleError("notOffered", "That picker is not available.")
+      }
+      intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      val request = nextPickRequest()
+      pendingPicks[request] = PendingPick(ownerToken, promise)
+      try {
+        activity.startActivityForResult(intent, request)
+      } catch (error: Exception) {
+        pendingPicks.remove(request)
+        throw error
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    OnActivityResult { activity, (requestCode, resultCode, data) ->
+      val pending = pendingPicks.remove(requestCode) ?: return@OnActivityResult
+      val session = HomeFileRegistry.session(pending.owner)
+      val context = activity ?: appContext.reactContext
+      if (resultCode != Activity.RESULT_OK || data == null || session == null || context == null) {
+        pending.promise.resolve(mapOf("added" to 0, "refused" to 0))
+        return@OnActivityResult
+      }
+      // The same URI can arrive in both data and clipData.
+      val uris = LinkedHashSet<Uri>()
+      data.clipData?.let { clip ->
+        for (index in 0 until clip.itemCount) uris.add(clip.getItemAt(index).uri)
+      }
+      data.data?.let { uris.add(it) }
+      // Opening up to 50 provider descriptors is I/O: never on the main thread,
+      // and one stuck provider must not hang the app.
+      CoroutineScope(Dispatchers.IO).launch {
+        var added = 0
+        var refused = 0
+        for (uri in uris) {
+          val source = withTimeoutOrNull(PICK_OPEN_TIMEOUT_MILLIS) {
+            runInterruptible { AndroidHomeFileSource.open(context, uri) }
+          }
+          if (source != null && session.add(source)) added++ else refused++
+        }
+        // The picker backgrounded the app; the list stays and the link is
+        // reacquired for status only. Nothing sends without a new tap.
+        session.reconnectForStatus()
+        withContext(Dispatchers.Main) {
+          pending.promise.resolve(mapOf("added" to added, "refused" to refused))
+        }
+      }
+    }
+
     // MARK: - Dedicated Terminal admission (§ terminal)
     //
     // Native admission for the named Terminal view: one exact reserved owner,
@@ -619,6 +791,60 @@ class AppShareMirrorModule : Module() {
   }
 
   private var observed: MirrorSession? = null
+  private class PendingPick(val owner: Int, val promise: Promise)
+  private val pendingPicks = HashMap<Int, PendingPick>()
+  private var pickSequence = 6300
+  /** Watches a paused activity for the real stop that ends a Files send. */
+  private var fileStopObserver: androidx.lifecycle.LifecycleEventObserver? = null
+  private var fileStopLifecycle: androidx.lifecycle.Lifecycle? = null
+  companion object {
+    private const val PICK_OPEN_TIMEOUT_MILLIS = 5_000L
+
+    /**
+     * Every event this module sends. Expo refuses a send for a name that is
+     * not declared here, before the screen can hear anything.
+     */
+    internal val HOME_EVENTS = listOf(
+      "onConnectionStateChanged", "onSourcesChanged", "onShareStateChanged",
+      "onHostSettingsChanged", "onSlowLinkChanged", "onWindowArtwork", "homeFiles",
+    )
+  }
+
+  private fun nextPickRequest(): Int {
+    while (pendingPicks.containsKey(pickSequence)) {
+      pickSequence = if (pickSequence >= 65_000) 6300 else pickSequence + 1
+    }
+    return pickSequence
+  }
+
+  /**
+   * A Files send ends when the activity really stops, not when it pauses: the
+   * shade and split screen only pause. A rotation stops and rebuilds it, and
+   * is not a background either.
+   */
+  private fun watchForRealStop() {
+    clearStopWatch()
+    val lifecycle = (appContext.currentActivity as? androidx.lifecycle.LifecycleOwner)?.lifecycle
+      ?: return
+    val observer = androidx.lifecycle.LifecycleEventObserver { source, event ->
+      val changing = (source as? Activity)?.isChangingConfigurations == true
+      if (endsFilesSendOnStop(event, changing) && lifetime.isModule(owner)) {
+        clearStopWatch()
+        HomeFileRegistry.onBackground()
+      }
+    }
+    lifecycle.addObserver(observer)
+    fileStopObserver = observer
+    fileStopLifecycle = lifecycle
+  }
+
+  private fun clearStopWatch() {
+    val observer = fileStopObserver ?: return
+    fileStopLifecycle?.removeObserver(observer)
+    fileStopObserver = null
+    fileStopLifecycle = null
+  }
+
   private val connectionObserver: (MirrorSession.Connection) -> Unit = {
     if (lifetime.isModule(owner)) sendEvent("onConnectionStateChanged", connectionPayload())
   }
@@ -695,6 +921,25 @@ class AppShareMirrorModule : Module() {
   }
 
   // MARK: - Payloads (the §3 shapes, invariant across devices)
+
+  private fun homeFilesPayload(event: HomeFilesEvent): Map<String, Any?> = buildMap {
+    put("owner", event.owner)
+    put("link", event.link.wire)
+    put("sending", event.sending)
+    event.stop?.let { put("stop", it.wire) }
+    event.folder?.let { put("folder", it) }
+    put("items", event.items.map { item ->
+      buildMap<String, Any?> {
+        put("id", item.id)
+        put("name", item.name)
+        item.bytes?.let { put("bytes", it) }
+        put("state", item.state.wire)
+        put("sentBytes", item.sentBytes)
+        item.savedName?.let { put("savedName", it) }
+        item.reason?.let { put("reason", it.wire) }
+      }
+    })
+  }
 
   private fun connectionPayload(): Map<String, Any?> {
     val currentSession = session
@@ -844,3 +1089,12 @@ class AppShareMirrorModule : Module() {
     }
   }
 }
+
+/**
+ * A stop ends a Files send unless it is a config change: a rotation is not a
+ * background, a pause (the shade, split screen) is not a stop.
+ */
+internal fun endsFilesSendOnStop(
+  event: androidx.lifecycle.Lifecycle.Event,
+  changingConfigurations: Boolean,
+): Boolean = event == androidx.lifecycle.Lifecycle.Event.ON_STOP && !changingConfigurations
