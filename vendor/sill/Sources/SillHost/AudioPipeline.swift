@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 import SillAudio
 import StreamProtocol
@@ -132,8 +133,12 @@ final class AudioPipeline: @unchecked Sendable {   // main-actor state, and stat
     private var encoderUnavailable = false
     private var formatRefused = false
     private var scope: ScopedAudioStamp?  // the grant and subscription of a `.scopedApp` source; nil for any other
+    private var routeUID: String?        // the Mac's default output device, as last seen
+    private var routeListener: AudioObjectPropertyListenerBlock?
 
-    init() {}
+    init() {
+        queue.async { [weak self] in self?.watchOutputRoute() }
+    }
 
     // MARK: The encoder, ready before the first chunk
 
@@ -181,6 +186,7 @@ final class AudioPipeline: @unchecked Sendable {   // main-actor state, and stat
         requested = Request(key: .none, reason: "AppShare is quitting", make: { _ in .failed("quitting") })
         wanted = .none
         status = nil
+        queue.async { [weak self] in self?.stopWatchingOutputRoute() }
         if worker == nil { worker = Task { @MainActor in await self.run() } }
     }
 
@@ -329,6 +335,16 @@ final class AudioPipeline: @unchecked Sendable {   // main-actor state, and stat
         }
     }
 
+    /// The output device the Mac played through is gone (headphones unplugged, an interface
+    /// disconnected): the shared sound ends rather than moving to whatever the system picks next, and
+    /// nothing is retried for it. The next ask from the coordinator (Send Audio off and on, or its own
+    /// change) starts a fresh source.
+    @MainActor
+    private func routeWentAway() {
+        guard current != .none else { return }
+        follow(.none, reason: "the Mac's audio route went away") { _ in .failed("the Mac's audio route went away") }
+    }
+
     /// An error in one line: its own words for Sill's errors, else the system's with its domain and
     /// code (ScreenCaptureKit's −3801 for a missing permission, −3818 for sound that failed to start).
     static func describe(_ error: Error) -> String {
@@ -373,6 +389,82 @@ final class AudioPipeline: @unchecked Sendable {   // main-actor state, and stat
         case .desktop, .scopedDesktop: return (AudioFormat.sourceDesktop, nil)
         case .test, .none: return (AudioFormat.sourceTest, nil)
         }
+    }
+
+    // MARK: The Mac's audio route (on `queue`)
+
+    /// Core Audio's default output device, the property every route change moves. Watched on the
+    /// pipeline's queue (Core Audio is never called on the main actor), and only the device that was
+    /// there being gone ends the sound: a person's switch to another output keeps it, as a media
+    /// app does on a phone (`oldDeviceUnavailable`).
+    private static var outputRouteAddress: AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                   mScope: kAudioObjectPropertyScopeGlobal,
+                                   mElement: kAudioObjectPropertyElementMain)
+    }
+
+    private func watchOutputRoute() {
+        routeUID = Self.outputUID()
+        var address = Self.outputRouteAddress
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.outputRouteChanged() }
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, block) == noErr {
+            routeListener = block
+        }
+    }
+
+    private func stopWatchingOutputRoute() {
+        guard let block = routeListener else { return }
+        var address = Self.outputRouteAddress
+        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, block)
+        routeListener = nil
+    }
+
+    /// On `queue`: the default output changed. If the one before it no longer exists, the route went
+    /// away and the sound ends on the main actor; if it does, someone chose another output.
+    private func outputRouteChanged() {
+        let seen = Self.outputUID()
+        let before = routeUID
+        routeUID = seen
+        guard let before, before != seen, !Self.outputExists(before) else { return }
+        Task { @MainActor in self.routeWentAway() }
+    }
+
+    private static func outputUID() -> String? {
+        var address = outputRouteAddress
+        var device = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.stride)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr,
+              device != kAudioObjectUnknown else { return nil }
+        var uidAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID,
+                                                    mScope: kAudioObjectPropertyScopeGlobal,
+                                                    mElement: kAudioObjectPropertyElementMain)
+        var uid: CFString = "" as CFString
+        var uidSize = UInt32(MemoryLayout<CFString>.stride)
+        guard AudioObjectGetPropertyData(device, &uidAddress, 0, nil, &uidSize, &uid) == noErr else { return nil }
+        return uid as String
+    }
+
+    /// Whether a device with this UID is still there and alive (Core Audio translates a UID to its
+    /// object; a device that is unplugged can linger in the list, not alive, until it is removed).
+    private static func outputExists(_ uid: String) -> Bool {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var device = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.stride)
+        var cf = uid as CFString
+        let result = withUnsafePointer(to: &cf) { qualifier in
+            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, UInt32(MemoryLayout<CFString>.stride),
+                                       qualifier, &size, &device)
+        }
+        guard result == noErr, device != kAudioObjectUnknown else { return false }
+        var alive: UInt32 = 1
+        var aliveAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsAlive,
+                                                     mScope: kAudioObjectPropertyScopeGlobal,
+                                                     mElement: kAudioObjectPropertyElementMain)
+        var aliveSize = UInt32(MemoryLayout<UInt32>.stride)
+        guard AudioObjectGetPropertyData(device, &aliveAddress, 0, nil, &aliveSize, &alive) == noErr else { return true }
+        return alive != 0
     }
 
     // MARK: The sound (on `queue`)
