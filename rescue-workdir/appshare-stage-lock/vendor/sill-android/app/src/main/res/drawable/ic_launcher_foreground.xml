@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- The mark stays inside the adaptive icon's central safe circle. -->
+    <group android:scaleX="1.2" android:scaleY="1.2"
+        android:translateX="15.6" android:translateY="15.6">
+        <path android:strokeColor="#ADADAD"
+            android:strokeWidth="3.5" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M18 37H17Q13 37 13 33V19Q13 15 17 15H36Q40 15 40 19" />
+        <path android:strokeColor="#FFFFFF"
+            android:strokeWidth="3.5" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M28 25H46A4 4 0 0 1 50 29V45A4 4 0 0 1 46 49H28A4 4 0 0 1 24 45V29A4 4 0 0 1 28 25Z" />
+        <path android:strokeColor="#FFFFFF"
+            android:strokeWidth="3.5" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M30.5 37H43.5M38.5 32L43.5 37 38.5 42" />
+    </group>
+</vector>

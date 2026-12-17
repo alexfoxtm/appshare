@@ -1,0 +1,2 @@
+# The sign-in verifier's contract and kernel proof, compiled as one module with this check's fixture.
+Sources/SignInVerifierCore/*.swift
