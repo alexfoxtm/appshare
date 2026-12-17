@@ -163,7 +163,7 @@ function duoChrome(
     };
   } = {},
 ) {
-  const window = input.window ?? { width: 900, height: 1350 };
+  const window = input.window ?? { width: 1350, height: 900 };
   const safeArea = input.safeArea ?? { top: 32, bottom: 20, left: 0, right: 0 };
   return deriveMirrorChrome({
     window,
@@ -172,11 +172,19 @@ function duoChrome(
     hinge: {
       orientation: "vertical",
       bent: true,
-      rect: { x: input.hingeX ?? 446, y: 0, width: 8, height: window.height },
+      rect: { x: input.hingeX ?? 671, y: 0, width: 8, height: window.height },
     },
     keyboardReservedHeight: input.keyboardReservedHeight ?? 0,
     footerSize: 44,
-    metrics: input.metrics ?? null,
+    metrics: {
+      width: window.width,
+      height: window.height,
+      safeArea,
+      hasHinge: true,
+      horizontalSizeClass: "regular",
+      verticalBarEdge: "right",
+      ...(input.metrics ?? {}),
+    },
   });
 }
 
@@ -267,15 +275,15 @@ function setup() {
 
 test("draws a flush, full-height edge panel with the controls from the safe top", async () => {
   const chrome = duoChrome();
-  expect(chrome.duoRail).toEqual({ x: 844, y: 0, width: 56, height: 1350 });
+  expect(chrome.duoRail).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
   const screen = setup();
   try {
     await screen.mount(chrome);
     expect(screen.rect()).toEqual({
-      x: 844,
+      x: 1294,
       y: 0,
       width: 56,
-      height: 1350,
+      height: 900,
     });
     const surface = screen.surface();
     expect(surface.style.position).toBe("absolute");
@@ -378,10 +386,10 @@ test("with the software keyboard up, Keyboard stays on the rail as Hide keyboard
     });
     // The panel continues behind the IME; Keyboard is the column's last item above it.
     expect(screen.rect()).toEqual({
-      x: 844,
+      x: 1294,
       y: 0,
       width: 56,
-      height: 1350,
+      height: 900,
     });
     expect(screen.padding().bottom).toBe(399);
     expect(screen.bottomItems()).toEqual(["Hide keyboard"]);
@@ -394,7 +402,7 @@ test("with the software keyboard up, Keyboard stays on the rail as Hide keyboard
     // A viewport that fits less than one target mounts no controls: the
     // resolver refuses a partial column, so the footer plan stays in the
     // layout the menu anchors read while nothing is drawn.
-    const cramped = duoChrome({ keyboardReservedHeight: 1300 });
+    const cramped = duoChrome({ keyboardReservedHeight: 850 });
     expect(cramped.duoRailLayout!.footerInScroll).toBe(true);
     expect(cramped.duoRailLayout!.first.height).toBe(0);
     await screen.mount(cramped, {
@@ -428,7 +436,7 @@ test("reports how far the upper column is scrolled, so menus anchor to the drawn
   const onScrollOffset = vi.fn();
   const screen = setup();
   try {
-    await screen.mount(duoChrome({ keyboardReservedHeight: 1150 }), { onScrollOffset });
+    await screen.mount(duoChrome({ keyboardReservedHeight: 700 }), { onScrollOffset });
     const scroller = screen.surface().querySelector<HTMLElement>('[data-scroll="true"]')!;
     act(() => {
       scroller.scrollTop = 40;
@@ -478,11 +486,11 @@ test("draws no bottom group when the Keyboard item is absent", async () => {
 test("the rail ends at the usable edge and the picture fills the rest", async () => {
   const cases = [
     {
-      window: { width: 900, height: 1350 },
-      hingeX: 446,
+      window: { width: 1200, height: 800 },
+      hingeX: 600,
       safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
-      rail: { x: 844, y: 0, width: 56, height: 1350 },
-      edge: 900,
+      rail: { x: 1144, y: 0, width: 56, height: 800 },
+      edge: 1200,
     },
     {
       // No bar report yet: R = max(56, 44) is one flush band, so the design
@@ -495,11 +503,11 @@ test("the rail ends at the usable edge and the picture fills the rest", async ()
       edge: 1350,
     },
     {
-      window: { width: 673, height: 841 },
-      hingeX: 336,
+      window: { width: 841, height: 673 },
+      hingeX: 420,
       safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
-      rail: { x: 617, y: 0, width: 56, height: 841 },
-      edge: 673,
+      rail: { x: 785, y: 0, width: 56, height: 673 },
+      edge: 841,
     },
   ];
   for (const entry of cases) {
