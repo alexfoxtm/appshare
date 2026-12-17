@@ -29,6 +29,9 @@ public enum InstalledChooser {
         WindowPickerMessage.isLowercaseUUID(text) && text != zeroID
     }
 
+    /// The Mac's sentence as the reply carries it: at most `maxNote` code points.
+    public static func boundedNote(_ text: String) -> String { text.pickerBounded(maxNote) }
+
     /// Kind 202, device → host: the one catalog request or one bounded open ask.
     public enum Request: Equatable, Sendable {
         case catalog
@@ -91,6 +94,13 @@ public struct InstalledChooserReply: Codable, Equatable, Sendable {
         self.id = id
         self.result = result
         self.note = note
+    }
+
+    /// The same reply with its note at the bound the wire allows; a reply without a note is unchanged.
+    public var bounded: InstalledChooserReply {
+        guard let note else { return self }
+        return InstalledChooserReply(offer: offer, id: id, result: result,
+                                     note: InstalledChooser.boundedNote(note))
     }
 
     /// A bounded payload naming a valid ask: version 1, two canonical distinct ids, a known result.

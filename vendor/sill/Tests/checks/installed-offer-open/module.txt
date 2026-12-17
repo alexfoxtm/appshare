@@ -3,4 +3,5 @@ Sources/SillHost/InstalledApps.swift
 Sources/SillHost/InstalledOfferCatalog.swift
 Sources/SillHost/InstalledAppOpen.swift
 Sources/SillHost/InstalledOfferOpen.swift
+Sources/SillHost/InstalledOpenDecision.swift
 flags: -package-name sill

@@ -120,6 +120,83 @@ if let launch = InstalledOfferOpen.launch(offer: offer, id: failingID, liveOffer
     check(false, "the failing app's id resolves")
 }
 
+// MARK: the live-offer decision, before and after the launch await
+
+/// The sentence a decision carries, if it refuses.
+func note(_ decision: InstalledOpenDecision) -> String? {
+    if case .refuse(let refusal) = decision { return refusal.note }
+    return nil
+}
+
+let selectionID = UUID()
+let liveFacts = InstalledOpenDecision.Facts(
+    foreground: true, askedOffer: offer,
+    selection: .init(id: selectionID, offer: offer, lockRevision: 7),
+    lockRevision: 7,
+    retained: .init(selection: selectionID, offer: offer, sameConnection: true),
+    recipientCurrent: true, windowsOffered: true,
+    page: .init(selection: selectionID, offer: offer))
+check(InstalledOpenDecision.decide(liveFacts) == .admit, "a live offer with its stored page is admitted")
+
+var noPage = liveFacts
+noPage.page = nil
+let missing = InstalledOpenDecision.decide(noPage)
+check(missing == .refuse(.catalogMissing), "a live offer with no stored catalog page is refused as missing")
+check(note(missing) == "That offer has no installed apps page.", "a missing page has its own sentence")
+check(note(missing) != "That offer is no longer live.", "a missing page is not called a dead offer")
+
+var otherPage = liveFacts
+otherPage.page = .init(selection: UUID(), offer: offer)
+check(InstalledOpenDecision.decide(otherPage) == .refuse(.catalogMissing),
+      "a page stored for another selection is missing for this one")
+otherPage.page = .init(selection: selectionID, offer: otherOffer)
+check(InstalledOpenDecision.decide(otherPage) == .refuse(.catalogMissing),
+      "a page stored for another offer is missing for this one")
+
+var dead: [(String, InstalledOpenDecision.Facts)] = []
+func deadOffer(_ name: String, _ change: (inout InstalledOpenDecision.Facts) -> Void) {
+    var facts = liveFacts
+    change(&facts)
+    dead.append((name, facts))
+}
+deadOffer("not in the foreground") { $0.foreground = false }
+deadOffer("another offer asked") { $0.askedOffer = otherOffer }
+deadOffer("no selection") { $0.selection = nil }
+deadOffer("another selected offer") { $0.selection?.offer = otherOffer }
+deadOffer("the lock moved") { $0.lockRevision += 1 }
+deadOffer("the selection's lock moved") { $0.selection?.lockRevision += 1 }
+deadOffer("no retained choices") { $0.retained = nil }
+deadOffer("another retained selection") { $0.retained?.selection = UUID() }
+deadOffer("another retained offer") { $0.retained?.offer = otherOffer }
+deadOffer("another retained connection") { $0.retained?.sameConnection = false }
+deadOffer("the recipient left") { $0.recipientCurrent = false }
+deadOffer("windows no longer offered") { $0.windowsOffered = false }
+for (name, facts) in dead {
+    let decision = InstalledOpenDecision.decide(facts)
+    check(decision == .refuse(.offerNotLive), "\(name): the offer is dead")
+    check(note(decision) == "That offer is no longer live.", "\(name): says the dead-offer sentence")
+}
+
+let success = InstalledChooserReply(offer: offer, id: unknownID, result: .opened)
+let settled = InstalledOpenDecision.answer(success, facts: dead[0].1)
+check(settled.result == .couldNotOpen, "a success whose offer died during the await becomes couldNotOpen")
+check(settled.note == "That offer is no longer live.", "and it carries the dead-offer sentence")
+check(InstalledOpenDecision.answer(success, facts: liveFacts) == success,
+      "a success on a still-live offer is kept")
+check(InstalledOpenDecision.answer(success, facts: noPage).result == .couldNotOpen,
+      "a success whose page vanished during the await becomes couldNotOpen")
+
+let long = InstalledChooserReply(offer: offer, id: unknownID, result: .couldNotOpen,
+                                 note: String(repeating: "x", count: InstalledChooser.maxNote * 4))
+let bounded = InstalledOpenDecision.answer(long, facts: liveFacts)
+check(bounded.note?.unicodeScalars.count == InstalledChooser.maxNote,
+      "a long note is bounded to maxNote before it is sent")
+check(bounded.note != long.note, "the long note is not sent whole")
+let boundedPayload = Wire.encode(bounded)
+check(boundedPayload.count <= InstalledChooser.maxReplyBytes, "the bounded reply fits the reply cap")
+check(InstalledChooserReply.parse(boundedPayload)?.note == bounded.note,
+      "and the device reads the bounded note back whole")
+
 // MARK: the wiring, read as text
 
 let root = ProcessInfo.processInfo.environment["CHECK_ROOT"].map { URL(fileURLWithPath: $0) }
@@ -145,6 +222,20 @@ check(askAt != nil && choiceAt != nil && askAt! < choiceAt!,
       "the installed asks are handled before the exact window choice")
 check(picker.contains("case .open(let offer, let row):"), "the open ask is handled in handlePicker")
 check(picker.contains("handleInstalledOpen((offer: offer, id: row)"), "it goes to the installed open, not the choice")
+let openAt = picker.range(of: "handleInstalledOpen((offer: offer, id: row)")?.lowerBound
+check(openAt != nil && choiceAt != nil && openAt! < choiceAt!,
+      "the installed open is handled before the exact window choice")
+
+let open = body(of: "private func handleInstalledOpen(", in: coordinator) ?? ""
+check(!open.isEmpty, "handleInstalledOpen is found")
+check(open.contains("InstalledOpenDecision.decide("), "the open asks the decision type")
+let awaitAt = open.range(of: "await InstalledOfferOpen.reply")?.lowerBound
+let answerAt = open.range(of: "InstalledOpenDecision.answer")?.lowerBound
+check(awaitAt != nil && answerAt != nil && awaitAt! < answerAt!,
+      "the same live-offer decision runs again after the launch await")
+for forbidden in ["singleWindowChoices[id] = nil", "permitsPicker", "startSingleWindow", "beginCapture"] {
+    check(!open.contains(forbidden), "the open never runs \(forbidden)")
+}
 
 check(coordinator.contains("catalog: InstalledOfferCatalog)] = [:]"),
       "the catalog that minted the page's ids is stored beside it")

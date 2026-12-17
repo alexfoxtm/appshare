@@ -14171,6 +14171,25 @@ extension StreamCoordinator {
         }
     }
 
+    /// The live-offer facts an installed open is judged on: read before the launch and again after
+    /// its await, so a success cannot be sent after the offer died.
+    private func installedOpenFacts(_ ask: (offer: String, id: String), from connection: NWConnection,
+                                    session: HostViewerModeSession, lock: LockGate.Snapshot,
+                                    foreground: @Sendable () -> Bool) -> InstalledOpenDecision.Facts {
+        let id = ObjectIdentifier(connection)
+        let selection = session.selected, retained = singleWindowChoices[id]
+        let page = singleWindowInstalledPages[id]
+        return .init(foreground: foreground(), askedOffer: ask.offer,
+                     selection: selection.map { .init(id: $0.id, offer: $0.singleRequest,
+                                                     lockRevision: $0.lockRevision) },
+                     lockRevision: lock.revision,
+                     retained: retained.map { .init(selection: $0.selection, offer: $0.request,
+                                                   sameConnection: $0.recipient.connection === connection) },
+                     recipientCurrent: retained.map { scopedRecipientIsCurrent($0.recipient) } ?? false,
+                     windowsOffered: offeredViewerModes(to: connection).contains(.windows),
+                     page: page.map { .init(selection: $0.selection, offer: $0.offer) })
+    }
+
     /// A kind 202 open ask on a live exact offer: resolve the row id on the catalog that minted the
     /// page, then open that app without activating it. It never chooses a window, clears the exact
     /// list, resets the viewer mode or starts a capture.
@@ -14178,36 +14197,38 @@ extension StreamCoordinator {
                                      session: HostViewerModeSession,
                                      foreground: @escaping @Sendable () -> Bool) {
         let id = ObjectIdentifier(connection), lock = lockGate.snapshot
-        guard foreground(), let selection = session.selected, let offer = selection.singleRequest,
-              offer == ask.offer, selection.lockRevision == lock.revision,
-              let retained = singleWindowChoices[id], retained.selection == selection.id,
-              retained.request == offer, retained.recipient.connection === connection,
-              scopedRecipientIsCurrent(retained.recipient),
-              offeredViewerModes(to: connection).contains(.windows),
-              var page = singleWindowInstalledPages[id], page.selection == selection.id,
-              page.offer == offer else {
+        switch InstalledOpenDecision.decide(installedOpenFacts(ask, from: connection, session: session,
+                                                               lock: lock, foreground: foreground)) {
+        case .refuse(let refusal):
             server.sendInstalledOpenReply(InstalledChooserReply(offer: ask.offer, id: ask.id,
                                                                  result: .couldNotOpen,
-                                                                 note: "That offer is no longer live."),
+                                                                 note: refusal.note),
                                           to: connection, lock: lock, session: session,
                                           foreground: foreground)
             return
+        case .admit:
+            break
         }
-        let launch = InstalledOfferOpen.launch(offer: ask.offer, id: ask.id, liveOffer: offer,
+        // decide admitted only while this page was stored.
+        guard var page = singleWindowInstalledPages[id] else { return }
+        let launch = InstalledOfferOpen.launch(offer: ask.offer, id: ask.id,
+                                              liveOffer: session.selected?.singleRequest,
                                               catalog: &page.catalog)
         // Keep the catalog's spend even when the bundle's URL no longer verifies.
         singleWindowInstalledPages[id] = page
         guard let launch else {
             server.sendInstalledOpenReply(InstalledChooserReply(offer: ask.offer, id: ask.id,
                                                                  result: .couldNotOpen,
-                                                                 note: "That app is no longer available."),
+                                                                 note: InstalledOpenDecision.appUnavailableNote),
                                           to: connection, lock: lock, session: session,
                                           foreground: foreground)
             return
         }
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let reply = await InstalledOfferOpen.reply(for: launch, offer: ask.offer, id: ask.id)
+            let launched = await InstalledOfferOpen.reply(for: launch, offer: ask.offer, id: ask.id)
+            let reply = InstalledOpenDecision.answer(launched, facts: self.installedOpenFacts(
+                ask, from: connection, session: session, lock: lock, foreground: foreground))
             self.server.sendInstalledOpenReply(reply, to: connection, lock: lock, session: session,
                                               foreground: foreground)
         }
