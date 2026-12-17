@@ -933,6 +933,37 @@ describe("horizontal Duo with the software keyboard", () => {
     // With the keyboard gone the split has a deck again, so the switch returns.
     expect(splitAtFoldRenders({ ...fixture, keyboardHeight: 0 })).toBe(true);
   });
+
+  test("M2: a reported left rail bounds the card from its inner edge", () => {
+    const leftRail: MirrorRect = { x: 0, y: 0, width: 56, height: 951 };
+    const leftDisplay: MirrorRect = { x: 0, y: 175, width: 44, height: 44 };
+    const bounds = deriveRailPickerBounds({
+      ...fixture,
+      trigger: leftDisplay,
+      rail: leftRail,
+      edge: "left",
+      fallback: coveredDeck,
+    });
+    // The pane starts after the rail and keeps the whole safe right, not a
+    // zero-width sliver on the rail's far side.
+    expect(bounds[0]).toEqual({ x: 56, y: 82, width: 613, height: 365.5 });
+    expect(bounds[0]?.width).toBeGreaterThan(0);
+  });
+
+  test("M3: without a horizontal fold a left rail trims the fallback's left", () => {
+    const fallback: MirrorRect = { x: 0, y: 82, width: 669, height: 835 };
+    const bounds = deriveRailPickerBounds({
+      window: fixture.window,
+      safeArea: fixture.safeArea,
+      hinge: null,
+      keyboardHeight: 0,
+      trigger: display,
+      rail: { x: 0, y: 0, width: 56, height: 951 },
+      edge: "left",
+      fallback,
+    });
+    expect(bounds).toEqual([{ x: 56, y: 82, width: 613, height: 835 }]);
+  });
 });
 
 describe("inactive panel padding", () => {

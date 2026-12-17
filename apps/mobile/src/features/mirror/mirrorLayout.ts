@@ -755,26 +755,36 @@ export function deriveRailPickerBounds(input: {
   readonly trigger: MirrorRect;
   /** The edge rail panel: its near edge is the content boundary. */
   readonly rail: MirrorRect;
+  /** The edge the rail sits on; defaults to right. */
+  readonly edge?: "left" | "right";
   /** The layout's own popover area, kept when there is no horizontal fold. */
   readonly fallback: MirrorRect;
 }): readonly MirrorRect[] {
   const { hinge, window: size, safeArea: safe } = input;
+  const edge = input.edge ?? "right";
+  // The rail's inner edge is the content boundary on either side: the panel's
+  // left edge on the right, its right edge on the left.
+  const railInward = clampNonNegative(
+    edge === "left" ? input.rail.x + input.rail.width : input.rail.x,
+  );
   if (hinge === null || hinge.orientation !== "horizontal") {
-    // The rail is the rightmost control in every posture. A rail that could
-    // not claim the system band sits left of it, so the card's pane ends at
-    // the rail too: never under its 48 pt lane.
     const fallback = input.fallback;
-    const right = Math.max(fallback.x, Math.min(fallback.x + fallback.width, input.rail.x));
-    return [{ ...fallback, width: right - fallback.x }];
+    const fallbackRight = fallback.x + fallback.width;
+    const start =
+      edge === "left" ? Math.max(fallback.x, Math.min(fallbackRight, railInward)) : fallback.x;
+    const end =
+      edge === "left" ? fallbackRight : Math.max(fallback.x, Math.min(fallbackRight, railInward));
+    return [{ ...fallback, x: start, width: clampNonNegative(end - start) }];
   }
   const w = clampNonNegative(size.width);
   const h = clampNonNegative(size.height);
-  const left = clampNonNegative(safe.left);
-  // The rail is the rightmost control: its near edge ends the clear content.
-  const right = Math.max(
-    left,
-    Math.min(clampNonNegative(w - safe.right), clampNonNegative(input.rail.x)),
-  );
+  const safeLeft = clampNonNegative(safe.left);
+  const safeRight = Math.max(safeLeft, clampNonNegative(w - safe.right));
+  // On a left edge the pane starts at the rail's inner edge and ends at the
+  // safe right; on a right edge it starts at the safe left and ends at the
+  // rail's inner edge.
+  const left = edge === "left" ? Math.min(safeRight, Math.max(safeLeft, railInward)) : safeLeft;
+  const right = edge === "left" ? safeRight : Math.max(safeLeft, Math.min(safeRight, railInward));
   const width = clampNonNegative(right - left);
   const top = clampNonNegative(safe.top);
   // The keyboard covers the bottom inset while it is up, never both.
