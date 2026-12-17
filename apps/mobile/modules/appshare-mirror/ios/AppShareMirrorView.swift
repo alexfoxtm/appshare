@@ -623,7 +623,7 @@ final class AppShareMirrorView: ExpoView {
     // The command answers with the state it resolved, even while the picture
     // is still travelling there.
     let viewport = currentViewport()
-    if animated, start != target {
+    if animated, !UIAccessibility.isReduceMotionEnabled, start != target {
       zoom = start.zoom
       pan = start.pan
       startZoomAnimation(
@@ -664,7 +664,7 @@ final class AppShareMirrorView: ExpoView {
     // The command answers with the state it resolved, even while the picture
     // is still travelling there.
     let viewport = currentViewport()
-    if animated, start != target {
+    if animated, !UIAccessibility.isReduceMotionEnabled, start != target {
       self.zoom = start.zoom
       pan = start.pan
       startZoomAnimation(from: start, to: target, anchor: at, fitted: fitted, ceiling: ceiling)
