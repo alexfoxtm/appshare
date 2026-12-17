@@ -81,5 +81,20 @@ expect(squeezed.contains("appAudio: false, mirrorDisplay: displayID)"),
 expect(squeezed.contains("if session.mirrorControlConsent, let audio = mirrorAudio, audio.scope == mirror.pictureScope"),
        "Mirror sound stays behind the consent negotiation")
 
+// MARK: The session button's exact commands ride the existing mirrorAudio control
+
+expect(MirrorAudioRequest.Feature(rawValue: "microphone.arm") == .microphoneArm
+       && MirrorAudioRequest.Feature(rawValue: "microphone.disarm") == .microphoneDisarm,
+       "the session button's exact strings decode on the existing mirrorAudio control")
+expect(MirrorAudioRequest.Feature(rawValue: "microphone.armed") == nil,
+       "the Mac's answers are not commands")
+let armScope = UUID().uuidString.lowercased(), armRequest = UUID().uuidString.lowercased()
+let armPayload = Data(#"{"scope":"\#(armScope)","request":"\#(armRequest)","feature":"microphone.arm","enabled":true}"#.utf8)
+expect((try? JSONDecoder().decode(MirrorAudioRequest.self, from: armPayload))?.feature == .microphoneArm,
+       "an inbound arm decodes from the session's control payload")
+expect(squeezed.contains("case .microphoneArm:"), "the host switches on the arm command")
+expect(squeezed.contains("if self.phoneMicrophoneArm(connection, mirrorRequest: ask.request)"),
+       "the older prompt marks the mic on only after the gate arms")
+
 print("Mirror sound: a hello capability is not approval; the Mac's one answer arms one arm;")
 print("independent window-share sound and Stop keep their rules. Legacy clients get no Mirror sound.")

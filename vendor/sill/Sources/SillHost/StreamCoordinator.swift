@@ -15799,7 +15799,18 @@ extension StreamCoordinator {
                   let request = Wire.decode(MirrorAudioRequest.self, from: message.payload),
                   request.scope == mirrorAudio?.scope, request.scope == generation.uuidString.lowercased(),
                   WindowPickerMessage.isLowercaseUUID(request.request) else { return }
-            requestMirrorAudio(request, mirror: mirror, current: current)
+            switch request.feature {
+            case .microphoneArm:
+                guard phoneMicrophoneArm(connection, mirrorRequest: request.request) else { return }
+                _ = publication.setMirrorAudio(mic: true, request: request.request,
+                                               generation: mirror.generation, epoch: mirror.epoch)
+            case .microphoneDisarm:
+                _ = publication.setMirrorAudio(mic: false, request: nil,
+                                               generation: mirror.generation, epoch: mirror.epoch)
+                phoneMicrophoneDisarm(connection)
+            case .mic, .sound:
+                requestMirrorAudio(request, mirror: mirror, current: current)
+            }
             return
         }
         if message.kind == .scopedAudioListen {
@@ -19877,8 +19888,9 @@ extension StreamCoordinator {
                       self.publication.setMirrorAudio(mic: true, request: ask.request, generation: mirror.generation,
                                                       epoch: mirror.epoch) else { return }
                 self.micStates[id] = MicrophoneState(state: MicrophoneState.idle, codecs: MicrophoneCodec.hostTakes)
-                self.phoneMicrophoneArm(connection, mirrorRequest: ask.request)
-                self.mirrorAudio?.mic = .on
+                if self.phoneMicrophoneArm(connection, mirrorRequest: ask.request) {
+                    self.mirrorAudio?.mic = .on
+                }
             } else if self.publication.setMirrorAudio(mic: false, request: ask.request, generation: mirror.generation,
                                                        epoch: mirror.epoch) {
                 self.mirrorAudio?.sound = .on
@@ -19893,7 +19905,9 @@ extension StreamCoordinator {
     /// Mac's default input is AppShare Microphone over any older share route. A second phone replaces
     /// the first: the first is told, and its queued samples are overwritten, never played out. Only a
     /// pairing with a saved microphone grant may arm; no grant is asked once and changes nothing.
-    package func phoneMicrophoneArm(_ connection: NWConnection, mirrorRequest: String? = nil) {
+    /// True when the gate let it through, so a caller never shows the mic as on after a refusal.
+    @discardableResult
+    package func phoneMicrophoneArm(_ connection: NWConnection, mirrorRequest: String? = nil) -> Bool {
         let session = ObjectIdentifier(connection)
         let grant = routes[session]?.fingerprint.flatMap { remote?.pairedDevice(for: $0)?.microphoneGrant }
         switch PhoneMicrophoneTrust.decide(paired: sessionPaired(session), grant: grant) {
@@ -19901,10 +19915,10 @@ extension StreamCoordinator {
             break
         case .needsTrust:
             phoneMicrophoneControl?("microphone.needs-trust", session)
-            return
+            return false
         case .notPaired:
             phoneMicrophoneControl?("microphone.denied", session)
-            return
+            return false
         }
         if let previous = phoneMicrophoneSession, previous != session {
             if let hal = halMicrophone { hal.queue.async { hal.replace() } }
@@ -19920,6 +19934,7 @@ extension StreamCoordinator {
                     self.mirrorAudio?.mic = .on
                 case .unavailable, .failed:
                     self.phoneMicrophoneSession = nil
+                    self.mirrorAudio?.mic = .denied
                     self.phoneMicrophoneControl?("microphone.denied", session)
                 }
             }
@@ -19928,6 +19943,7 @@ extension StreamCoordinator {
             phoneMicrophoneControl?("microphone.armed", session)
         }
         applyMicrophoneBinding(mirrorRequest: mirrorRequest)
+        return true
     }
 
     /// The phone's button went off: the share's own binding applies again, or `.none`, and the route

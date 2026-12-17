@@ -1544,7 +1544,12 @@ public struct MirrorAudioState: Codable, Sendable {
 }
 
 public struct MirrorAudioRequest: Decodable, Sendable {
-    public enum Feature: String, Decodable, Sendable { case sound, mic }
+    public enum Feature: String, Decodable, Sendable {
+        case sound, mic
+        /// The session mic button's exact commands, carried by this same control.
+        case microphoneArm = "microphone.arm"
+        case microphoneDisarm = "microphone.disarm"
+    }
     public let scope: String
     public let request: String
     public let feature: Feature
