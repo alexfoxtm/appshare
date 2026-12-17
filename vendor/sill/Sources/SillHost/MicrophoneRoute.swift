@@ -240,9 +240,10 @@ final class MicrophoneRoute {
             return .failed
         }
         if previous == system.appShareUID {
-            // The person chose it already: keep that, with nothing earlier to restore.
+            // The person chose it already, or an earlier restore failed and left its journal: adopt
+            // that record so this session's disarm finishes the job, and keep it until it does.
             sessionArmed = true
-            sessionPrevious = nil
+            sessionPrevious = journal.load()?.previousUID
             return .kept
         }
         guard journal.save(.init(previousUID: previous, routedAt: clock())) else {

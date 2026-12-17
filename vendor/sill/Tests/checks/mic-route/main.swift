@@ -283,6 +283,44 @@ do { // The session mic button: on switches the Mac's default, off/end/disconnec
           && d.current == "USBMic" && !d.routable && n.record == nil,
           "launch restores after a crash while the button was on")
 }
+do { // A failed restore keeps the journal, is retried in this launch, and a later arm adopts it.
+    let (a, j, r) = fresh()
+    _ = r.begin()
+    a.failSet = true
+    check(r.end() == .failed && a.current == appShare && j.record?.previousUID == "USBMic",
+          "a refused restore keeps the journal")
+    a.failSet = false
+    check(r.recover() == .restored("USBMic") && a.current == "USBMic" && !a.routable && j.record == nil,
+          "the retry restores without a relaunch")
+
+    let (b, k, s) = fresh()
+    _ = s.begin()
+    b.failSet = true
+    check(s.end() == .failed && k.record != nil, "the failed restore leaves the journal")
+    check(s.arm() == .kept && b.current == appShare && k.record?.previousUID == "USBMic",
+          "a later arm adopts the journal and keeps the input")
+    b.failSet = false
+    check(s.disarm() == .restored("USBMic") && b.current == "USBMic" && !b.routable && k.record == nil,
+          "the button's off finishes the adopted restore")
+
+    let (c, m, t) = fresh()
+    _ = t.begin()
+    c.failSet = true
+    _ = t.end()
+    check(t.arm() == .kept && m.record != nil, "arm adopts after another failed restore")
+    check(t.disarm() == .failed && m.record?.previousUID == "USBMic", "a refused adopted restore keeps the journal")
+    c.failSet = false
+    check(t.recover() == .restored("USBMic") && c.current == "USBMic" && m.record == nil,
+          "and the retry finishes it later")
+
+    let (d, n, u) = fresh()
+    _ = u.begin()
+    d.current = "BuiltInMic" // chosen in Sound settings: the journal is no longer ours
+    check(u.end() == .keptUserChoice && n.record == nil, "the person's choice clears the journal")
+    check(u.arm() == .armed && d.current == appShare && n.record?.previousUID == "BuiltInMic",
+          "a later arm starts a fresh record, not the old one")
+    check(u.disarm() == .restored("BuiltInMic") && n.record == nil, "and restores that choice")
+}
 do { // A Core Audio call that blocks holds its queue, never the main actor.
     let queue = DispatchQueue(label: "check.mic-route.off-main")
     let audio = BlockingAudio()
