@@ -2489,7 +2489,7 @@ it("sizes Match from the resting slot, never the IME-squeezed picture", async ()
 });
 
 it.skipIf(isAndroid)(
-  "asks Match for the whole window when the resting Duo toolbar floats",
+  "asks Match for the picture beside the Duo rail, never the bottom floater",
   async () => {
     const window = { width: 951, height: 669 };
     const insets = { top: 0, bottom: 34, left: 0, right: 84 };
@@ -2506,12 +2506,17 @@ it.skipIf(isAndroid)(
         reservedRegions: [],
       },
     };
-    // The floating toolbar overlays the picture: the request is the window.
-    expect((await measureMatchRequest(options)).requested).toEqual(window);
+    // The column is drawn on the reported edge, so the request is the picture
+    // slot beside it - not the whole window a floating toolbar would overlay.
+    const besideRail = {
+      width: window.width - insets.right,
+      height: window.height - insets.bottom,
+    };
+    expect((await measureMatchRequest(options)).requested).toEqual(besideRail);
     keyboard.visible = true;
     keyboard.height = 336;
     try {
-      expect((await measureMatchRequest(options)).requested).toEqual(window);
+      expect((await measureMatchRequest(options)).requested).toEqual(besideRail);
     } finally {
       keyboard.visible = false;
       keyboard.height = 0;
@@ -4687,110 +4692,81 @@ const anchoredRect = (element: HTMLElement): MirrorRect => ({
 // The Duo's right rail is the iOS grammar; Android always draws the Galaxy bar.
 const duoOnly = it.skipIf(isAndroid);
 
-duoOnly(
-  "floats controls over the live Duo picture until the keyboard reserves its space",
-  async () => {
-    const window = { width: 951, height: 669 };
-    const insets = { top: 0, bottom: 34, left: 0, right: 84 };
-    await using ui = await openPopover({
-      isPad: false,
-      openDisplay: false,
-      window,
-      insets,
-      metrics: {
-        ...window,
-        hasHinge: true,
-        horizontalSizeClass: "compact",
-        verticalBarEdge: "right",
-        safeArea: insets,
-        reservedRegions: [{ kind: "occlusion", x: 867, y: 0, width: 84, height: 214 }],
-      },
-    });
-    expect(chromeRect(ui.controls()!).x).toBe(867);
-    const fit = { ...viewport, zoom: 1, isFit: true, isCover: false, fitAvailable: false };
-    await showPicture(ui, fit);
-    const picture = ui.container.querySelector<HTMLElement>('[role="img"]')!;
-    const frame = () => anchoredRect(picture.parentElement!);
-    const toolbar = chromeRect(ui.controls()!);
-    expect(frame()).toEqual({ x: 0, y: 0, ...window });
-    expect(toolbar.x + toolbar.width / 2).toBe(window.width / 2);
-    expect(toolbar.y + toolbar.height).toBeLessThanOrEqual(window.height - insets.bottom);
-    const expectAbove = (panel: HTMLElement) => {
-      const rect = anchoredRect(panel);
-      const bottom = panel.style.bottom
-        ? window.height - Number.parseFloat(panel.style.bottom)
-        : rect.y + rect.height;
-      expect(bottom).toBeLessThan(toolbar.y);
-      expect(rect.x).toBeGreaterThanOrEqual(insets.left);
-      expect(rect.x + rect.width).toBeLessThanOrEqual(window.width - insets.right);
-      expect(picture.dataset.pointerEvents).toBe("none");
-    };
-    await ui.press("Open display options");
-    expectAbove(ui.card()!);
-    await ui.dismissPicker();
-    await ui.press("Gestures and help");
-    expectAbove(ui.container.querySelector<HTMLElement>('[data-testid="mirror-help"]')!);
-    await ui.press("Close help");
-    await ui.press("More options");
-    expectAbove(ui.menu()!);
-    native.fill.mockResolvedValue(viewport);
-    native.fit.mockResolvedValue(fit);
-    await ui.press("Fill screen");
-    await ui.press("Fit screen");
-    expect(native.fill).toHaveBeenCalledOnce();
-    expect(native.fit).toHaveBeenCalledOnce();
-    await ui.press("Window");
-    expectAbove(ui.button("Window")!);
-    await ui.dismissPicker();
-    expect(picture.dataset.pointerEvents).toBe("auto");
+duoOnly("draws the one Duo column on first show, never a floating toolbar", async () => {
+  const window = { width: 951, height: 669 };
+  const insets = { top: 0, bottom: 34, left: 0, right: 84 };
+  await using ui = await openPopover({
+    isPad: false,
+    openDisplay: false,
+    window,
+    insets,
+    metrics: {
+      ...window,
+      hasHinge: true,
+      horizontalSizeClass: "compact",
+      verticalBarEdge: "right",
+      safeArea: insets,
+      reservedRegions: [{ kind: "occlusion", x: 867, y: 0, width: 84, height: 214 }],
+    },
+  });
+  const fit = { ...viewport, zoom: 1, isFit: true, isCover: false, fitAvailable: false };
+  await showPicture(ui, fit);
+  const picture = ui.container.querySelector<HTMLElement>('[role="img"]')!;
+  const frame = () => anchoredRect(picture.parentElement!);
+  // The column is the one control set from the first frame: full height on
+  // the reported edge, never replaced by the bottom floating toolbar.
+  const rail = chromeRect(ui.controls()!);
+  expect(rail).toEqual({ x: 867, y: 0, width: 84, height: window.height });
+  expect(ui.container.querySelector('[data-testid="mirror-dock-handle"]')).toBeNull();
+  // The picture takes the rest, never under the column.
+  expect(frame()).toEqual({
+    x: 0,
+    y: 0,
+    width: window.width - insets.right,
+    height: window.height - insets.bottom,
+  });
+  const expectInward = (panel: HTMLElement) => {
+    const rect = anchoredRect(panel);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(rail.x);
+    expect(rect.y).toBeGreaterThanOrEqual(insets.top);
+    expect(rect.y + rect.height).toBeLessThanOrEqual(window.height - insets.bottom);
+    expect(picture.dataset.pointerEvents).toBe("none");
+  };
+  await ui.press("Open display options");
+  expectInward(ui.card()!);
+  await ui.dismissPicker();
+  await ui.press("Gestures and help");
+  expectInward(ui.container.querySelector<HTMLElement>('[data-testid="mirror-help"]')!);
+  await ui.press("Close help");
+  await ui.press("More options");
+  expectInward(ui.menu()!);
+  native.fill.mockResolvedValue(viewport);
+  native.fit.mockResolvedValue(fit);
+  await ui.press("Fill screen");
+  await ui.press("Fit screen");
+  expect(native.fill).toHaveBeenCalledOnce();
+  expect(native.fit).toHaveBeenCalledOnce();
+  await ui.press("Window");
+  expectInward(ui.button("Window")!);
+  await ui.dismissPicker();
+  expect(picture.dataset.pointerEvents).toBe("auto");
 
-    const drag = async (fromX: number, fromY: number, toX: number, toY: number) => {
-      const handle = ui.container.querySelector<HTMLElement>('[data-testid="mirror-dock-handle"]')!;
-      await act(async () => {
-        const send = (type: string, clientX: number, clientY: number) =>
-          handle.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX, clientY }));
-        send("mousedown", fromX, fromY);
-        send("mousemove", toX, toY);
-        send("mouseup", toX, toY);
-      });
-    };
-    await drag(575, 600, 903, 480);
-    const side = chromeRect(ui.controls()!);
-    expect(side.x + side.width / 2).toBe(903);
-    expect(side.y).toBe(214 + 8);
-    expect(side.y + side.height).toBeLessThanOrEqual(window.height - insets.bottom);
-    expect(frame()).toEqual({ x: 0, y: 0, ...window });
-    const expectInward = (panel: HTMLElement) => {
-      const rect = anchoredRect(panel);
-      expect(rect.x + rect.width).toBeLessThan(side.x);
-      expect(rect.y + rect.height).toBeLessThanOrEqual(window.height - insets.bottom);
-      expect(picture.dataset.pointerEvents).toBe("none");
-    };
-    await ui.press("Open display options");
-    expectInward(ui.card()!);
-    await ui.dismissPicker();
-    await ui.press("Gestures and help");
-    expectInward(ui.container.querySelector<HTMLElement>('[data-testid="mirror-help"]')!);
-    await ui.press("Close help");
-    await ui.press("More options");
-    expectInward(ui.menu()!);
-    await ui.press("Window");
-    expectInward(ui.button("Window")!);
-    await ui.dismissPicker();
-    await drag(903, 480, 575, 600);
-    expect(chromeRect(ui.controls()!)).toEqual(toolbar);
-    expect(frame()).toEqual({ x: 0, y: 0, ...window });
-
-    environment.keyboardReserved = 300;
-    await ui.rerender();
-    expect(chromeRect(ui.controls()!).x).toBe(867);
-    expect(frame().width).toBe(867);
-    environment.keyboardReserved = null;
-    await ui.rerender();
-    expect(frame()).toEqual({ x: 0, y: 0, ...window });
-    expect(captured.viewAttaches).toBe(1);
-  },
-);
+  // The keyboard reserves its space inside the picture; the column stays.
+  environment.keyboardReserved = 300;
+  await ui.rerender();
+  expect(chromeRect(ui.controls()!).x).toBe(867);
+  expect(frame().width).toBe(window.width - insets.right);
+  expect(frame().height).toBeLessThan(window.height - insets.bottom);
+  environment.keyboardReserved = null;
+  await ui.rerender();
+  expect(frame()).toEqual({
+    x: 0,
+    y: 0,
+    width: window.width - insets.right,
+    height: window.height - insets.bottom,
+  });
+  expect(captured.viewAttaches).toBe(1);
+});
 
 duoOnly(
   "951x669 with an 84 pt bar: More and Display cards stay clear of the rail lane and capsule",

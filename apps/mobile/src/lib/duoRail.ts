@@ -88,8 +88,13 @@ export interface DuoRailMetricsInput {
   readonly reservedRegions?: ReadonlyArray<DuoRailRegion>;
 }
 
+/** The edge the system's bar sits on. */
+export type DuoRailEdge = "left" | "right";
+
 export interface DuoRailInput {
   readonly metrics: DuoRailMetricsInput;
+  /** The reported bar edge; defaults to right. */
+  readonly edge?: DuoRailEdge;
   /** Keyboard top in owner coordinates; omit or 0 when the keyboard is hidden. */
   readonly keyboardTop?: number;
   /** Visual size of the scrolling targets: 44 standard, 48 Terminal. */
@@ -112,6 +117,7 @@ export function resolveDuoRailForOwner(input: {
   readonly metrics: Omit<DuoRailMetricsInput, "width" | "height" | "safeArea"> | null;
   readonly insets: DuoRailInsets;
   readonly owner: { readonly width: number; readonly height: number };
+  readonly edge?: DuoRailEdge;
   readonly keyboardTop?: number;
   readonly targetSize?: number;
   readonly footerSize?: number;
@@ -124,6 +130,7 @@ export function resolveDuoRailForOwner(input: {
       height: input.owner.height,
       safeArea: input.insets,
     },
+    ...(input.edge !== undefined ? { edge: input.edge } : {}),
     ...(input.keyboardTop !== undefined ? { keyboardTop: input.keyboardTop } : {}),
     ...(input.targetSize !== undefined ? { targetSize: input.targetSize } : {}),
     ...(input.footerSize !== undefined ? { footerSize: input.footerSize } : {}),
@@ -132,17 +139,21 @@ export function resolveDuoRailForOwner(input: {
 }
 
 export interface DuoRailLayout {
-  /** The band width R: `max(56, safeArea.right)`, bounded to the owner. */
+  /** The edge the bar sits on. */
+  readonly edge: DuoRailEdge;
+  /** The band width R: `max(56, leading safe inset)`, bounded to the owner. */
   readonly width: number;
-  /** The flush right band, or the relocated B-wide panel in the fallback posture. */
+  /** The flush band, or the relocated B-wide panel in the fallback posture. */
   readonly panel: DuoRailRect;
   /** The panel's horizontal axis; anchored surfaces (menus) center on it. */
   readonly axisX: number;
   /** The horizontal center targets, dividers and the pinned foot center on. */
   readonly centerX: number;
-  /** Where adjacent content stops: `panel.x`. */
+  /** Where adjacent content starts on a left bar: the panel's right edge; 0 on the right. */
+  readonly contentLeft: number;
+  /** Where adjacent content stops on a right bar: `panel.x`; the owner's width on the left. */
   readonly contentRight: number;
-  /** How much width adjacent content gives up: `width - panel.x`. */
+  /** How much width adjacent content gives up, measured from its own edge. */
   readonly contentReservation: number;
   /** The confirmed control interval, in hit-frame coordinates. */
   readonly viewport: DuoRailRect;
@@ -209,11 +220,11 @@ export function duoRailCapsuleFloor(safeRight: number): number {
  * right status band. A sheet's own bounds, the folded cover and other devices
  * never match, so the capsule estimate and optical center stay off them.
  */
-function isDuoInnerPosture(width: number, height: number, safeRight: number): boolean {
+function isDuoInnerPosture(width: number, height: number, leadingInset: number): boolean {
   return (
     Math.abs(clampNonNegative(width) - DUO_RAIL_INNER_WIDTH) <= 1 &&
     Math.abs(clampNonNegative(height) - DUO_RAIL_INNER_HEIGHT) <= 1 &&
-    Math.abs(clampNonNegative(safeRight) - DUO_RAIL_INNER_SAFE_RIGHT) <= 1
+    Math.abs(clampNonNegative(leadingInset) - DUO_RAIL_INNER_SAFE_RIGHT) <= 1
   );
 }
 
@@ -427,6 +438,7 @@ interface Candidate {
 export function resolveDuoRail(input: DuoRailInput): DuoRailLayout {
   const width = clampNonNegative(input.metrics.width);
   const height = clampNonNegative(input.metrics.height);
+  const edge = input.edge ?? "right";
   const safeArea = normalizeInsets(input.metrics.safeArea) ?? ZERO_INSETS;
   const barInsets = normalizeInsets(input.metrics.rightBarInsets);
   const hitSlop = clampNonNegative(input.hitSlop ?? DUO_RAIL_HIT_SLOP);
@@ -446,15 +458,18 @@ export function resolveDuoRail(input: DuoRailInput): DuoRailLayout {
     .map((region) => clipRegion(region, width, height))
     .filter((region): region is DuoRailRegion => region !== null);
 
-  const bandWidth = Math.min(width, duoRailWidth(safeArea.right));
-  const bandX = width - bandWidth;
+  const leadingInset = edge === "left" ? safeArea.left : safeArea.right;
+  const bandWidth = Math.min(width, duoRailWidth(leadingInset));
+  const bandX = edge === "left" ? 0 : width - bandWidth;
 
   // The photographed inner posture is the only one with the wide capsule band:
   // there the controls sit on the capsule's optical center, while every other
-  // owner keeps the band midpoint.
-  const innerPosture = isDuoInnerPosture(width, height, safeArea.right);
+  // owner keeps the band midpoint. The optical offset is mirrored with the edge.
+  const innerPosture = isDuoInnerPosture(width, height, leadingInset);
   const bandAxis = innerPosture
-    ? Math.max(0, width - DUO_RAIL_INNER_CONTROL_OFFSET)
+    ? edge === "left"
+      ? Math.min(width, DUO_RAIL_INNER_CONTROL_OFFSET)
+      : Math.max(0, width - DUO_RAIL_INNER_CONTROL_OFFSET)
     : bandX + bandWidth / 2;
 
   // The native bar's horizontal limits are authoritative when it reports
@@ -470,7 +485,8 @@ export function resolveDuoRail(input: DuoRailInput): DuoRailLayout {
     const half = laneSize / 2 + hitSlop;
     const laneStart = center - half;
     const laneEnd = center + half;
-    if (!innerPosture || laneEnd <= bandX) return nativeTop;
+    const laneOutsideBand = edge === "left" ? laneStart >= bandX + bandWidth : laneEnd <= bandX;
+    if (!innerPosture || laneOutsideBand) return nativeTop;
 
     // Only an occlusion touching the top inset can measure the capsule.
     // Divisions and detached obstacles leave usable intervals above them.
@@ -501,16 +517,27 @@ export function resolveDuoRail(input: DuoRailInput): DuoRailLayout {
     const clamped = relocateX(x);
     if (!relocateXs.includes(clamped)) relocateXs.push(clamped);
   };
-  pushRelocate(bandX - relocateWidth);
-  pushRelocate(hitRight - relocateWidth);
-  pushRelocate(hitLeft);
-  for (const region of regions) {
-    pushRelocate(region.x - relocateWidth);
-    pushRelocate(region.x + region.width);
+  if (edge === "left") {
+    pushRelocate(bandX + bandWidth);
+    pushRelocate(hitLeft);
+    pushRelocate(hitRight - relocateWidth);
+    for (const region of regions) {
+      pushRelocate(region.x + region.width);
+      pushRelocate(region.x - relocateWidth);
+    }
+    pushRelocate(width - relocateWidth);
+  } else {
+    pushRelocate(bandX - relocateWidth);
+    pushRelocate(hitRight - relocateWidth);
+    pushRelocate(hitLeft);
+    for (const region of regions) {
+      pushRelocate(region.x - relocateWidth);
+      pushRelocate(region.x + region.width);
+    }
+    pushRelocate(0);
   }
-  pushRelocate(0);
-  // Rightmost first: a fallback stays as close to the band as the blockers allow.
-  for (const x of relocateXs.sort((a, b) => b - a)) {
+  // Toward the band first: a fallback stays as close to it as the blockers allow.
+  for (const x of relocateXs.sort((a, b) => (edge === "left" ? a - b : b - a))) {
     if (candidates.some((candidate) => candidate.x === x && candidate.width === relocateWidth)) {
       continue;
     }
@@ -555,10 +582,17 @@ export function resolveDuoRail(input: DuoRailInput): DuoRailLayout {
 
   // A band that could not host a target is never the fallback. The system keeps
   // its band and the design column sits against the usable edge instead: the
-  // confirmed right limit when the native bar reports one, else the band's left.
-  const usableRight = barInsets ? hitRight : bandX;
+  // confirmed inward limit when the native bar reports one, else the band's
+  // inner edge.
+  const usableInward = barInsets
+    ? edge === "left"
+      ? hitLeft
+      : hitRight
+    : edge === "left"
+      ? bandX + bandWidth
+      : bandX;
   const fallbackPanel: DuoRailRect = {
-    x: relocateX(usableRight - relocateWidth),
+    x: edge === "left" ? relocateX(usableInward) : relocateX(usableInward - relocateWidth),
     y: 0,
     width: relocateWidth,
     height,
@@ -600,12 +634,14 @@ export function resolveDuoRail(input: DuoRailInput): DuoRailLayout {
   };
 
   return {
+    edge,
     width: bandWidth,
     panel,
     axisX: panel.x + panel.width / 2,
     centerX: center,
-    contentRight: panel.x,
-    contentReservation: Math.max(0, width - panel.x),
+    contentLeft: edge === "left" ? panel.x + panel.width : 0,
+    contentRight: edge === "left" ? width : panel.x,
+    contentReservation: edge === "left" ? panel.x + panel.width : Math.max(0, width - panel.x),
     viewport,
     scroller,
     first,
