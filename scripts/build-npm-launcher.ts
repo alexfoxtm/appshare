@@ -17,10 +17,9 @@ import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 import { type AppPackageJson, readOptionalAppJson } from "./lib/app-manifests.ts";
 import { windowsSystemTar } from "./lib/windows-tar.ts";
 
-const serverPackageJson = readOptionalAppJson<AppPackageJson>(
-  new URL("../apps/server/package.json", import.meta.url),
-  {},
-);
+const serverPackageJsonUrl = new URL("../apps/server/package.json", import.meta.url);
+const serverMigrationsUrl = new URL("../apps/server/src/persistence/Migrations/", import.meta.url);
+const serverPackageJson = readOptionalAppJson<AppPackageJson>(serverPackageJsonUrl, {});
 
 export const NPM_LAUNCHER_PACKAGE_NAME = "t3";
 
@@ -32,6 +31,15 @@ export class NpmLauncherCommandFailedError extends Schema.TaggedError<NpmLaunche
 ) {
   override get message(): string {
     return `${this.command} exited with code ${this.exitCode}.`;
+  }
+}
+
+export class NpmLauncherInputMissingError extends Schema.TaggedError<NpmLauncherInputMissingError>()(
+  "NpmLauncherInputMissingError",
+  { inputPath: Schema.String, hint: Schema.String },
+) {
+  override get message(): string {
+    return `Missing ${this.inputPath}. ${this.hint}`;
   }
 }
 
@@ -55,17 +63,39 @@ export function npmLauncherPackageManifest(version: string, databaseMigration: n
 const latestServerMigrationId = Effect.fn("latestServerMigrationId")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const dir = yield* path.fromFileUrl(
-    new URL("../apps/server/src/persistence/Migrations/", import.meta.url),
-  );
-  const entries = yield* fs
-    .readDirectory(dir)
-    .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+  const dir = yield* path.fromFileUrl(serverMigrationsUrl);
+  if (!(yield* fs.exists(dir))) {
+    return yield* new NpmLauncherInputMissingError({
+      inputPath: dir,
+      hint: "The launcher records the latest server database migration.",
+    });
+  }
+  const entries = yield* fs.readDirectory(dir);
   const ids = entries.flatMap((name) => {
     const id = /^(\d+)_\w+\.ts$/.exec(name)?.[1];
     return id === undefined ? [] : [Number(id)];
   });
-  return Math.max(0, ...ids);
+  const latest = Math.max(0, ...ids);
+  if (latest <= 0) {
+    return yield* new NpmLauncherInputMissingError({
+      inputPath: dir,
+      hint: "Expected at least one NNN_Name.ts migration with a positive id.",
+    });
+  }
+  return latest;
+});
+
+/** The launcher's manifest copies license and repository from the server manifest. */
+const requireServerPackageJson = Effect.fn("requireServerPackageJson")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const manifestPath = yield* path.fromFileUrl(serverPackageJsonUrl);
+  if (!(yield* fs.exists(manifestPath))) {
+    return yield* new NpmLauncherInputMissingError({
+      inputPath: manifestPath,
+      hint: "The launcher copies license and repository from the server manifest.",
+    });
+  }
 });
 
 export const buildNpmLauncher = Effect.fn("buildNpmLauncher")(function* (input: {
@@ -77,6 +107,10 @@ export const buildNpmLauncher = Effect.fn("buildNpmLauncher")(function* (input: 
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const sourceDir = yield* path.fromFileUrl(new URL("./npm-launcher/", import.meta.url));
 
+  // Both are read before the tarball exists so a missing app cannot publish a bad launcher.
+  yield* requireServerPackageJson();
+  const databaseMigration = yield* latestServerMigrationId();
+
   yield* fs.makeDirectory(input.outputDir, { recursive: true });
   const scratch = yield* fs.makeTempDirectoryScoped({
     directory: input.outputDir,
@@ -87,9 +121,7 @@ export const buildNpmLauncher = Effect.fn("buildNpmLauncher")(function* (input: 
   yield* fs.makeDirectory(path.join(stageDir, "dist"));
   yield* fs.writeFileString(
     path.join(stageDir, "package.json"),
-    `${yield* encodePackageJson(
-      npmLauncherPackageManifest(input.version, yield* latestServerMigrationId()),
-    )}\n`,
+    `${yield* encodePackageJson(npmLauncherPackageManifest(input.version, databaseMigration))}\n`,
   );
   yield* fs.copyFile(path.join(sourceDir, "t3.mjs"), path.join(stageDir, "bin/t3.mjs"));
   yield* fs.chmod(path.join(stageDir, "bin/t3.mjs"), 0o755);

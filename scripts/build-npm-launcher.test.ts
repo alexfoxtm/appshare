@@ -16,9 +16,10 @@ import * as NodeHttp from "node:http";
 
 import { npmReleaseDatabaseMigration } from "@t3tools/shared/cliRelease";
 
-import { buildNpmLauncher } from "./build-npm-launcher.ts";
+import { NpmLauncherInputMissingError, buildNpmLauncher } from "./build-npm-launcher.ts";
 
 const VERSION = "1.2.3";
+const serverPackageJson = new URL("../apps/server/package.json", import.meta.url);
 const serverMigrationsDir = new URL("../apps/server/src/persistence/Migrations/", import.meta.url);
 const decodeManifest = Schema.decodeEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
@@ -114,6 +115,21 @@ exit 7
 });
 
 it.layer(NodeServices.layer)("build-npm-launcher", (it) => {
+  it.effect.skipIf(
+    NodeFS.existsSync(serverPackageJson) && NodeFS.existsSync(serverMigrationsDir),
+  )(
+    "fails before writing t3.tgz when the server manifest or migrations are missing",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-npm-launcher-missing-" });
+        const outputDir = path.join(root, "out");
+        const error = yield* Effect.flip(buildNpmLauncher({ version: VERSION, outputDir }));
+        assert.instanceOf(error, NpmLauncherInputMissingError);
+        assert.isFalse(yield* fs.exists(path.join(outputDir, "t3.tgz")));
+      }),
+  );
   it.effect.skipIf(
     HostProcess.Platform.defaultValue() === "win32" || !NodeFS.existsSync(serverMigrationsDir),
   )(
