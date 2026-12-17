@@ -4,6 +4,26 @@ All notable changes to AppShare are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.7.1, build 374
+
+Prerelease [v0.7.1-rc.1](https://github.com/alexfoxtm/appshare/releases/tag/v0.7.1-rc.1) for the iPhone, iPad, and Galaxy. The Mac tag is `mac-v0.7.1-rc.1`. Desktop switching stays off.
+
+### Security
+
+- Pairing with the six-digit code now runs a password-authenticated exchange (`PairingPAKE`, CPace-style over X25519) instead of a PBKDF2-derived HMAC, on the iPhone, the iPad and the Galaxy. The code picks a generator that is mapped onto Curve25519 with Elligator2, so the Mac's answer never tells a curve point from a twist point, and an intercepted transcript can no longer be ground offline against the 10⁶ codes: each guess is an online attempt against the Mac's five-try window, and the six-digit comparison stays as a second guard. Each started exchange spends one of those tries, even if it is dropped. The QR path is unchanged. A device that has not updated cannot pair with the code.
+
+### Added
+
+- The window chooser offers installed apps. A row shows the icon, the name, and "No open window". A press opens that app and does not switch desktops (`c45a0eaa`, `3ef71185`, `bf4b3e18`).
+- The session controls include the phone microphone (`b416f126`, `c95a8622`, `88a30ad2`, `6974d14d`).
+- Zoom In, Zoom Out, Fit, and Fill animate when motion is allowed (`0bb130a8`, `9eb579ff`).
+
+### Fixed
+
+- Send Files keeps its reason when the app returns to the foreground (`687c6fbb`).
+- When another phone takes the microphone, this phone is told once (`49062850`, `13d08d7b`).
+- An animated Fill draws at its real zoom until the picture covers the pane (`2b68b164`, `896bc89a`).
+
 ## 0.7.0, build 372
 
 Prerelease [v0.7.0-rc.1](https://github.com/alexfoxtm/appshare/releases/tag/v0.7.0-rc.1) for the iPhone, iPad, and Galaxy. The Mac tag is `mac-v0.7.0-rc.1`. Desktop switching stays off.
