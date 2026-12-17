@@ -895,6 +895,7 @@ final class AppShareMirrorView: ExpoView {
     for event in events {
       switch event {
       case let .pointer(action, fraction):
+        notePointerPress(action)
         stroke.send(.pointer(action: action, x: fraction.x, y: fraction.y))
         if action == "rightUp" {
           if session.inputMode == .touchpad { trackpad.mouseReleased(at: fraction) }
@@ -1543,6 +1544,7 @@ final class AppShareMirrorView: ExpoView {
     pendingFraction = nil
     pendingStroke = nil
     strokeLease = stroke
+    notePointerPress("leftDown")
     stroke.send(MirrorInput.pointer(action: "leftDown", x: started.x, y: started.y))
     touchFeedback.beginHold(at: started)
   }
@@ -1626,6 +1628,7 @@ final class AppShareMirrorView: ExpoView {
     pendingStroke = nil
     showAim(frac)
     hideAim()
+    notePointerPress("leftDown")
     stroke.send(MirrorInput.pointer(action: "leftDown", x: frac.x, y: frac.y))
     stroke.send(MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y), tapRelease: true)
     touchFeedback.tap(at: frac)
@@ -1657,6 +1660,7 @@ final class AppShareMirrorView: ExpoView {
       MirrorGeometry.isInsideFrame(raw)
     else { return }
     let frac = MirrorGeometry.clampToFrame(raw, picture: picture)
+    notePointerPress("rightDown")
     stroke.send(MirrorInput.pointer(action: "rightDown", x: frac.x, y: frac.y))
     stroke.send(MirrorInput.pointer(action: "rightUp", x: frac.x, y: frac.y))
     touchFeedback.secondaryTap(at: frac)
@@ -1796,6 +1800,7 @@ final class AppShareMirrorView: ExpoView {
       switch event {
       case let .pointer(action, fraction):
         showAim(fraction)
+        notePointerPress(action)
         lease.send(MirrorInput.pointer(action: action, x: fraction.x, y: fraction.y),
           tapRelease: tap && action == "leftUp")
       case let .scroll(x, y, dx, dy):
@@ -1993,6 +1998,13 @@ final class AppShareMirrorView: ExpoView {
     } else {
       for event in events { stroke.send(event) }
     }
+  }
+
+  /// A pointer press moves the Mac's caret, so the keyboard's kept text
+  /// context is no longer the Mac's end and may not be deleted from.
+  private func notePointerPress(_ action: String) {
+    guard action.hasSuffix("Down") else { return }
+    keyboardBridge?.forgetTail()
   }
 
   private func cancelHoldTimer() {
