@@ -229,6 +229,38 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    // The installed catalog ask: kind 202 with exactly action and allApps.
+    // The session re-checks the live offer and sends nothing on any doubt;
+    // the rows are the ones that offer's window list already carries.
+    AsyncFunction("requestInstalledApps") { (options: [String: Any], promise: Promise) in
+      Task { @MainActor in
+        guard let offerId = options["offerId"] as? String else {
+          promise.resolve([])
+          return
+        }
+        let apps = self.session.requestInstalledApps(offerId: offerId)
+        promise.resolve(apps.map(self.installedAppPayload))
+      }
+    }
+
+    // One installed row's open ask. The session checks the live exact offer
+    // and both opaque ids before sending anything, and the Mac's one reply is
+    // the whole answer: any doubt is couldNotOpen.
+    AsyncFunction("openInstalledApp") { (options: [String: Any], promise: Promise) in
+      Task { @MainActor in
+        guard let offerId = options["offerId"] as? String,
+          let choiceId = options["choiceId"] as? String
+        else {
+          promise.resolve(["outcome": "couldNotOpen"])
+          return
+        }
+        let answer = await self.session.openInstalledApp(offerId: offerId, choiceId: choiceId)
+        var payload: [String: Any] = ["outcome": answer.outcome]
+        if let note = answer.note { payload["note"] = note }
+        promise.resolve(payload)
+      }
+    }
+
     // Navigation events run these synchronously. A delayed Expo share call can
     // only pick up the exact ticket it was given, even after focus returns.
     Function("beginRouteFocus") { (macId: String) -> String in
@@ -1173,5 +1205,13 @@ public final class AppShareMirrorModule: Module {
       "offerId": artwork.offerId, "choiceId": artwork.choiceId,
       "kind": artwork.kind, "uri": artwork.uri,
     ]
+  }
+
+  /// One installed row: its opaque id and name, and the icon as a bounded PNG
+  /// data URI only when the Mac sent one.
+  private func installedAppPayload(_ app: MirrorInstalledCatalog.App) -> [String: Any] {
+    var payload: [String: Any] = ["id": app.id, "app": app.app]
+    if let icon = app.iconPNG { payload["icon"] = "data:image/png;base64," + icon }
+    return payload
   }
 }

@@ -872,6 +872,7 @@ final class MirrorSession {
     sources = Sources()
     settleShare(error)
     settleRegrant(error)
+    settleInstalledOpen(.couldNotOpen)
     if let waiter = settingsWaiter {
       settingsWaiter = nil
       waiter.timeout.cancel()
@@ -1136,6 +1137,10 @@ final class MirrorSession {
     }
     if inbound.kind == .windowArtwork {
       receiveWindowArtwork(inbound.payload, owner: inbound.owner)
+      return
+    }
+    if inbound.kind == .windowPicker {
+      receiveInstalledOpenReply(inbound.payload)
       return
     }
     guard inbound.kind == .windowList else { return }
@@ -1886,6 +1891,137 @@ final class MirrorSession {
         else { return false }
         return true
       })
+  }
+
+  // MARK: - Installed apps (the kind 202 catalog request and open)
+
+  /// One installed-catalog ask, kind 202 with exactly action and allApps.
+  /// Only while the exact live offer is on screen: any doubt sends nothing
+  /// and returns an empty list. The rows are the ones that offer's window
+  /// list already carries, never a second decode.
+  func requestInstalledApps(offerId: String) -> [MirrorInstalledCatalog.App] {
+    guard installedOfferIsLive(offerId: offerId), let pending = pendingShare,
+      let focus = pending.focus,
+      let payload = try? JSONEncoder().encode(MirrorInstalledCatalogRequest())
+    else { return [] }
+    let isAppActive = pending.isAppActive
+    enqueueWrite(
+      .windowPicker, payload: payload, focus: focus, isAppActive: isAppActive,
+      authorize: { session, _ in
+        // The same live request again at handoff: a choose, a new list or a
+        // retired route sends nothing. Lock-free like the artwork asks: this
+        // runs inside the admission and focus locks.
+        guard let live = session.pendingShare, live.sent, live.grant == nil,
+          !live.choiceSent, live.request.singleWindow == 2,
+          live.request.generation == offerId, session.offerNow() < live.deadline,
+          let current = session.windowList?.viewerModes?.singleWindow,
+          current.version == 2, current.phase == .pending, current.request == offerId
+        else { return false }
+        return true
+      })
+    guard windowList?.installedApps?.offer == offerId else { return [] }
+    return windowList?.installedApps?.choices ?? []
+  }
+
+  /// One installed row's open ask, kind 202 with exactly action, offer and id.
+  /// Both ids are canonical nonzero lowercase UUIDs that differ and the live
+  /// offer must still list the row: any doubt sends nothing and answers
+  /// couldNotOpen. The Mac's one reply resolves the answer; a malformed or
+  /// missing reply is couldNotOpen. It opens no stream, takes no focus and
+  /// switches no desktop.
+  func openInstalledApp(offerId: String, choiceId: String) async -> MirrorInstalledOpenAnswer {
+    guard installedOfferIsLive(offerId: offerId),
+      windowList?.installedApps?.offer == offerId,
+      windowList?.installedApps?.choices.contains(where: { $0.id == choiceId }) == true,
+      let ask = MirrorInstalledOpenRequest.make(offer: offerId, id: choiceId),
+      let payload = try? JSONEncoder().encode(ask),
+      let pending = pendingShare, let focus = pending.focus,
+      installedOpen == nil
+    else { return .couldNotOpen }
+    let isAppActive = pending.isAppActive
+    return await withCheckedContinuation { continuation in
+      let waiter = InstalledOpenWaiter(
+        offer: offerId, id: choiceId, continuation: continuation)
+      installedOpen = waiter
+      waiter.timeout = Task { @MainActor [weak self] in
+        do { try await ContinuousClock().sleep(for: Self.installedOpenDeadline) } catch { return }
+        self?.settleInstalledOpen(.couldNotOpen)
+      }
+      enqueueWrite(
+        .windowPicker, payload: payload, focus: focus, isAppActive: isAppActive,
+        authorize: { session, _ in
+          // The exact live offer and the same frozen row again at handoff.
+          guard let live = session.pendingShare, live.sent, live.grant == nil,
+            !live.choiceSent, live.request.singleWindow == 2,
+            live.request.generation == offerId, session.offerNow() < live.deadline,
+            session.windowList?.installedApps?.offer == offerId,
+            session.windowList?.installedApps?.choices.contains(where: { $0.id == choiceId }) == true,
+            let current = session.windowList?.viewerModes?.singleWindow,
+            current.version == 2, current.phase == .pending, current.request == offerId
+          else { return false }
+          return true
+        },
+        onRejected: { session in session.settleInstalledOpen(.couldNotOpen) },
+        onFailure: { session in session.settleInstalledOpen(.couldNotOpen) })
+    }
+  }
+
+  /// How long one open waits for the Mac's kind 202 reply.
+  private static let installedOpenDeadline: Duration = .seconds(10)
+
+  private final class InstalledOpenWaiter {
+    let offer: String
+    let id: String
+    let continuation: CheckedContinuation<MirrorInstalledOpenAnswer, Never>
+    var timeout: Task<Void, Never>?
+
+    init(
+      offer: String, id: String,
+      continuation: CheckedContinuation<MirrorInstalledOpenAnswer, Never>
+    ) {
+      self.offer = offer
+      self.id = id
+      self.continuation = continuation
+    }
+  }
+
+  private var installedOpen: InstalledOpenWaiter?
+
+  /// The exact live offer: a sent v2 window request still pending, in the
+  /// foreground, before choose and inside its deadline, named by `offerId`.
+  /// Lock-taking: call it outside the admission and focus locks.
+  private func installedOfferIsLive(offerId: String) -> Bool {
+    guard isCurrent(owner: connectEpoch), let pending = pendingShare, pending.sent,
+      pending.grant == nil, !pending.choiceSent, pending.request.singleWindow == 2,
+      let focus = pending.focus, focus.isActive, pending.isAppActive(),
+      offerNow() < pending.deadline, pending.request.generation == offerId,
+      let single = windowList?.viewerModes?.singleWindow,
+      single.version == 2, single.phase == .pending, single.request == offerId
+    else { return false }
+    return true
+  }
+
+  /// Kind 202, in: the Mac's one reply to the open ask. A valid reply for
+  /// another offer or row is stale and dropped; a malformed one answers the
+  /// pending ask couldNotOpen.
+  private func receiveInstalledOpenReply(_ payload: Data) {
+    guard installedOpen != nil else { return }
+    guard let reply = MirrorInstalledOpenReply.parse(payload) else {
+      settleInstalledOpen(.couldNotOpen)
+      return
+    }
+    guard let waiting = installedOpen, waiting.offer == reply.offer, waiting.id == reply.id
+    else { return }
+    settleInstalledOpen(MirrorInstalledOpenAnswer(reply))
+  }
+
+  /// Resolves the pending open once; later replies, timeouts or closes are
+  /// no-ops.
+  private func settleInstalledOpen(_ answer: MirrorInstalledOpenAnswer) {
+    guard let waiting = installedOpen else { return }
+    installedOpen = nil
+    waiting.timeout?.cancel()
+    waiting.continuation.resume(returning: answer)
   }
 
   /// Kind 215 on the window link: bounded, validated, decoded off the main

@@ -28,6 +28,7 @@ struct MirrorInstalledAppsProbe {
     installedList()
     windowListReadsInstalled()
     openAsk()
+    openReply()
     print("MIRROR INSTALLED APPS PROBE: \(assertions) assertions passed")
   }
 
@@ -180,6 +181,50 @@ struct MirrorInstalledAppsProbe {
       check(
         MirrorInstalledOpenRequest.make(offer: bad.0, id: bad.1) == nil,
         "A malformed, zero, or same-id open composes nothing")
+    }
+  }
+
+  // The catalog ask is exactly action and allApps, and the Mac's one reply is
+  // read only when it names this ask with a known result.
+  private static func openReply() {
+    let ask = (try? JSONEncoder().encode(MirrorInstalledCatalogRequest())) ?? Data()
+    let askObject = (try? JSONSerialization.jsonObject(with: ask)) as? [String: Any]
+    check(Set(askObject?.keys.map { $0 } ?? []) == ["action", "allApps"],
+      "The catalog ask has exactly action and allApps")
+    check(askObject?["action"] as? String == "request", "The catalog action is request")
+    check(askObject?["allApps"] as? Bool == true, "The catalog ask is allApps true")
+
+    let opened = json([
+      "version": 1, "offer": offer, "id": first, "result": "opened", "note": "Opened Notes.",
+    ])
+    let reply = MirrorInstalledOpenReply.parse(opened)
+    check(reply?.result == .opened, "An opened reply names its result")
+    check(reply?.offer == offer && reply?.id == first, "The reply echoes the ask")
+    check(reply.map { MirrorInstalledOpenAnswer($0) } == MirrorInstalledOpenAnswer(
+      outcome: "opened", note: "Opened Notes."), "The answer carries the Mac's sentence")
+
+    let already = MirrorInstalledOpenReply.parse(
+      json(["version": 1, "offer": offer, "id": first, "result": "alreadyOpen"]))
+    check(already?.result == .alreadyOpen, "An already-open reply is read")
+    check(MirrorInstalledOpenAnswer(already!).note == nil, "An absent note stays absent")
+
+    let longNote = String(repeating: "n", count: MirrorInstalledOpenReply.maxNote + 20)
+    let cut = MirrorInstalledOpenReply.parse(
+      json(["version": 1, "offer": offer, "id": first, "result": "couldNotOpen", "note": longNote]))
+    check(cut?.result == .couldNotOpen, "A could-not-open reply is read")
+    check(cut?.note?.count == MirrorInstalledOpenReply.maxNote, "The note is cut to its bound")
+
+    for (index, bad) in [
+      ["version": 2, "offer": offer, "id": first, "result": "opened"],
+      ["version": 1, "offer": lettered.uppercased(), "id": first, "result": "opened"],
+      ["version": 1, "offer": offer, "id": MirrorMirrorGrant.zeroUUID, "result": "opened"],
+      ["version": 1, "offer": offer, "id": offer, "result": "opened"],
+      ["version": 1, "offer": offer, "id": first, "result": "madeUp"],
+      ["version": 1, "offer": "not-a-uuid", "id": first, "result": "opened"],
+    ].enumerated() {
+      check(
+        MirrorInstalledOpenReply.parse(json(bad)) == nil,
+        "A malformed reply \(index) is dropped, never read as an outcome")
     }
   }
 }
