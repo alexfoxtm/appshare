@@ -1,0 +1,2 @@
+Sources/SillHost/ScopedCaptureLifecycle.swift
+Sources/SillHost/CaptureRestart.swift

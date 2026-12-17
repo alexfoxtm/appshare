@@ -1,0 +1,33 @@
+<!doctype html><!-- Synthetic fixture for Tests/revealrig: no real data. --><html><head><meta charset="utf-8"><title>Reveal Fixture</title>
+<style>
+html,body{margin:0;height:100%;background:#000;color:#fff;font:15px/1.5 -apple-system,sans-serif;overflow:hidden}
+#app{display:flex;height:100%}
+aside{width:260px;display:flex;flex-direction:column;border-right:1px solid #333}
+aside .top{height:40px;display:flex;gap:6px;padding:6px}
+aside .list{flex:1;overflow:auto}
+aside .list button{display:block;width:100%;height:32px;text-align:left;background:none;color:#fff;border:0}
+main{flex:1;display:flex}
+section{flex:1;position:relative;display:flex;flex-direction:column}
+header{position:absolute;top:0;left:0;right:0;height:44px;background:#111;z-index:2}
+.scroller{flex:1;overflow:auto;padding-top:44px}
+.msg{max-width:640px;margin:12px auto;padding:0 12px}
+footer{height:90px;border-top:1px solid #333}
+textarea{width:90%;height:60px;margin:12px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style></head><body><div id="app">
+<aside aria-label="Synthetic sidebar"><div class="top"><button>A</button><button>B</button><button>C</button></div>
+<nav aria-label="Synthetic short list"><button>One</button><button>Two</button></nav><h2 class="sr">Synthetic list</h2><div class="list" id="list"></div></aside>
+<main><section aria-label="Synthetic conversation"><header><button>H1</button><button>H2</button></header>
+<div class="scroller" id="conv"></div><footer><textarea aria-label="Synthetic composer"></textarea></footer></section></main>
+</div><script>
+const words="alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa".split(" ");
+const list=document.getElementById("list");
+for(let i=0;i<90;i++){const b=document.createElement("button");b.textContent="Item "+i;list.appendChild(b)}
+const conv=document.getElementById("conv");
+for(let i=0;i<70;i++){const p=document.createElement("p");p.className="msg";let s="Paragraph "+i+": ";for(let j=0;j<20+(i*7)%40;j++)s+=words[(i+j)%words.length]+" ";p.textContent=s;conv.appendChild(p)}
+conv.scrollTop=(conv.scrollHeight-conv.clientHeight)/2;
+// The window title reports what the rig must see without reading the page: input events and scroll offsets.
+let events=0;["click","mousedown","pointerdown","keydown","select","selectionchange","focusin","focusout"].forEach(t=>document.addEventListener(t,()=>{events++;show()},true));
+function show(){document.title="Reveal Fixture e="+events+" c="+Math.round(conv.scrollTop)+" l="+Math.round(list.scrollTop)+" cmax="+Math.round(conv.scrollHeight-conv.clientHeight)}
+conv.addEventListener("scroll",show);list.addEventListener("scroll",show);show();
+</script></body></html>

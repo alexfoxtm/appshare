@@ -1,0 +1,3 @@
+Source checkout: /Users/AleksandrSlobodanyuk/orca/workspaces/appshare-r7-autostream
+Files: 1983
+Git dir was missing or corrupt, so this working tree was snapshotted before cleanup.
