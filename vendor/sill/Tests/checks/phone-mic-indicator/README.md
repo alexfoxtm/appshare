@@ -18,3 +18,6 @@ The status item and the live guards are not executed here.
 **Compiles:** `PhoneMicrophoneIndicator.swift` (the arbiter and indicator types; the item is never
 created) with the `MirrorAudioState` declaration lifted unchanged out of `Switcher.swift` (which is
 only parsed), and reads `StreamCoordinator.swift` and `AppModel.swift` as text.
+
+**Mutants:** `run.sh --mutants` changes one place at a time in the arbiter, the notice and the text
+read here; each change must compile and make the check fail.
