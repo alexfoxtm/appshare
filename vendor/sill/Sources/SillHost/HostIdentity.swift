@@ -61,7 +61,10 @@ package struct PairedDevice: Codable, Hashable, Sendable {
                                   store: IdentityStore?) throws -> [PairedDevice] {
         guard let store else { throw IdentityStoreError("The paired devices store is unavailable.") }
         var replacement = device
+        // A new pairing generation starts without file receive or the microphone grant,
+        // even when the caller copied the previous record.
         replacement.allowFileReceive = nil
+        replacement.microphoneGrant = nil
         replacement.cableDevice = current.first { $0.fingerprint == device.fingerprint }?.cableDevice
         let next = current.filter { $0.fingerprint != device.fingerprint } + [replacement]
         try store.savePaired(next)

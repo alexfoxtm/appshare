@@ -133,4 +133,15 @@ let replaced = try! PairedDevice.savingReplacement(replacement, in: devices, sto
 check(replaced.first { $0.fingerprint == fpA }?.microphoneGrant == nil,
       "a replacement pairing inherits no grant")
 
+// A copied record that still carries the grant does not keep it.
+store.paired = devices
+var copied = devices[0]
+copied.microphoneGrant = true
+copied.allowFileReceive = true
+copied.pairedAt = 3
+let cleared = try! PairedDevice.savingReplacement(copied, in: devices, store: store)
+let savedCopy = cleared.first { $0.fingerprint == fpA }
+check(savedCopy?.microphoneGrant == nil && savedCopy?.allowFileReceive == nil && savedCopy?.pairedAt == 3,
+      "a copied grant does not survive replacement")
+
 if failures == 0 { print("mic-trust: one grant per pairing, asked once, revoked without unpairing.") } else { exit(1) }
