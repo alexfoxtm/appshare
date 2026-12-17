@@ -41,6 +41,8 @@ struct StatusPresentation: Equatable {
     var moreDevices = 0
     var away = false
     var virtualDisplayNote: String?
+    /// The host's captureStartFailure, read by the extracted status card.
+    var captureStartNote: String?
     var remoteAccessNote: String?
     var canPair = false
     var isStatusLine = false
