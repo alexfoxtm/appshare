@@ -76,6 +76,8 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 - **Sharing (`vp run dev --share`):** Wait for `pairingUrl:` and hand the full URL to the user. Never wire `tailscale serve` by hand, open the URL yourself, or consume the user's one-time pairing link. Mint another with `node apps/server/src/bin.ts pair` if needed.
 - **Test data:** Always copy in (never symlink) and refresh `statev2.sqlite`, not `state.sqlite`. Bring `secrets` / `settings.json` only if the flow under test needs them.
 - **Worktrees (2026-12-16):** One worktree per writing lane. Never put two writers in one worktree. Read-only helpers (review, tracking, research, design) get no worktree; they read the lane worktree or the main checkout. A restarted or retried helper reuses that lane's worktree and its partial work, and never gets a second worktree for the same lane, branch, or issue. Add a worktree beside this checkout, not in `/tmp`. When a lane lands or is abandoned, and the worktree is clean and its commits are pushed, run `git worktree remove` without `--force`, keep the branch, and delete that lane's build output and scratch. Bulk worktree cleanup needs approval through Mac Studio Tooling.
+- **Removing a worktree (2026-12-17):** Before removing any worktree or checkout, follow `~/.t3/SAFE_WORKTREE_REMOVAL.md` for each tree. Never use force. Every helper brief that might remove a worktree must include that line.
+- **Helper models (2026-12-17):** Read `~/.t3/MODEL_LEDGER.md` before choosing a model. Prefer free models. Never use a banned or paid route without Aleksandr's OK. On a limit, quota, or billing error, update that row and set Last checked to the time in ET.
 
 ## Verifying
 
@@ -108,6 +110,7 @@ Most code changes do not need an internal documentation change. Agents can read 
 - When a documented decision or constraint changes, rewrite or remove the affected text. Do not append another account of the new behavior. A new internal page needs a distinct, durable reason to exist.
 - `docs/user/` helps users accomplish tasks in the shipped product's voice, without implementation details or contributor tooling. Focus on what a feature does, how to start, and anything unintuitive—not descriptions of buttons, layouts, or UI tweaks.
 - `docs/operations/` holds maintainer setup, release, and debugging runbooks. Keep end-user server instructions in `docs/user/`.
+- **Releases (2026-12-17):** From 0.7.3 on, every release ships with GitHub release notes (features and fixes with issue numbers, known issues, and install notes), updates to the milestone and issues (delivered issues closed with `status:done`, that version's milestone closed, leftovers on the next milestone), and updates to `docs/RELEASES.md` and `CHANGELOG.md`. T3Bot mirrors GitHub to Notion, so GitHub stays the source of truth. Aleksandr, 9:05 AM ET: each release cut should follow release notes on GitHub and updated tasks, including Notion.
 
 ## Plans and work artifacts
 
