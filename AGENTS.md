@@ -1,5 +1,7 @@
 # T3 Code
 
+> **This fork's iOS rule.** The iPhone and iPad app is the T3 app in `apps/mobile`. Never build or install the Sill iOS client, and never run the Mac repository scripts `build-ipad.sh`, `build-ipad-signed.sh` or `stage-ipad-app.sh`.
+
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.
 
 You can think of T3 Code as an open source "bring-your-own-subscription" alternative to apps like Claude Desktop, Codex App, Cursor Glass and Conductor.
