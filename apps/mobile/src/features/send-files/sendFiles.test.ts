@@ -410,6 +410,32 @@ describe("what the screen shows", () => {
     expect(shown.rows[0]?.sentence).toBe("Saved as a (2).mov.");
   });
 
+  test("a failed row shows its own reason", () => {
+    const shown = view(
+      receive(
+        createSendFilesModel(OWNER),
+        event({
+          items: [
+            item({ id: "unreadable", state: "failed", reason: "unreadable" }),
+            item({ id: "changed", state: "failed", reason: "changed" }),
+            item({ id: "too-large", state: "failed", reason: "too-large" }),
+            item({ id: "refused", state: "failed", reason: "refused" }),
+            item({ id: "no-answer", state: "failed", reason: "no-answer" }),
+            item({ id: "unknown", state: "failed" }),
+          ],
+        }),
+      ),
+    );
+    expect(shown.rows.map((row) => row.sentence)).toEqual([
+      "unreadable.mov can't be read.",
+      "changed.mov changed while sending.",
+      "too-large.mov is too large.",
+      "Studio refused refused.mov.",
+      "Studio didn't answer for no-answer.mov.",
+      "unknown.mov couldn't be sent.",
+    ]);
+  });
+
   test("an unconfirmed row carries the warning and Send Again", () => {
     const shown = view(
       receive(
