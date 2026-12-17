@@ -24,8 +24,9 @@ internal object RecentsProtection {
     var window: Window? = null
   }
 
-  // Weak keys: an Activity is never kept by this table alone. The value does
-  // not name its key, and the last release removes the entry anyway.
+  // Weak keys: an Activity is never kept by this table alone. Below API 33 an
+  // entry's window is the Activity's own window, so it does hold the key until
+  // release clears it; the last release removes the entry anyway.
   private val entries = WeakHashMap<Activity, Entry>()
 
   /** One view's share of the protection; release it exactly once. */

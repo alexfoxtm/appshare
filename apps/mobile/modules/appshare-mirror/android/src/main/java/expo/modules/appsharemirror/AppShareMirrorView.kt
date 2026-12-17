@@ -440,6 +440,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    */
   override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
     super.onWindowFocusChanged(hasWindowFocus)
+    // The attach path can run before the Activity exists; a window focus is
+    // the next chance to take the Recents-preview share.
+    if (hasWindowFocus) protectRecents()
     val presentation = controlPresentation() ?: return
     if (!hasWindowFocus) {
       session.focusLost(presentation)
