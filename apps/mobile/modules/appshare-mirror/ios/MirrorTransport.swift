@@ -87,6 +87,12 @@ struct MirrorWindowList: Decodable {
   /// Nil from a host without a bundle, so absence is never a version.
   let hostVersion: String?
 
+  /// The ordinary picker's installed-app section, read only while it names the
+  /// installed catalog. It stays apart from the exact window choices and is
+  /// never a grant: an absent, foreign or malformed section is simply nil, and
+  /// a list without it still decodes.
+  let installedApps: MirrorInstalledCatalog?
+
   private enum ModeKeys: CodingKey { case active, mirror, singleWindow }
   private struct Field: CodingKey {
     let stringValue: String
@@ -98,6 +104,7 @@ struct MirrorWindowList: Decodable {
   private enum CodingKeys: String, CodingKey {
     case mirrorAudio, scopedAudio, scopedMic, microphone
     case macName, windows, viewerModes, locked, offConsole, scopedWindow, active, launchID, hostVersion
+    case windowPicker
     case protocolVersion = "protocol"
   }
 
@@ -122,6 +129,13 @@ struct MirrorWindowList: Decodable {
     } else {
       hostVersion = nil
     }
+
+    // The ordinary picker's installed section rides beside the exact window
+    // choices. Only the installed catalog is kept; a malformed one is dropped
+    // with the list still decoding, and a bad row was already dropped inside.
+    let picker: MirrorInstalledCatalog? = try? fields.decodeIfPresent(
+      MirrorInstalledCatalog.self, forKey: .windowPicker)
+    installedApps = picker?.catalog == "installed" ? picker : nil
 
     // Before Hello the host omits viewerModes and encodes StreamSource.none.
     // Explicit nulls and a missing or malformed source are not that catalog.
@@ -177,7 +191,7 @@ struct MirrorWindowList: Decodable {
     { modeKeys.insert("note") }
     guard Set(catalog.allKeys.map(\.stringValue)).isSubset(of: [
       "macName", "protocol", "hostVersion", "launchID", "scopedWindow", "active", "windows",
-      "viewerModes", "locked", "offConsole"
+      "viewerModes", "locked", "offConsole", "windowPicker"
     ]), Set(state.allKeys.map(\.stringValue)) == modeKeys,
       single.version == 1 || single.version == 2, MirrorMirrorGrant.isNonzeroUUID(modes.generation),
       modes.offered.contains("windows"), Set(modes.offered).count == modes.offered.count,

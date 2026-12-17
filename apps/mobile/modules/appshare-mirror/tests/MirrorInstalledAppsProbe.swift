@@ -26,6 +26,7 @@ struct MirrorInstalledAppsProbe {
   static func main() throws {
     windowChoiceStaysThree()
     installedList()
+    windowListReadsInstalled()
     openAsk()
     print("MIRROR INSTALLED APPS PROBE: \(assertions) assertions passed")
   }
@@ -100,6 +101,58 @@ struct MirrorInstalledAppsProbe {
     check(
       (try? JSONDecoder().decode(MirrorInstalledCatalog.self, from: foreign))?.offer == nil,
       "A malformed offer is dropped")
+  }
+
+  // The live window list carries the ordinary picker's installed section beside
+  // its exact choices: it is read from the list, never merged into a window
+  // choice, and no bad section or row takes the list down.
+  private static func windowListReadsInstalled() {
+    let list = json([
+      "macName": "Mac",
+      "windows": [],
+      "windowPicker": [
+        "catalog": "installed",
+        "offer": offer,
+        "choices": [
+          ["id": first, "app": "Safari", "title": "Safari"],
+          ["id": "not-a-uuid", "app": "Broken", "title": "Broken"],
+          ["id": MirrorMirrorGrant.zeroUUID, "app": "Zero", "title": "Zero"],
+        ],
+      ],
+    ])
+    let decoded = try? JSONDecoder().decode(MirrorWindowList.self, from: list)
+    check(decoded?.installedApps?.catalog == "installed", "The window list reads the installed catalog")
+    check(decoded?.installedApps?.offer == offer, "The installed offer is kept")
+    check(
+      decoded?.installedApps?.choices.map(\.id) == [first],
+      "A bad installed row is dropped, not the window list")
+
+    // A picker for the running catalog is not the installed section.
+    let running = json([
+      "macName": "Mac", "windows": [],
+      "windowPicker": [
+        "catalog": "running",
+        "choices": [["id": first, "app": "Safari", "title": "Safari"]],
+      ],
+    ])
+    check(
+      (try? JSONDecoder().decode(MirrorWindowList.self, from: running))?.installedApps == nil,
+      "A running picker is not read as installed")
+
+    // A malformed section is dropped whole; the list still decodes.
+    let malformed = json([
+      "macName": "Mac", "windows": [],
+      "windowPicker": ["catalog": "installed", "choices": "not-an-array"],
+    ])
+    let tolerant = try? JSONDecoder().decode(MirrorWindowList.self, from: malformed)
+    check(tolerant != nil, "A malformed installed section leaves the list decoded")
+    check(tolerant?.installedApps?.choices.isEmpty == true, "Its rows are empty, not fatal")
+
+    // An older Mac sends no section at all.
+    let absent = json(["macName": "Mac", "windows": []])
+    check(
+      (try? JSONDecoder().decode(MirrorWindowList.self, from: absent))?.installedApps == nil,
+      "A list without the installed section still decodes")
   }
 
   private static func openAsk() {
