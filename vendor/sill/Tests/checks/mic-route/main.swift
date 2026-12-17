@@ -237,6 +237,52 @@ do { // A crash or kill during the share, then the next launch.
     c.routable = true
     check(t.recover() == .nothing && !c.routable, "a routable driver without a journal is made non-routable")
 }
+do { // The session mic button: on switches the Mac's default, off/end/disconnect/unpair restores it.
+    let (a, j, r) = fresh()
+    check(r.arm() == .armed && a.current == appShare && a.routable,
+          "arm makes AppShare Microphone the default input")
+    check(j.record == .init(previousUID: "USBMic", routedAt: 1000), "the session journals the input it replaced")
+    check(a.events.last == "default:\(appShare)", "the switch is a plain default change; the device keeps running")
+    check(r.arm() == .kept && a.events.filter { $0.hasPrefix("default:") }.count == 1, "a second arm keeps it")
+    a.current = "BuiltInMic"
+    r.observe()
+    check(a.current == appShare, "while the button is on, a moved default is put back")
+    check(r.disarm() == .restored("USBMic") && a.current == "USBMic" && !a.routable && j.record == nil,
+          "disarm restores the previous input")
+    check(r.disarm() == .nothing, "a second disarm does nothing")
+
+    // The older single-window route first, then the button: the button wins, then the older rules resume.
+    let (b, k, s) = fresh()
+    _ = s.begin()
+    check(b.current == appShare && k.record?.previousUID == "USBMic", "the older route holds the input")
+    check(s.arm() == .kept && b.current == appShare, "the button joins the existing route")
+    check(s.end() == .nothing && b.current == appShare && k.record != nil,
+          "the older route's end leaves the input while the button is on")
+    check(s.disarm() == .restored("USBMic") && b.current == "USBMic" && k.record == nil,
+          "the button's off restores once the older route is gone")
+
+    // The button first, then the older route: the older route's end must not take the input from it.
+    let (c, m, t) = fresh()
+    check(t.arm() == .armed, "the button alone routes")
+    check(t.begin() == .kept && t.isRouted, "the older route joins without a second switch")
+    check(t.end() == .nothing && c.current == appShare && m.record != nil,
+          "the older route's end keeps the button's input")
+    check(t.disarm() == .restored("USBMic") && c.current == "USBMic" && m.record == nil,
+          "and the button restores at last")
+
+    // Already the person's default: nothing is journalled, so nothing is taken back.
+    let (e, o, v) = fresh()
+    e.current = appShare
+    check(v.arm() == .kept && o.record == nil, "already the default: no journal")
+    check(v.disarm() == .nothing && e.current == appShare, "and disarm leaves that choice")
+
+    // A crash while the button is on: the next launch restores the journalled input.
+    let (d, n, u) = fresh()
+    _ = u.arm()
+    check(MicrophoneRoute(system: d, journal: n, queue: .main).recover() == .restored("USBMic")
+          && d.current == "USBMic" && !d.routable && n.record == nil,
+          "launch restores after a crash while the button was on")
+}
 do { // A Core Audio call that blocks holds its queue, never the main actor.
     let queue = DispatchQueue(label: "check.mic-route.off-main")
     let audio = BlockingAudio()

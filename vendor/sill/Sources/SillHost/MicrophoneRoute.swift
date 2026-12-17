@@ -15,6 +15,9 @@ import os
 ///   share, the route yields and leaves that choice alone at the end.
 /// - Restored on every exit (`end`) and at launch (`recover`): to the input in use before, or, when that is gone,
 ///   to the fallback (the built-in input), and the driver is made non-routable again either way.
+/// - The session mic button (`arm`/`disarm`) wins over the share route while it is on: the default stays
+///   AppShare Microphone even when the older route ends, and the older route's rules apply again once it
+///   goes off. `disarm` also covers the session ending, a disconnect and an unpair.
 /// All calls on `queue` (the coordinator's `sill.mic`), never the main actor: a wedged Core Audio
 /// blocks the microphone, not the picture, the control or the menu.
 final class MicrophoneRoute {
@@ -53,12 +56,41 @@ final class MicrophoneRoute {
         case failed
     }
 
+    enum ArmResult: Equatable {
+        case armed
+        /// Already the default input, so nothing was switched.
+        case kept
+        /// Core Audio could not confirm the switch. The recovery record is kept.
+        case pendingVerification
+        /// AppShare Microphone isn't installed or the host isn't its signed writer.
+        case unavailable
+        case failed
+    }
+
+    enum DisarmResult: Equatable {
+        case nothing
+        case restored(String)
+        /// The older single-window route still holds the input and restores on its own rules.
+        case keptForOlderRoute
+        /// The person chose another input meanwhile; it is left alone.
+        case keptUserChoice
+        /// The previous input is gone and there is no fallback; AppShare Microphone stays default but silent.
+        case noTarget
+        case failed
+    }
+
     private let system: MicrophoneRouteSystem
     private let journal: MicrophoneRouteJournal
     private let clock: () -> Double
     /// Where every Core Audio call and every change of `state` runs.
     let queue: DispatchQueue
     private(set) var state: State = .idle
+    /// The session mic button's hold on the default input (`arm`/`disarm`), separate from the
+    /// single-window route above and preferred over it while on.
+    private(set) var sessionArmed = false
+    /// What `disarm` restores. nil when the session has nothing of its own to restore: AppShare
+    /// Microphone was already the default, or the older route's journal covers the switch.
+    private var sessionPrevious: String?
     /// Lines for the host log and the share's note.
     var onChange: ((State) -> Void)?
 
@@ -85,8 +117,8 @@ final class MicrophoneRoute {
     /// On `queue`, after each operation: hand its outcome to the main actor's copies.
     func publish() {
         dispatchPrecondition(condition: .onQueue(queue))
-        let routed = isRouted
-        let holds = hasDefaultInput
+        let routed = isRouted || sessionArmed
+        let holds = routed ? system.defaultInputUID() == system.appShareUID : false
         let now = clock()
         published.withLock { $0 = Published(routed: routed, holdsInput: holds, beat: now) }
     }
@@ -127,6 +159,20 @@ final class MicrophoneRoute {
 
     func begin() -> BeginResult {
         dispatchPrecondition(condition: .onQueue(queue))
+        if sessionArmed {
+            // The session button already holds the default: join it without a second switch.
+            guard let current = system.defaultInputUID() else { return .pendingVerification }
+            if current != system.appShareUID {
+                _ = system.setRoutable(true)
+                _ = system.setDefaultInput(system.appShareUID)
+            }
+            if isRouted { return .kept }
+            guard let previous = journal.load()?.previousUID ?? system.fallbackInputUID(),
+                  previous != system.appShareUID else { return .failed }
+            state = .routed(previousUID: previous)
+            onChange?(state)
+            return .kept
+        }
         if isRouted {
             guard let current = system.defaultInputUID() else { return .pendingVerification }
             if current == system.appShareUID { return .kept }
@@ -163,10 +209,90 @@ final class MicrophoneRoute {
         return current == nil ? .pendingVerification : .routed
     }
 
+    /// On `queue`: the session mic button came on (`microphone.arm`). AppShare Microphone becomes the
+    /// Mac's default input, over the older single-window route. Apps that follow the default pick the
+    /// change up live: only the default is set, the driver device is not restarted, renamed or removed.
+    func arm() -> ArmResult {
+        dispatchPrecondition(condition: .onQueue(queue))
+        if sessionArmed {
+            guard let current = system.defaultInputUID() else { return .pendingVerification }
+            if current == system.appShareUID { return .kept }
+            // The button wins while it is on: put the default back if something moved it.
+            _ = system.setRoutable(true)
+            _ = system.setDefaultInput(system.appShareUID)
+            let after = system.defaultInputUID()
+            return after == nil ? .pendingVerification : (after == system.appShareUID ? .armed : .failed)
+        }
+        if case .routed = state {
+            // The older route already switched and its journal restores; keep that record.
+            sessionArmed = true
+            sessionPrevious = nil
+            guard let current = system.defaultInputUID() else { return .pendingVerification }
+            if current != system.appShareUID { _ = system.setDefaultInput(system.appShareUID) }
+            return .kept
+        }
+        guard system.deviceExists(system.appShareUID), system.setRoutable(true) else {
+            _ = system.setRoutable(false)
+            return .unavailable
+        }
+        guard let previous = system.defaultInputUID() else {
+            _ = system.setRoutable(false)
+            return .failed
+        }
+        if previous == system.appShareUID {
+            // The person chose it already: keep that, with nothing earlier to restore.
+            sessionArmed = true
+            sessionPrevious = nil
+            return .kept
+        }
+        guard journal.save(.init(previousUID: previous, routedAt: clock())) else {
+            _ = system.setRoutable(false)
+            return .failed
+        }
+        _ = system.setDefaultInput(system.appShareUID)
+        let current = system.defaultInputUID()
+        guard current == nil || current == system.appShareUID else {
+            journal.clear()
+            _ = system.setRoutable(false)
+            return .failed
+        }
+        sessionArmed = true
+        sessionPrevious = previous
+        return current == nil ? .pendingVerification : .armed
+    }
+
+    /// On `queue`: the session ended, the button went off, the phone disconnected or was unpaired
+    /// (`microphone.disarm`). Restores the default from before the switch, unless the older route holds it.
+    func disarm() -> DisarmResult {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard sessionArmed else { return .nothing }
+        sessionArmed = false
+        if case .routed = state {
+            // The older single-window route still wants it and restores on its own rules.
+            sessionPrevious = nil
+            return .keptForOlderRoute
+        }
+        guard let previous = sessionPrevious else { return .nothing }
+        sessionPrevious = nil
+        switch restore(previous: previous) {
+        case .nothing: return .nothing
+        case .restored(let uid): return .restored(uid)
+        case .keptUserChoice: return .keptUserChoice
+        case .noTarget: return .noTarget
+        case .failed: return .failed
+        }
+    }
+
     /// The default input changed (a Core Audio listener) or a periodic look: a move away during the share is
-    /// the person's choice.
+    /// the person's choice, unless the session button is holding the input.
     func observe() {
         dispatchPrecondition(condition: .onQueue(queue))
+        if sessionArmed {
+            guard let current = system.defaultInputUID(), current != system.appShareUID else { return }
+            _ = system.setRoutable(true)
+            _ = system.setDefaultInput(system.appShareUID)
+            return
+        }
         guard isRouted, let current = system.defaultInputUID(), current != system.appShareUID else { return }
         yield()
     }
@@ -184,6 +310,11 @@ final class MicrophoneRoute {
         guard case .routed(let previous) = state else { return .nothing }
         state = .idle
         defer { onChange?(state) }
+        if sessionArmed {
+            // The button still holds the input; hand it the restore the older route would have done.
+            if sessionPrevious == nil { sessionPrevious = previous }
+            return .nothing
+        }
         return restore(previous: previous)
     }
 
