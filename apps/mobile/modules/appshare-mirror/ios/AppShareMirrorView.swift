@@ -74,6 +74,11 @@ final class AppShareMirrorView: ExpoView {
   /// move it, and every move re-derives the limits.
   private var base = MirrorBaseScale.fit
   private var gesture = "idle"
+  /// The running animated command: a new command or a touch drops it and
+  /// keeps the frame it had reached.
+  private var zoomAnimation: MirrorZoomAnimation?
+  private var zoomAnimationLink: CADisplayLink?
+  private var zoomAnimationStart: CFTimeInterval?
 
   private var didDeliverInitial = false
   private var appliedFrameId = -1
@@ -603,12 +608,27 @@ final class AppShareMirrorView: ExpoView {
   func fit(animated: Bool) -> [String: Any] {
     guard activeTouches.isEmpty, let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture)
     else { return currentViewport() }
+    cancelZoomAnimation()
     base = MirrorBaseScale.fit
-    zoom = MirrorGeometry.minZoom
-    pan = .zero
     gesture = "idle"
-    sendViewportChange()
-    return currentViewport()
+    let start = MirrorZoomAnimation.Frame(zoom: zoom, pan: pan)
+    let target = MirrorZoomAnimation.Frame(zoom: MirrorGeometry.minZoom, pan: .zero)
+    zoom = target.zoom
+    pan = target.pan
+    // The command answers with the state it resolved, even while the picture
+    // is still travelling there.
+    let viewport = currentViewport()
+    if animated, start != target {
+      zoom = start.zoom
+      pan = start.pan
+      startZoomAnimation(
+        from: start, to: target,
+        anchor: MirrorGeometry.Point(x: pane.width / 2, y: pane.height / 2),
+        fitted: MirrorGeometry.fittedSize(pane: pane, picture: picture), ceiling: ceilingZoom)
+    } else {
+      sendViewportChange()
+    }
+    return viewport
   }
 
   func setZoom(_ zoom: Double, anchor: MirrorGeometry.Point?, animated: Bool) throws -> [String: Any] {
@@ -617,24 +637,36 @@ final class AppShareMirrorView: ExpoView {
     }
     // The rollback snapshot is live even before classification and during scroll.
     guard activeTouches.isEmpty else { return currentViewport() }
+    cancelZoomAnimation()
     let ceiling = MirrorGeometry.maxZoom(coverZoom: coverZoom)
     // The base is the floor: from Fill a command cannot go under the cover.
     let next = max(MirrorGeometry.clampZoom(zoom, maxZoom: ceiling), baseFloor)
+    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
+    let at = anchor ?? MirrorGeometry.Point(x: pane.width / 2, y: pane.height / 2)
+    let start = MirrorZoomAnimation.Frame(zoom: self.zoom, pan: pan)
+    let target: MirrorZoomAnimation.Frame
     if next == MirrorGeometry.minZoom {
-      self.zoom = next
-      pan = .zero
+      target = MirrorZoomAnimation.Frame(zoom: next, pan: .zero)
     } else {
-      let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
-      let at = anchor ?? MirrorGeometry.Point(x: pane.width / 2, y: pane.height / 2)
       // A set about an anchor is a pinch whose midpoint never moved (§5.4).
       let step = MirrorGeometry.pinchStep(
         zoom: self.zoom, pan: pan, pane: pane, fitted: fitted, maxZoom: ceiling,
         from: at, to: at, factor: next / self.zoom)
-      self.zoom = next
-      pan = step.pan
+      target = MirrorZoomAnimation.Frame(zoom: next, pan: step.pan)
     }
-    sendViewportChange()
-    return currentViewport()
+    self.zoom = target.zoom
+    pan = target.pan
+    // The command answers with the state it resolved, even while the picture
+    // is still travelling there.
+    let viewport = currentViewport()
+    if animated, start != target {
+      self.zoom = start.zoom
+      pan = start.pan
+      startZoomAnimation(from: start, to: target, anchor: at, fitted: fitted, ceiling: ceiling)
+    } else {
+      sendViewportChange()
+    }
+    return viewport
   }
 
   /// Fill resolves its own target: the cover of this view's committed pane and
@@ -666,6 +698,53 @@ final class AppShareMirrorView: ExpoView {
   func zoomBy(_ factor: Double, anchor: MirrorGeometry.Point?, animated: Bool) throws -> [String: Any] {
     guard picture != nil else { throw MirrorModuleError.noPicture }
     return try setZoom(zoom * factor, anchor: anchor, animated: animated)
+  }
+
+  // MARK: - Animated commands
+
+  /// Drives one command animation on display frames. Every frame is a fresh
+  /// pinch step from the start, so the anchor holds and the last frame lands
+  /// exactly on the target the command resolved.
+  private func startZoomAnimation(
+    from start: MirrorZoomAnimation.Frame, to target: MirrorZoomAnimation.Frame,
+    anchor: MirrorGeometry.Point, fitted: MirrorGeometry.Size, ceiling: Double
+  ) {
+    cancelZoomAnimation()
+    zoomAnimation = MirrorZoomAnimation(
+      start: start, target: target, anchor: anchor, pane: pane, fitted: fitted, ceiling: ceiling)
+    zoomAnimationStart = CACurrentMediaTime()
+    let link = CADisplayLink(target: self, selector: #selector(zoomAnimationFrame(_:)))
+    zoomAnimationLink = link
+    link.add(to: .main, forMode: .common)
+  }
+
+  @objc private func zoomAnimationFrame(_ link: CADisplayLink) {
+    guard let animation = zoomAnimation, let started = zoomAnimationStart else {
+      cancelZoomAnimation()
+      return
+    }
+    let elapsed = Int64(max(0, link.timestamp - started) * 1000)
+    let frame = animation.frame(at: elapsed)
+    zoom = frame.zoom
+    pan = frame.pan
+    if animation.isFinished(at: elapsed) {
+      zoom = animation.target.zoom
+      pan = animation.target.pan
+      cancelZoomAnimation()
+      cancelTrailingDelivery()
+      sendViewportChange()
+      return
+    }
+    sendViewportChangeThrottled()
+  }
+
+  /// A new command or a touch drops the animation. The drawing stays where
+  /// the last frame put it: cancelling never jumps to the abandoned target.
+  private func cancelZoomAnimation() {
+    zoomAnimationLink?.invalidate()
+    zoomAnimationLink = nil
+    zoomAnimation = nil
+    zoomAnimationStart = nil
   }
 
   // MARK: - Layout (§5.5)
@@ -775,6 +854,8 @@ final class AppShareMirrorView: ExpoView {
     pane: MirrorGeometry.Size, picture: MirrorGeometry.Size,
     oldCover: Double?, oldPane: MirrorGeometry.Size
   ) {
+    // A resize or a new picture invalidates the frames the animation planned.
+    cancelZoomAnimation()
     let resolved = resolveGeometry(
       zoom: zoom, pan: pan, pane: pane, picture: picture, oldCover: oldCover, oldPane: oldPane)
     zoom = resolved.zoom
@@ -863,6 +944,7 @@ final class AppShareMirrorView: ExpoView {
 
   @objc private func wheelChanged(_ recognizer: UIPanGestureRecognizer) {
     guard liveSurface?.isSelectingText != true else { return }
+    cancelZoomAnimation()
     hardware.cancel()
     let delta = recognizer.translation(in: self)
     recognizer.setTranslation(.zero, in: self)
@@ -1043,6 +1125,8 @@ final class AppShareMirrorView: ExpoView {
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    // A touch owns the picture: an animated command stops where it is.
+    cancelZoomAnimation()
     if activeTouches.isEmpty { takeControlIfHeld() }
     hardware.cancel()
     var touches = touches
@@ -1389,6 +1473,7 @@ final class AppShareMirrorView: ExpoView {
     cancelHardwareInput()
     cancelHoldTimer()
     cancelTrailingDelivery()
+    cancelZoomAnimation()
     doubleTap.cancel()
     pinch = nil
     twoFinger = nil
