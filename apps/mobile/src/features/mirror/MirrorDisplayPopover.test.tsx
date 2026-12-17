@@ -1322,6 +1322,50 @@ it("treats a close without a retry phase as a plain close", async () => {
   expect(ui.button("Retry")).not.toBeNull();
 });
 
+it("leaves through a retry that changes the link under Disconnect, with no toast or recovery", async () => {
+  const onClose = vi.fn();
+  await using ui = await openPopover({ openDisplay: false, onClose });
+  const stop = Promise.withResolvers<void>();
+  const disconnect = Promise.withResolvers<void>();
+  native.stopSharingRoute.mockReturnValueOnce(stop.promise);
+  native.disconnectRoute.mockReturnValueOnce(disconnect.promise);
+  // The confirmation captures the token, then the link drops into a retry.
+  await ui.press("Disconnect");
+  await act(async () =>
+    emitNative("onConnectionStateChanged", {
+      phase: "reconnecting",
+      macId: "fixture-mac",
+      attempt: 2,
+    }),
+  );
+  await confirmLast();
+  expect(native.stopSharingRoute).toHaveBeenCalledTimes(1);
+  // The retry gives up while the teardown is still awaiting: the leaving
+  // route must not paint a recovery for that close.
+  await ui.closeConnection("networkLost");
+  expect(ui.container.textContent).not.toContain("Can’t reach this Mac");
+  expect(ui.container.textContent).not.toContain("The connection changed. Nothing was sent.");
+  await act(async () => {
+    stop.resolve();
+    disconnect.resolve();
+  });
+  expect(native.disconnectRoute).toHaveBeenCalledTimes(1);
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(ui.container.textContent).not.toContain("Can’t reach this Mac");
+});
+
+it("still reports a native failure during Disconnect", async () => {
+  const onClose = vi.fn();
+  await using ui = await openPopover({ openDisplay: false, onClose });
+  native.stopSharingRoute.mockRejectedValueOnce({ code: "notConnected", message: "raw text" });
+  await ui.press("Disconnect");
+  await confirmLast();
+  expect(ui.container.textContent).toContain("Not connected to this Mac.");
+  expect(ui.container.textContent).not.toContain("raw text");
+  expect(onClose).not.toHaveBeenCalled();
+  expect(native.disconnectRoute).not.toHaveBeenCalled();
+});
+
 it("keeps Display and Input on the rail without repeating them in More", async () => {
   await using ui = await openPopover({
     window: { width: 951, height: 669 },
@@ -2642,6 +2686,23 @@ it("preselects the remembered display without sharing on open", async () => {
   expect(ui.button("Studio, selected")).toBeNull();
   // Preselection is paint only: opening the card shares nothing.
   expect(native.shareRoute).not.toHaveBeenCalled();
+});
+
+it("states the one-at-a-time display rule only when the Mac offers displays", async () => {
+  const note = "One display at a time. Choosing another replaces the current share.";
+  await using ui = await openPopover();
+  await act(async () => ui.emit(screens));
+  expect(ui.card()!.textContent).toContain(note);
+  // No displays offered: the default start action has no rule to state.
+  await using fallback = await openPopover();
+  await act(async () =>
+    fallback.emit({
+      ...available,
+      screen: { ...available.screen, displays: [], currentDisplayId: undefined },
+    }),
+  );
+  expect(fallback.button("Start screen mirror")).not.toBeNull();
+  expect(fallback.card()!.textContent).not.toContain(note);
 });
 
 it("keeps window choices and settings out of the iPhone display list", async () => {

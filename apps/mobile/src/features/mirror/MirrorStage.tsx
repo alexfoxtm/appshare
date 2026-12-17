@@ -447,7 +447,7 @@ export function MirrorStage(props: {
   // a sources publication that says so both name the step a person must take on the Mac, also
   // while a native retry shows its Reconnecting line.
   const recovery =
-    !foreignMac && !session.displaced
+    !session.leaving && !foreignMac && !session.displaced
       ? (macRecoveryReason(closedReason) ??
         (waitingSources?.unavailable === "macLocked"
           ? "macLocked"
@@ -458,7 +458,9 @@ export function MirrorStage(props: {
   // One next step under the title for closes that name one; foreign routes
   // get their own action line instead, and recovery keeps its own hint.
   const closeGuidance =
-    !foreignMac && !session.displaced ? describeCloseGuidance(closedReason) : null;
+    !session.leaving && !foreignMac && !session.displaced
+      ? describeCloseGuidance(closedReason)
+      : null;
   // A waiting live route names its reason only from the publication the session holds. Without
   // one, or once a start is admitted, it waits generically.
   const shareActive = session.share?.phase === "starting" || session.share?.phase === "sharing";
@@ -1224,7 +1226,7 @@ export function MirrorStage(props: {
   // probed, and Local Network is never requested. A native retry in flight keeps its own
   // Reconnecting line, so it is not diagnosed.
   const problem =
-    session.loading || retrying || foreignMac || session.displaced === true
+    session.loading || retrying || foreignMac || session.displaced === true || session.leaving
       ? null
       : classifyMirrorProblem({
           connection: session.connection,
@@ -1579,7 +1581,8 @@ export function MirrorStage(props: {
 
   const actionLine =
     showChrome && session.sources.deniedPermission !== "screenRecording"
-      ? (notice ?? session.error)
+      ? // A person leaving owns no failure line; an explicit notice still shows.
+        (notice ?? (session.leaving ? null : session.error))
       : null;
   const livePicture = showPicture && MirrorView !== null && !waitingForWindow;
   // Awake only for a live, in-front Mirror: connecting, failed, ended, blurred
@@ -2392,9 +2395,9 @@ export function MirrorStage(props: {
                   (startStalled ? mirrorStatusCopy.startingNoPictureGuidance() : null))
             }
             loading={session.loading}
-            error={showChrome ? null : session.error}
+            error={session.leaving || showChrome ? null : session.error}
             foreignMac={foreignMac || session.displaced === true}
-            closedReason={closedReasonText}
+            closedReason={session.leaving ? null : closedReasonText}
             recovery={recovery}
             padding={inactivePanelPadding}
             problem={problem}
