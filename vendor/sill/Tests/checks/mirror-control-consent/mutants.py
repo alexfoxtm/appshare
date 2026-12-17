@@ -37,6 +37,12 @@ MUTANTS = [
     ("the Stop is read from another device's key", POLICY,
      "func holds(_ key: Data) -> Bool { stopped.contains(key) }",
      "func holds(_ key: Data) -> Bool { !stopped.contains(key) }"),
+    ("a saved Stop is lost on reload", POLICY,
+     "stopped = Set(saved.stopped.compactMap(Base64URL.decode)).intersection(pairedKeys)",
+     "stopped = []"),
+    ("an unreadable saved Stop allows every device", POLICY,
+     "            } else {\n                stopped = pairedKeys\n            }",
+     "            } else {\n                stopped = []\n            }"),
     ("a Space change's retirement sets the mark", SESSION,
      """            guard mirrorControlConsent, mirrorControl == nil, active == .mirror else { return }
             generation = UUID()""",

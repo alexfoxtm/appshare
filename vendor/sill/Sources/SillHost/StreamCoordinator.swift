@@ -267,8 +267,8 @@ package final class StreamCoordinator {
     /// When each pairing identity last took control by a touch.
     private var mirrorTookAt: [Data: TimeInterval] = [:]
     /// The pairing identities the person stopped at the Mac: every connection of one starts
-    /// stopped, and only Allow Control for it or removing its pairing clears it. In memory
-    /// only: quitting AppShare forgets it.
+    /// stopped, and only Allow Control for it or removing its pairing clears it. Saved with the
+    /// app's per-device state, so a quit, update or Mac restart keeps it.
     private var mirrorStopHolds = MirrorControlPolicy.StopHolds()
     /// Whether a control hold (`taken`/`stopped`) is named to phones at all. One switch for
     /// both holds; nothing else sends `controlHold`.
@@ -631,6 +631,8 @@ package final class StreamCoordinator {
     /// Signed per-pairing host record of each paired device's exact last confirmed shared app.
     private var lastSharedApps = LastSharedAppStore()
     package var onLastSharedAppsChanged: ((Data) -> Void)?
+    /// Where the saved Stop Control holds go, beside the other per-device state.
+    package var onMirrorControlStopsChanged: ((Data) -> Void)?
     package var windowPickerPolicy: WindowPickerPolicy? {
         didSet {
             if microphoneRouteFromPicker, windowPickerPolicy?.routeDefaultInput != true { endMicrophoneRoute() }
@@ -9985,6 +9987,7 @@ extension StreamCoordinator {
     /// `keepConnection` preserves a waiting session after a failed pick. With a proved sibling
     /// replacement it also keeps the existing app's clipboard, microphone route and menu subscription.
     private func stopScopedShare(reason: String, windowSwitch: Bool, keepConnection: Bool = false,
+                                 keepingRecipient: Bool = false,
                                  preserveOnScreenLock: Bool = false,
                                  keepFitForReconnect: Bool = false,
                                  replacingWith sibling: UInt32? = nil, processExiting: Bool = false,
@@ -10023,8 +10026,9 @@ extension StreamCoordinator {
         let single = share.publication.singleWindowID != nil
         let retain = !single && preserveOnScreenLock && connections[id] === share.connection && share.connection.state == .ready
             && !revoked.contains(id) && routes[id]?.encrypted == true && sessionPaired(id)
-        let cutConnection = single || ScopedPublication.cutsConnection(windowSwitch: windowSwitch, keepConnection: keepConnection,
-                                                             retainForLock: retain)
+        let cutConnection = (single && !keepingRecipient)
+            || ScopedPublication.cutsConnection(windowSwitch: windowSwitch, keepConnection: keepConnection,
+                                                retainForLock: retain)
         sessionLog.notice("share.stop reason=\(reason, privacy: .public) win=\(share.window.windowID, privacy: .public) cutConnection=\(cutConnection, privacy: .public)")
         if scopedCaptureRecovery == share.publication.generation { scopedCaptureRecovery = nil }
         if scopedHardwareReturn?.generation == share.publication.generation {
@@ -10037,7 +10041,9 @@ extension StreamCoordinator {
         if headlessForegroundOwed == share.publication.generation { headlessForegroundOwed = nil }
         scopedCaptureRetryPolicy[share.publication.generation] = nil
         server.clearAwayVideo(for: share.connection, scope: share.publication.generation)
-        if single {
+        if single, keepingRecipient {
+            // The share ends, the stopped recipient stays: Allow Control must reach it.
+        } else if single {
             if closingNotice == .windowClosed, connections[id] === share.connection,
                routes[id]?.encrypted == true, !revoked.contains(id), sessionPaired(id), lockReading == .unlocked {
                 server.retireScopedRecipient(share.connection, goodbye: .windowClosed)
@@ -13017,6 +13023,9 @@ extension StreamCoordinator {
               !route.origin.awayFromLocalNetwork || (route.admitsNewViewerProfile && viewerModes[id] != nil),
               sessionPaired(id),
               currentMacTerminalPairing(for: id) != nil, windowPickerPolicy != nil else { return [] }
+        // Stop Control means stopped: the device may watch Mirror and is offered nothing else
+        // until Allow Control.
+        if mirrorControlStopped(id) { return [.mirror] }
         let offersTerminal = offersMacTerminal(to: id, connection)
         // The consent link is Terminal and nothing else, from its first list on, at this Mac's own
         // Home door or on its verified Tailscale ingress: a generic remote session from a LAN
@@ -13045,20 +13054,22 @@ extension StreamCoordinator {
         return offersTerminal ? [.mirror, .windows, .terminal] : [.mirror, .windows]
     }
 
-    private func resetViewerMode(_ id: ObjectIdentifier, note: String? = nil, presence: CatalogWindows.ScopedPresence? = nil) {
+    private func resetViewerMode(_ id: ObjectIdentifier, note: String? = nil, presence: CatalogWindows.ScopedPresence? = nil,
+                                 keepingConnection: Bool = false) {
         guard let modes = viewerModes[id] else { return }
         let wasTerminal = modes.selected?.mode == .terminal
         let single = modes.selected?.singleRequest != nil
         let terminal = modes.selected?.terminalRequest != nil
         modes.reset(note: note)
         if terminal {
-            // A dedicated Terminal is this viewer's own link: its watch, PTY attachment and socket
-            // end here, and no other viewer's Terminal or visual session is touched.
+            // A dedicated Terminal is this viewer's own link: its watch and PTY attachment end
+            // here, and no other viewer's Terminal or visual session is touched. The connection
+            // itself stays when a Stop must still be undoable on it.
             terminalConsentWatches[id]?.cancel()
             terminalConsentWatches[id] = nil
             if viewerModeOwner == id { viewerModeOwner = nil }
             macTerminal.disconnect(id)
-            connections[id]?.cancel()
+            if !keepingConnection { connections[id]?.cancel() }
             return
         }
         guard viewerModeOwner == id else {
@@ -13076,8 +13087,9 @@ extension StreamCoordinator {
             singleWindowChoices[id] = nil
             if scopedShare?.publication.recipient == id {
                 stopScopedShare(reason: "singleWindow.ended", windowSwitch: false,
+                                keepConnection: keepingConnection, keepingRecipient: keepingConnection,
                                 closingNotice: presence == .closed ? .windowClosed : nil)
-            } else {
+            } else if !keepingConnection {
                 connections[id]?.cancel()
             }
             let dismiss = dismissSingleWindow
@@ -13175,9 +13187,10 @@ extension StreamCoordinator {
 
     /// The owner is leaving for good: a waiting paired Mirror takes the slot before the old
     /// session is reset, so the handover retires the old authority instead of tearing down the
-    /// survivor too.
+    /// survivor too. The owner may hold the slot with no picture of its own (it moved to App
+    /// Windows): a waiting Mirror still takes it.
     private func handOverOnDeparture(_ id: ObjectIdentifier) {
-        guard viewerModeOwner == id, mirrorCapture?.recipient == id,
+        guard viewerModeOwner == id, mirrorCapture == nil || mirrorCapture?.recipient == id,
               let successor = waitingMirrorSuccessor(replacing: id),
               moveMirrorOwnership(from: id, to: successor) else { return }
         promoteMirror(successor)
@@ -14180,7 +14193,9 @@ extension StreamCoordinator {
             /// The person at the Mac stopped it: the row offers Allow Control.
             case stopped
         }
-        fileprivate let picture: UUID
+        /// The picture the row was drawn for; nil for a stopped device that is connected
+        /// without one.
+        fileprivate let picture: UUID?
         /// The viewer session's own identity: a target never acts on another connection.
         fileprivate let connection: UUID
         package let state: State
@@ -14199,14 +14214,32 @@ extension StreamCoordinator {
                                 state: .controlling(scope: scope))
     }
 
-    /// Devices the person at the Mac stopped that only watch now, because another one took the slot:
-    /// each keeps its own Allow Control.
-    package var stoppedMirrorWatchers: [(target: MirrorStopTarget, recipientName: String)] {
-        independentMirrors.compactMap { id, viewer in
-            guard viewerModeOwner != id, let session = viewerModes[id], mirrorControlStopped(id) else { return nil }
-            return (MirrorStopTarget(picture: viewer.picture.generation, connection: session.identity, state: .stopped),
-                    routes[id]?.pairedName ?? "Paired device")
-        }.sorted { $0.recipientName < $1.recipientName }
+    /// The device the main control row is about, for its name.
+    package var mirrorStopTargetName: String? {
+        guard let id = mirrorCapture?.recipient else { return nil }
+        return routes[id]?.pairedName ?? "Paired device"
+    }
+
+    /// Every stopped device with no row yet, one row each with Allow Control: a stopped watcher
+    /// beside the device in control, and a stopped device that is connected without mirroring.
+    /// The device the main row already shows is not repeated.
+    package var stoppedMirrorDevices: [(target: MirrorStopTarget, recipientName: String)] {
+        let shown = mirrorStopTarget?.connection
+        var seen: Set<Data> = []
+        var rows: [(target: MirrorStopTarget, recipientName: String)] = []
+        let ordered = viewerModes.sorted { $0.value.identity.uuidString < $1.value.identity.uuidString }
+        for (id, session) in ordered {
+            guard session.identity != shown, mirrorControlStopped(id) else { continue }
+            if let key = routes[id]?.fingerprint {
+                guard seen.insert(key).inserted else { continue }
+            }
+            let picture = (independentMirrors[id]?.picture ?? mirrorCapture).flatMap {
+                $0.recipient == id ? $0.generation : nil
+            }
+            rows.append((MirrorStopTarget(picture: picture, connection: session.identity, state: .stopped),
+                         routes[id]?.pairedName ?? "Paired device"))
+        }
+        return rows.sorted { $0.recipientName < $1.recipientName }
     }
 
     package var mirrorControlActive: Bool {
@@ -14224,28 +14257,61 @@ extension StreamCoordinator {
         // connection with no key keeps its own mark.
         if let key = routes[mirror.recipient]?.fingerprint {
             mirrorStopHolds.stop(key)
+            persistMirrorControlStops()
         } else {
             viewerModes[mirror.recipient]?.markMirrorControlStopped()
         }
+        closeModesBeneathStop(ofDevice: mirror.recipient)
         publishPicker(mirror.recipient)
         if let encoder { capture.recoverKeyframe(using: encoder) }
     }
 
     /// Allow Control: the person at the Mac gives this device control again. The next list offers
-    /// it, and the phone asks by itself. A device whose Stop outlived its connection takes an
-    /// empty slot here, since no touch or offer could reach it.
+    /// it, and the phone asks by itself. The row may be old, so the device must still be stopped;
+    /// a device whose Stop outlived its connection takes an empty slot here, since no touch or
+    /// offer could reach it.
     package func allowMirrorControl(_ target: MirrorStopTarget) {
         guard target.offersAllow,
               let (id, session) = viewerModes.first(where: { $0.value.identity == target.connection }),
-              let picture = independentMirrors[id]?.picture ?? mirrorCapture,
-              picture.recipient == id, picture.generation == target.picture else { return }
-        if let key = routes[id]?.fingerprint { mirrorStopHolds.allow(key) }
+              mirrorControlStopped(id) else { return }
+        let key = routes[id]?.fingerprint
+        if let key {
+            mirrorStopHolds.allow(key)
+            persistMirrorControlStops()
+        }
         _ = session.allowMirrorControl(target.connection)
-        if viewerModeOwner == nil, independentMirrors[id] != nil {
+        if let picture = independentMirrors[id]?.picture ?? mirrorCapture, picture.recipient == id,
+           target.picture == nil || picture.generation == target.picture,
+           viewerModeOwner == nil, independentMirrors[id] != nil {
             viewerModeOwner = id
             promoteMirror(id)
         }
-        publishPicker(id)
+        for other in viewerModes.keys where other == id || (key != nil && routes[other]?.fingerprint == key) {
+            publishPicker(other)
+        }
+    }
+
+    /// Stop Control means stopped: the device keeps Mirror. Any App Windows or Terminal it has
+    /// open closes now, with the wording a device gets when a view it asked for is gone, and held
+    /// keys and buttons are released before the next offer. Its connections stay, so Allow
+    /// Control brings the offers back without a reconnect.
+    private func closeModesBeneathStop(ofDevice id: ObjectIdentifier) {
+        let key = routes[id]?.fingerprint
+        for other in viewerModes.keys where other == id || (key != nil && routes[other]?.fingerprint == key) {
+            guard let session = viewerModes[other] else { continue }
+            let mode = session.activeMode ?? session.selected?.mode
+            guard mode == .windows || mode == .terminal else { continue }
+            injector.stopRepeating()
+            injector.releaseKeys(of: other, revoked: true)
+            if mode == .terminal { macTerminal.disconnect(other) }
+            if scopedShare?.publication.recipient == other {
+                stopScopedShare(reason: "control.stopped", windowSwitch: false,
+                                keepConnection: true, keepingRecipient: true)
+            }
+            resetViewerMode(other, note: HostViewerModeSession.viewGoneNote, keepingConnection: true)
+            // The device keeps Mirror: its next list says the stopped line and offers nothing else.
+            publishPicker(other)
+        }
     }
 
     /// A local authorization surface (pairing or the desktop-mode confirmation) is up. While one
@@ -15590,9 +15656,24 @@ extension StreamCoordinator {
         onLastSharedAppsChanged?(data)
     }
 
+    /// The person's Stops from the last run, by pairing key: quitting, an update or a Mac
+    /// restart never hands a stopped device control again. Only devices still paired count;
+    /// a saved list that cannot be read stops every paired device instead of being taken as
+    /// empty (MirrorControlPolicy.StopHolds.restore).
+    package func restoreMirrorControlStops(_ data: Data?) {
+        let pairedKeys = Set(remote?.pairedAtByFingerprint.keys.compactMap(Base64URL.decode) ?? [])
+        if mirrorStopHolds.restore(data, pairedKeys: pairedKeys) { persistMirrorControlStops() }
+    }
+
+    private func persistMirrorControlStops() {
+        guard let data = mirrorStopHolds.encodedSnapshot() else { return }
+        onMirrorControlStopsChanged?(data)
+    }
+
     private func pairingInvalidated(_ key: Data) {
         // A removed (or replaced) pairing takes the person's Stop with it: re-pairing starts clean.
         mirrorStopHolds.pairingRemoved(key)
+        persistMirrorControlStops()
         for id in macTerminalPairings.keys.filter({ macTerminalPairings[$0]?.fingerprint == key }) {
             resetViewerMode(id)
             if viewerModes[id] != nil, scopedShare?.publication.recipient == id {

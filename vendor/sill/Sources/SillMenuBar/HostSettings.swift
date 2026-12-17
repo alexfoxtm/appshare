@@ -396,4 +396,19 @@ final class HostSettings {
     func saveLastSharedAppsData(_ data: Data) {
         defaults.set(data, forKey: Self.lastSharedAppsKey)
     }
+
+    // MARK: Stop Control holds, by pairing key
+
+    private static let mirrorControlStopsKey = "mirrorControlStops"
+
+    func mirrorControlStopsData() -> Data? {
+        guard let value = defaults.object(forKey: Self.mirrorControlStopsKey) else { return nil }
+        // A stored value that is not Data cannot be read as the saved list. Empty data fails
+        // decoding, which stops every paired device rather than silently allowing a stopped one.
+        return value as? Data ?? Data()
+    }
+
+    func saveMirrorControlStopsData(_ data: Data) {
+        defaults.set(data, forKey: Self.mirrorControlStopsKey)
+    }
 }

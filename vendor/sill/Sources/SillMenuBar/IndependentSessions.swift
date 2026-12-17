@@ -27,22 +27,23 @@ struct IndependentSessions<TerminalTarget: Equatable, MirrorTarget: Equatable>: 
         var target: MirrorTarget
         /// The person at the Mac stopped control: the row offers Allow Control instead of Stop.
         var stopped: Bool = false
-        /// Named only for a stopped device that watches beside the one in control.
+        /// The device the row is about, named for every row.
         var recipient: String?
     }
 
     var terminals: [Terminal] = []
     var mirror: Mirror?
-    var stoppedWatchers: [Mirror] = []
+    var stoppedDevices: [Mirror] = []
 
     enum Row: Equatable {
         case mirror(Mirror)
         case terminal(Terminal)
     }
 
-    /// Mirror first: it owns the picture. Terminals follow in the coordinator's order.
+    /// Mirror first: it owns the picture. Stopped devices follow, then Terminals in the
+    /// coordinator's order.
     var rows: [Row] {
-        (mirror.map { [.mirror($0)] } ?? []) + stoppedWatchers.map { .mirror($0) } + terminals.map { .terminal($0) }
+        (mirror.map { [.mirror($0)] } ?? []) + stoppedDevices.map { .mirror($0) } + terminals.map { .terminal($0) }
     }
 
     /// The open menu can outlive a session. A row's Stop is offered only while its exact target
@@ -52,6 +53,6 @@ struct IndependentSessions<TerminalTarget: Equatable, MirrorTarget: Equatable>: 
     }
 
     func stillLiveMirror(_ target: MirrorTarget) -> Bool {
-        mirror?.target == target || stoppedWatchers.contains { $0.target == target }
+        mirror?.target == target || stoppedDevices.contains { $0.target == target }
     }
 }

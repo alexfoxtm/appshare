@@ -187,12 +187,43 @@ enum MirrorControlPolicy {
     /// The person's Stop Control answers, kept by pairing identity rather than by connection:
     /// a Wi-Fi drop and reconnect of the same device is still the device they said no to, and
     /// another device is never affected. Cleared only by Allow Control for that device or by
-    /// removing its pairing. In memory only: quitting AppShare forgets it.
+    /// removing its pairing. Saved beside the app's other per-device state, so quitting,
+    /// updating or restarting the Mac keeps it.
     struct StopHolds: Equatable {
+        /// The saved form. Keys are base64url pairing fingerprints; they are never logged.
+        struct Saved: Codable, Equatable {
+            static let version = 1
+            var version = Self.version
+            var stopped: [String] = []
+        }
+
         private var stopped: Set<Data> = []
         mutating func stop(_ key: Data) { stopped.insert(key) }
         mutating func allow(_ key: Data) { stopped.remove(key) }
         mutating func pairingRemoved(_ key: Data) { stopped.remove(key) }
         func holds(_ key: Data) -> Bool { stopped.contains(key) }
+
+        func encodedSnapshot() -> Data? {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            return try? encoder.encode(Saved(stopped: stopped.map(Base64URL.encode).sorted()))
+        }
+
+        /// Restores the saved holds, keeping only devices still paired. A saved list that cannot
+        /// be read is never taken as empty: every paired device starts stopped instead, because a
+        /// device the person stopped must not get control back from a corrupt file. True when the
+        /// holds changed and the saved copy should be rewritten.
+        @discardableResult
+        mutating func restore(_ data: Data?, pairedKeys: Set<Data>) -> Bool {
+            let before = stopped
+            guard let data else { return false }
+            if let saved = try? JSONDecoder().decode(Saved.self, from: data), saved.version == Saved.version,
+               saved.stopped.allSatisfy({ Base64URL.decode($0) != nil }) {
+                stopped = Set(saved.stopped.compactMap(Base64URL.decode)).intersection(pairedKeys)
+            } else {
+                stopped = pairedKeys
+            }
+            return stopped != before
+        }
     }
 }

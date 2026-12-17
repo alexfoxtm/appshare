@@ -78,7 +78,9 @@ TEXT += [
     ("a reconnect starts controlling again", "mirrorStopHolds.holds(key)", "false"),
     ("Stop Control is kept only for the connection",
      "            mirrorStopHolds.stop(key)\n", "            viewerModes[mirror.recipient]?.markMirrorControlStopped()\n"),
-    ("Allow Control leaves the device stopped", "        if let key = routes[id]?.fingerprint { mirrorStopHolds.allow(key) }\n", ""),
+    ("Allow Control leaves the device stopped",
+     "        if let key {\n            mirrorStopHolds.allow(key)\n            persistMirrorControlStops()\n        }\n",
+     "        if let key {\n            persistMirrorControlStops()\n        }\n"),
     ("a removed pairing keeps the Stop", "        mirrorStopHolds.pairingRemoved(key)\n", ""),
     ("the double failure is left ownerless",
      "            if let successor = waitingMirrorSuccessor(replacing: id) {\n"
@@ -87,6 +89,21 @@ TEXT += [
      "            }\n"
      "            if viewerModeOwner == nil { resetViewerMode(id) }\n", ""),
     ("a hold is named without its switch", "Self.namesControlHold ? hold : nil", "hold"),
+]
+
+TEXT += [
+    ("a stopped device is offered App Windows", "if mirrorControlStopped(id) { return [.mirror] }",
+     "if mirrorControlStopped(id) { return [.mirror, .windows] }"),
+    ("a stopped device's held keys stay down",
+     "            injector.stopRepeating()\n            injector.releaseKeys(of: other, revoked: true)\n",
+     "            injector.stopRepeating()\n"),
+    ("a stopped device's Terminal stays open", "            if mode == .terminal { macTerminal.disconnect(other) }\n", ""),
+    ("an owner that left without a picture leaves the slot empty",
+     "guard viewerModeOwner == id, mirrorCapture == nil || mirrorCapture?.recipient == id,",
+     "guard viewerModeOwner == id, mirrorCapture?.recipient == id,"),
+    ("Stop is not saved",
+     "            mirrorStopHolds.stop(key)\n            persistMirrorControlStops()\n",
+     "            mirrorStopHolds.stop(key)\n"),
 ]
 
 root = sys.argv[1]
