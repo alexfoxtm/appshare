@@ -206,6 +206,29 @@ networkTest("offers a retry that disposes the failed search and starts it again"
   expect(section.text()).toContain("Looking for Macs on your local network");
 });
 
+networkTest("gives an empty Mac list and a failed search their own reason and a retry", () => {
+  using section = setup();
+  const tryAgain = () =>
+    [...section.container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Try again",
+    );
+  expect(harness.discovery.starts).toBe(1);
+
+  section.emit({ phase: "ready" });
+  expect(section.text()).toContain("No Macs found yet");
+  expect(tryAgain()).toBeDefined();
+  act(() => tryAgain()?.click());
+  expect(harness.discovery.starts).toBe(2);
+  expect(section.text()).toContain("Looking for Macs on your local network");
+
+  section.emit({ phase: "failed" });
+  expect(section.text()).toContain("Couldn’t search the local network");
+  expect(section.text()).not.toContain("No Macs found yet");
+  expect(tryAgain()).toBeDefined();
+  act(() => tryAgain()?.click());
+  expect(harness.discovery.starts).toBe(3);
+});
+
 networkTest("never shows an ambiguous Bonjour label, an address or a credential", () => {
   using section = setup();
   section.emit({

@@ -165,6 +165,10 @@ export function HomeDiscoverySection({
   const unnamed =
     snapshot.phase === "ready" &&
     (snapshot.unnamedCount > 0 || displayNames.length < snapshot.names.length);
+  // A failed search owns its retry; an empty list is retryable too, so it does
+  // not leave the person with only an explanation.
+  const retryable =
+    snapshot.phase === "failed" || (snapshot.phase === "ready" && !names.length && !unnamed);
   return (
     <View className="gap-2 rounded-2xl border border-border-subtle bg-grouped-card px-4 py-3">
       <View className="flex-row items-center gap-2">
@@ -176,7 +180,7 @@ export function HomeDiscoverySection({
       <Text accessibilityLiveRegion="polite" textRole="footnote" className="text-foreground-muted">
         {status}
       </Text>
-      {snapshot.phase === "failed" ? (
+      {retryable ? (
         <Button label={gt`Try again`} onPress={() => retryDiscovery.current()} tone="secondary" />
       ) : null}
       {names.length > 0 ? (
