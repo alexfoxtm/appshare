@@ -174,6 +174,20 @@ enum MirrorControlPolicy {
         return pinned == fresh && pinnedTransitions == transitions
     }
 
+    /// Who a Mirror tap at `point` may act on, in CG (top-left) coordinates. A point on the Mac's
+    /// menu bar is the frontmost app's: the bar is the window server's window, not the app whose
+    /// menus it shows, so its owner is no app a device may control. Any other point is the front
+    /// window's owner's. `menuBarHeight` is the display's (0 when it has no menu bar). Nil outside
+    /// the display, or with the owner it needs unknown.
+    static func inputOwner(at point: CGPoint, in display: CGRect, menuBarHeight: CGFloat,
+                           frontmost: pid_t?, frontWindow: pid_t?) -> pid_t? {
+        let inside = point.x >= display.origin.x && point.x <= display.origin.x + display.size.width
+            && point.y >= display.origin.y && point.y <= display.origin.y + display.size.height
+        guard inside else { return nil }
+        if menuBarHeight > 0, point.y < display.origin.y + menuBarHeight { return frontmost }
+        return frontWindow
+    }
+
     /// The one deadline, set when the ask is consumed. A refresh, a list or a second ask never moves it.
     static func deadline(consumedAt now: ContinuousClock.Instant) -> ContinuousClock.Instant {
         now + hostWait

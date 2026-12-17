@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 // Inert check of the Mac-approved Mirror control wire and rule. No display, socket, host or input:
@@ -248,6 +249,23 @@ check(MirrorControlPolicy.spaceHolds(pinned: "7", pinnedTransitions: 3, transiti
       "the pinned Space still holds")
 check(!MirrorControlPolicy.spaceHolds(pinned: "7", pinnedTransitions: 3, transitions: 4, fresh: "7"),
       "a Space that came back after a transition does not hold")
+
+// A Mirror tap acts on the app whose surface it hit. On the menu bar that is the frontmost app:
+// the bar's window belongs to the window server, which owns no app a device may control.
+let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+let frontApp: pid_t = 501, windowOwner: pid_t = 175
+check(MirrorControlPolicy.inputOwner(at: CGPoint(x: 60, y: 10), in: screen, menuBarHeight: 33,
+                                     frontmost: frontApp, frontWindow: windowOwner) == frontApp,
+      "a menu bar tap is the frontmost app's, not the window server's")
+check(MirrorControlPolicy.inputOwner(at: CGPoint(x: 60, y: 40), in: screen, menuBarHeight: 33,
+                                     frontmost: frontApp, frontWindow: windowOwner) == windowOwner,
+      "a tap below the menu bar is the front window's")
+check(MirrorControlPolicy.inputOwner(at: CGPoint(x: 60, y: 10), in: screen, menuBarHeight: 0,
+                                     frontmost: frontApp, frontWindow: windowOwner) == windowOwner,
+      "a display with no menu bar leaves the front window's owner")
+check(MirrorControlPolicy.inputOwner(at: CGPoint(x: 1600, y: 10), in: screen, menuBarHeight: 33,
+                                     frontmost: frontApp, frontWindow: windowOwner) == nil,
+      "a tap outside the display has no owner")
 
 // The one deadline is monotonic and set once: a refresh or a later ask never extends the original.
 let deadline = MirrorControlPolicy.deadline(consumedAt: now)

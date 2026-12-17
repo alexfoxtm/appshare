@@ -5877,6 +5877,13 @@ package final class StreamCoordinator {
         frontWindow(at: point, normalLayerOnly: true)
     }
 
+    /// A display's menu bar height: what its screen keeps above the visible frame. 0 when the
+    /// display has no menu bar, or NSScreen does not list it.
+    private static func menuBarHeight(of display: CGDirectDisplayID) -> CGFloat {
+        guard let screen = VirtualStage.screen(for: display) else { return 0 }
+        return max(0, screen.frame.maxY - screen.visibleFrame.maxY)
+    }
+
     /// The first visible window in WindowServer order, including elevated panels and menus.
     private static func frontWindow(at point: CGPoint?, over area: CGRect? = nil,
                                     requiring selected: (id: CGWindowID, pid: pid_t, crop: CGRect)? = nil,
@@ -15628,8 +15635,15 @@ extension StreamCoordinator {
                                     fieldTap: token, authorized: authorized)
             return
         }
+        let menuBarHeight = Self.menuBarHeight(of: mirror.display)
         let admittedTarget: (CGPoint) -> Bool = { point in
-            mirror.bounds.contains(point) && mirror.admitsInput(to: Self.frontWindow(at: point)?.pid)
+            // A point on the menu bar is the frontmost app's: the bar's window is the window
+            // server's, which owns no app a device may control (MirrorControlPolicy.inputOwner).
+            let owner = MirrorControlPolicy.inputOwner(at: point, in: mirror.bounds,
+                                                       menuBarHeight: menuBarHeight,
+                                                       frontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                                                       frontWindow: Self.frontWindow(at: point)?.pid)
+            return owner.map { mirror.admitsInput(to: $0) } ?? false
         }
         let pointerAllowed: (CGPoint) -> Bool = { point in authorized() && admittedTarget(point) }
         let keyboardAllowed = {
