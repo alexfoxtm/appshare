@@ -15,6 +15,7 @@ import { useDuoEdgeRail } from "../../../components/ui/DuoEdgeRail";
 import { ListRowLayout } from "../../../components/ui/ListRowLayout";
 import { RowPressable } from "../../../components/ui/RowPressable";
 import { ScreenScrollView as ScrollView } from "../../../components/ui/ScreenScrollView";
+import { MOBILE_LIST_TEXT_COLUMN } from "../../../lib/designTokens";
 import { useNavigationContentClearance } from "../../navigation/useNavigationContentClearance";
 import { SettingsScreen } from "../components/SettingsScreen";
 import { SettingsSection } from "../components/SettingsSection";
@@ -765,7 +766,11 @@ export function SettingsAppShareNetworkRouteScreen({
         contentContainerStyle={appShareNetworkContentPadding(contentInsets, navigationClearance)}
       >
         {notice ? (
-          <Text textRole="footnote" className="px-4 text-foreground-muted">
+          <Text
+            textRole="footnote"
+            className="text-foreground-muted"
+            style={MOBILE_LIST_TEXT_COLUMN.style}
+          >
             {notice}
           </Text>
         ) : null}
