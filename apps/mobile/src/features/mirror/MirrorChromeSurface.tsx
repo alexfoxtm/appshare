@@ -29,7 +29,12 @@ import {
   type DuoRailLayout,
 } from "../../lib/duoRail";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
-import { galaxyTopBarSlots } from "./mirrorChrome.ts";
+import {
+  galaxyTopBarSlots,
+  mirrorTopBarFit,
+  MIRROR_BAR_NAME_MIN,
+  MIRROR_BAR_PILL_FIXED,
+} from "./mirrorChrome.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { useReduceMotion } from "./mirrorReduceMotion.ts";
 import { MirrorCommandStrip } from "./MirrorCommandStrip";
@@ -94,37 +99,6 @@ const BAR_INSET = Platform.OS === "ios" ? "px-4" : "px-3";
 const BAR_GAP = 4;
 const BAR_ROUND = Platform.OS === "android" ? 48 : 44;
 const BAR_EDGE = Platform.OS === "android" ? 12 : 16;
-
-/**
- * The display pill's fixed width: `px-2` on both sides, the 28 pt avatar, the
- * 12 pt chevron and the two 6 pt gaps between them. Only the name flexes.
- */
-const DISPLAY_PILL_FIXED = 2 * 8 + 28 + 2 * 6 + 12;
-
-/**
- * The narrowest name worth drawing: about eight letters, so a short name fits
- * whole and a long one still shows both ends. A portrait iPhone keeps its name;
- * a short landscape with every button in the bar drops it.
- */
-const MIRROR_BAR_NAME_MIN = 64;
-
-/**
- * The room the display name can keep in the horizontal bar, measured from the bar itself:
- * inner width after edge insets, minus every round target beside the pill (each costs its
- * target and one gap) and the pill's fixed parts. It reads what is drawn, never a device, so a
- * folded Help, Input or Keyboard gives the name room and a new round item takes it back.
- */
-function topBarNameRoom(options: {
-  readonly width: number;
-  readonly roundTargets: number;
-  readonly round: number;
-  readonly inset: number;
-}): number {
-  const { width, roundTargets, round, inset } = options;
-  return (
-    width - 2 * inset - roundTargets * round - DISPLAY_PILL_FIXED - (roundTargets + 1) * BAR_GAP
-  );
-}
 
 /**
  * Neon spec §6.1: the tonal circle both grammars rest on
@@ -202,7 +176,7 @@ function SessionMicControl(props: { readonly control: MirrorMicrophoneControl })
   const gt = useGT();
   const notice = props.control.state.notice;
   const announced = useRef<MicrophoneNotice>(null);
-  // Announcing to the OS accessibility service is an external sync, not state.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- announces the OS accessibility notice, an external side effect
   useEffect(() => {
     if (notice === announced.current) return;
     announced.current = notice;
@@ -329,6 +303,8 @@ function DisplayButton(
     readonly iconOnly: boolean;
     /** The bar has room for a readable name; false keeps icon and chevron. */
     readonly nameVisible?: boolean;
+    /** The regular pill does not fit: tighter padding, gaps and avatar. */
+    readonly compact?: boolean;
     readonly floating?: boolean;
   },
 ) {
@@ -361,12 +337,15 @@ function DisplayButton(
       onPress={props.onOpenDisplay}
       className={[
         HIT_TARGET,
-        "h-11 shrink flex-row items-center gap-1.5 rounded-full px-2",
+        "h-11 shrink flex-row items-center rounded-full",
+        props.compact === true ? "gap-1 px-1.5" : "gap-1.5 px-2",
         props.displayDisabled ? "opacity-[0.38]" : "active:bg-[#1F2024]",
       ].join(" ")}
     >
       <HiddenIcon>
-        <View className="size-7 items-center justify-center rounded-full bg-[#282A2E]">
+        <View
+          className={`${props.compact === true ? "size-6" : "size-7"} items-center justify-center rounded-full bg-[#282A2E]`}
+        >
           <SymbolView name="desktopcomputer" size={16} tintColorClassName={CHROME_BODY_TINT} />
         </View>
       </HiddenIcon>
@@ -391,6 +370,8 @@ function DisplayButton(
 export function MirrorTopBar(
   props: MirrorChromeActions & {
     readonly rect: MirrorRect;
+    /** The rect already carries the window's margins: the row adds no inset. */
+    readonly scoped?: boolean;
     readonly keyboard: MirrorKeyboardControl | null;
     readonly inputMode?: MirrorInputModeToggle | null;
   },
@@ -411,15 +392,24 @@ export function MirrorTopBar(
     (props.keyboard !== null ? 1 : 0) +
     (props.helpVisible ? 1 : 0) +
     1;
-  const nameVisible =
-    Platform.OS === "ios" &&
-    topBarNameRoom({
-      width: props.rect.width,
-      roundTargets,
-      round: BAR_ROUND,
-      inset: BAR_EDGE,
-    }) >= MIRROR_BAR_NAME_MIN;
-  const row = `flex-row items-center gap-1 ${BAR_INSET}`;
+  const fit = mirrorTopBarFit({
+    width: props.rect.width,
+    roundTargets,
+    round: BAR_ROUND,
+    inset: props.scoped === true ? 0 : BAR_EDGE,
+    pillFixed: MIRROR_BAR_PILL_FIXED,
+    gap: BAR_GAP,
+    nameMin: MIRROR_BAR_NAME_MIN,
+  });
+  const nameVisible = Platform.OS === "ios" && fit.nameVisible;
+  const compact = fit.compact;
+  const row = [
+    "flex-row items-center",
+    compact ? "gap-0.5" : "gap-1",
+    props.scoped === true ? "" : BAR_INSET,
+  ]
+    .filter(Boolean)
+    .join(" ");
   const buttons = (
     <>
       <RoundButton
@@ -428,7 +418,12 @@ export function MirrorTopBar(
         onPress={props.onDisconnect}
         destructive
       />
-      <DisplayButton {...props} iconOnly={Platform.OS === "android"} nameVisible={nameVisible} />
+      <DisplayButton
+        {...props}
+        iconOnly={Platform.OS === "android"}
+        nameVisible={nameVisible}
+        compact={compact}
+      />
       <View pointerEvents="none" className="flex-1" />
       {props.microphone ? <SessionMicControl control={props.microphone} /> : null}
       {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}

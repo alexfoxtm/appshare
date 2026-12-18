@@ -19,6 +19,7 @@ import {
   ActivityIndicator,
   AppState,
   BackHandler,
+  Dimensions,
   findNodeHandle,
   Linking,
   Platform,
@@ -427,6 +428,15 @@ export function MirrorStage(props: {
   const duoPhone = Platform.OS === "ios" && !Platform.isPad && metrics?.hasHinge === true;
   /** An ordinary iPhone: the horizontal Neon grammar, never the Duo rail. */
   const iphone = Platform.OS === "ios" && !Platform.isPad;
+  // iPadOS draws the app in a window (Slide Over, Split View, Stage Manager)
+  // whenever the window is smaller than the screen. Only a window shares the
+  // top edge with the system's window buttons; full screen owns the safe area.
+  const screenSize = Dimensions.get("screen");
+  const windowed =
+    Platform.OS === "ios" &&
+    Platform.isPad &&
+    (Math.min(width, height) < Math.min(screenSize.width, screenSize.height) - 1 ||
+      Math.max(width, height) < Math.max(screenSize.width, screenSize.height) - 1);
   const [splitAtFold, setSplitAtFold] = useState(true);
   const [picker, setPicker] = useState<"screens" | "windows" | null>(null);
   const pickerOpen = picker !== null;
@@ -559,6 +569,10 @@ export function MirrorStage(props: {
   // An inactive scene stays on screen: chrome may not act, and only a real leave ends it.
   const chromeInForeground = props.foreground && actionable && !session.loading && !foreignMac;
   const showChrome = props.active && chromeInForeground;
+  // The phone microphone is offered only while the Mac publishes one; the
+  // button keeps its slot and is disabled when no live picture can send.
+  const micAudio = session.sources.screen.mirrorAudio;
+  const microphoneOffered = showChrome && micAudio !== undefined && micAudio.mic !== "unavailable";
   const chromeInput: MirrorChromeInput = {
     window: { width, height },
     safeArea: insets,
@@ -568,6 +582,8 @@ export function MirrorStage(props: {
     iphone,
     keyboardReservedHeight: keyboardReservedHeight,
     keysOpen,
+    windowed,
+    microphone: microphoneOffered,
     // The stage observer's metrics once it reports, else the window's: the rail must use the safe
     // area and native limits it draws in. deriveMirrorChrome ignores a stale frame size.
     metrics,
@@ -622,11 +638,6 @@ export function MirrorStage(props: {
    * the grant or the fold; only the disabled state does.
    */
   const capsuleSlotFree = showChrome;
-  // The phone microphone is offered only while the Mac publishes one; the
-  // button keeps its slot and is disabled when no live picture can send.
-  const micAudio = session.sources.screen.mirrorAudio;
-  const microphoneOffered =
-    capsuleSlotFree && micAudio !== undefined && micAudio.mic !== "unavailable";
   /** The last publication's answer: a stop is a change from on, not fresh idle. */
   const microphoneState = useRef<MicrophoneState>(MICROPHONE_IDLE);
   const sessionMicrophone = buildMicrophoneControl({
@@ -775,7 +786,8 @@ export function MirrorStage(props: {
   // geometry instead of guessing from the bar's right edge: index 0 is More,
   // index 1 is the `?` to its left.
   const roundChromeSize = Platform.OS === "android" ? 48 : 44;
-  const barInset = Platform.OS === "android" ? 12 : 16;
+  // A scoped bar rect already ends at the window's trailing margin.
+  const barInset = railChrome.topBarScoped ? 0 : Platform.OS === "android" ? 12 : 16;
   const chromeGap = 4;
   const topBarTrailing = (index: number): MirrorRect | null =>
     railChrome.topBar === null
@@ -2069,6 +2081,7 @@ export function MirrorStage(props: {
               ) : railChrome.topBar !== null ? (
                 <MirrorTopBar
                   rect={railChrome.topBar}
+                  scoped={railChrome.topBarScoped}
                   displayButtonRef={displayRef}
                   helpButtonRef={helpRef}
                   overflowButtonRef={overflowRef}

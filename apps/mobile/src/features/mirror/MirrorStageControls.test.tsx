@@ -169,6 +169,9 @@ vi.mock("react-native", () => {
       height: harness.height,
       fontScale: harness.fontScale,
     }),
+    Dimensions: {
+      get: () => ({ width: harness.width, height: harness.height }),
+    },
     Animated: {
       createAnimatedComponent: <T,>(component: T) => component,
       Value: class {
