@@ -2240,7 +2240,7 @@ async function openWindowChooser() {
     ui.share({ phase: "starting", target: "window" });
   });
   const chooserSpinner = () =>
-    ui.container.querySelector('[data-testid="mirror-picture"] [data-spinner="true"]');
+    ui.container.querySelector('[data-testid="mirror-window-chooser"] [data-spinner="true"]');
   return {
     ui,
     chooserSpinner,
