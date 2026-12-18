@@ -576,10 +576,22 @@ struct HostSettingsPanel: View {
         if !client.hostScopedWindow {
             deviceAudio
             if client.hostFileReceiveOffered {
-                Button("Send File to Mac…") {
-                    close()
-                    client.fileSender.pick()
+                settingsHeading("Files")
+                Rows {
+                    Button {
+                        close()
+                        client.fileSender.pick()
+                    } label: {
+                        Text("Send File to Mac…")
+                            .foregroundStyle(Palette.accent)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Choose a file on this \(device) to send to \(mac).")
+                    .rowFrame()
                 }
+                Footnote(text: "Sends a file from this \(device) to \(mac).")
             }
             deviceClipboard
         }
