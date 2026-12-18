@@ -32,8 +32,10 @@ export type MirrorRailMetrics = {
   readonly reservedRegions?: ReadonlyArray<DuoRailRegion>;
   /** This window is on a hinged device (the Duo's inner display or cover). */
   readonly hasHinge?: boolean;
-  /** UIKit's width class, carried with the report even when nothing reads it. */
+  /** UIKit's width class. */
   readonly horizontalSizeClass?: "compact" | "regular";
+  /** UIKit's height class; absent from binaries that predate it. */
+  readonly verticalSizeClass?: "compact" | "regular";
   /** The system's vertical navigation bar edge, when it reports one. */
   readonly verticalBarEdge?: MirrorVerticalBarEdge;
 };
@@ -163,6 +165,25 @@ export function mirrorChromeDevice(input: {
   if (input.platform === "android") return "galaxy";
   if (input.duo === true || input.hinge?.orientation === "vertical") return "duo";
   return input.iphone === true ? "iphone" : "ipad";
+}
+
+/** No iPad window that fills its screen is this short on either side; every iPhone is. */
+const COMPACT_WINDOW_SHORT_SIDE = 600;
+
+/**
+ * A full-screen window that is compact in either axis takes the phone's top bar; one regular in
+ * both takes the tablet's. The size classes decide, never the idiom. A binary that predates the
+ * vertical class measures the window's short side instead.
+ */
+export function mirrorCompactWindow(input: {
+  readonly window: { readonly width: number; readonly height: number };
+  readonly metrics?: Pick<MirrorRailMetrics, "horizontalSizeClass" | "verticalSizeClass"> | null;
+}): boolean {
+  const metrics = input.metrics;
+  if (metrics?.horizontalSizeClass !== undefined && metrics.verticalSizeClass !== undefined) {
+    return metrics.horizontalSizeClass === "compact" || metrics.verticalSizeClass === "compact";
+  }
+  return Math.min(input.window.width, input.window.height) < COMPACT_WINDOW_SHORT_SIDE;
 }
 
 /** Where the system reports its vertical navigation bar, if anywhere. */

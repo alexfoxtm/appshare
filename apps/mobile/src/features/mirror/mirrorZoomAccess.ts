@@ -11,7 +11,13 @@ import { m, type MessageResolver } from "../../i18n/messages";
 import { describeMirrorError } from "./mirrorCopy";
 import { useReduceMotion, zoomAnimated } from "./mirrorReduceMotion.ts";
 import { sameToken } from "./popoverDismiss.ts";
-import { chooseZoomSwitchMode, initialZoomSwitchState, readZoomSwitch } from "./mirrorZoomMode.ts";
+import {
+  autoStartMode,
+  chooseZoomSwitchMode,
+  initialZoomSwitchState,
+  readZoomSwitch,
+  type MirrorZoomMode,
+} from "./mirrorZoomMode.ts";
 import type { MirrorActionToken } from "./useMirrorSession";
 
 type Mount = { view: AppShareMirrorViewHandle; token: MirrorActionToken };
@@ -40,6 +46,7 @@ export function useMirrorZoomAccess({
   generation,
   busy,
   windowShare,
+  display,
   captureToken,
   isRouteActive,
   subscribeToRouteInactive,
@@ -50,6 +57,8 @@ export function useMirrorZoomAccess({
   generation: number;
   busy: boolean;
   windowShare: boolean;
+  /** The window's size class and fold: a change picks Fit or Fill again for the new pane. */
+  display: string;
   captureToken: () => MirrorActionToken;
   isRouteActive: () => boolean;
   subscribeToRouteInactive: (retire: () => void) => () => void;
@@ -77,6 +86,18 @@ export function useMirrorZoomAccess({
   const request = useRef(0);
   const controls = useMemo(() => ({ busy }), [busy]);
   const enabled = useRef(controls);
+  /** A display change waiting for the first settled viewport whose pane is not `from`. */
+  const restart = useRef<{ display: string; from: Viewport["pane"] | null; pending: boolean }>({
+    display,
+    from: null,
+    pending: false,
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the native pane resizes after this commit; the restart waits for its viewport
+  useLayoutEffect(() => {
+    if (restart.current.display === display) return;
+    restart.current = { display, from: latest.current?.pane ?? null, pending: true };
+  }, [display]);
 
   const ref = useCallback(
     (view: AppShareMirrorViewHandle | null) => {
@@ -129,6 +150,18 @@ export function useMirrorZoomAccess({
       }
       return;
     }
+    const due = restart.current;
+    if (
+      due.pending &&
+      !busy &&
+      (due.from === null ||
+        due.from.width !== next.pane.width ||
+        due.from.height !== next.pane.height)
+    ) {
+      due.pending = false;
+      const mode = autoStartMode(next, windowShare);
+      if (mode === "fit" ? !next.isFit : !next.isCover) void startAgain(mode);
+    }
     const previous = latest.current;
     if (
       previous?.zoom === next.zoom &&
@@ -140,6 +173,19 @@ export function useMirrorZoomAccess({
     }
     latest.current = next;
     setViewport(next);
+  }
+
+  async function startAgain(mode: MirrorZoomMode) {
+    if (!mount || busy) return;
+    const id = ++request.current;
+    try {
+      const after = mode === "fit" ? await mount.view.fit() : await mount.view.fill();
+      if (id !== request.current || !current()) return;
+      record(after);
+      setZoomSwitch((state) => chooseZoomSwitchMode(state, mode));
+    } catch {
+      // Nobody pressed anything: a share that ended meanwhile needs no notice.
+    }
   }
 
   async function run(action: string) {

@@ -5,6 +5,8 @@
  * until the person chooses again. The hold belongs to one share and drops on an empty viewport.
  */
 
+import { MIRROR_AUTO_FILL_MAX_COVER } from "../../../modules/appshare-mirror/src/geometry.ts";
+
 export type MirrorZoomMode = "fit" | "fill";
 
 /** The viewport fields the switch reads; a whole Viewport satisfies it. */
@@ -52,4 +54,16 @@ export function chooseZoomSwitchMode(
   mode: MirrorZoomMode,
 ): ZoomSwitchState {
   return { ...state, mode, held: false };
+}
+
+/**
+ * The base the `startAt: "auto"` rule picks for this pane: a window share fits, a screen share
+ * fills while the cover crops little. A new display reads it again, because a Fill chosen on the
+ * outer display can crop far more on the inner one.
+ */
+export function autoStartMode(
+  viewport: Pick<ZoomSwitchReading, "coverZoom">,
+  windowShare: boolean,
+): MirrorZoomMode {
+  return !windowShare && viewport.coverZoom <= MIRROR_AUTO_FILL_MAX_COVER ? "fill" : "fit";
 }

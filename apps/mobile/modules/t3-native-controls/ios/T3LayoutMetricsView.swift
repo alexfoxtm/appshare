@@ -109,6 +109,7 @@ final class T3LayoutMetricsView: ExpoView {
       "width": bounds.width, "height": bounds.height,
       "hasHinge": hasHinge,
       "horizontalSizeClass": traitCollection.horizontalSizeClass == .regular ? "regular" : "compact",
+      "verticalSizeClass": traitCollection.verticalSizeClass == .regular ? "regular" : "compact",
       "verticalBarEdge": verticalBarEdge,
       "safeArea": [
         "top": safeAreaInsets.top, "bottom": safeAreaInsets.bottom,

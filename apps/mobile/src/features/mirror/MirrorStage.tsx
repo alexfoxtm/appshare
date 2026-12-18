@@ -94,6 +94,7 @@ import {
   deriveMatchRequestRect,
   deriveMirrorChrome,
   matchRequestSize,
+  mirrorCompactWindow,
   restingChromeInput,
   type MirrorChromeInput,
 } from "./mirrorChrome.ts";
@@ -425,18 +426,23 @@ export function MirrorStage(props: {
   });
   const insets = insetHold.insets;
   const metrics = insetHold.metrics;
+  // The hinge and the window's traits pick the grammar, never iPad versus iPhone.
   const duoPhone = Platform.OS === "ios" && metrics?.hasHinge === true;
-  /** An ordinary iPhone: the horizontal Neon grammar, never the Duo rail. */
-  const iphone = Platform.OS === "ios" && !Platform.isPad;
-  // iPadOS draws the app in a window (Slide Over, Split View, Stage Manager)
-  // whenever the window is smaller than the screen. Only a window shares the
-  // top edge with the system's window buttons; full screen owns the safe area.
+  // A window smaller than its screen (Slide Over, Split View, Stage Manager)
+  // shares the top edge with the system's window buttons; full screen owns
+  // the safe area.
   const screenSize = Dimensions.get("screen");
   const windowed =
     Platform.OS === "ios" &&
-    Platform.isPad &&
+    !duoPhone &&
     (Math.min(width, height) < Math.min(screenSize.width, screenSize.height) - 1 ||
       Math.max(width, height) < Math.max(screenSize.width, screenSize.height) - 1);
+  /** The phone's top bar: a full-screen window compact in either axis. */
+  const iphone =
+    Platform.OS === "ios" &&
+    !duoPhone &&
+    !windowed &&
+    mirrorCompactWindow({ window: { width, height }, metrics });
   const [splitAtFold, setSplitAtFold] = useState(true);
   const [picker, setPicker] = useState<"screens" | "windows" | null>(null);
   const pickerOpen = picker !== null;
@@ -624,6 +630,7 @@ export function MirrorStage(props: {
     generation: session.generation,
     busy: session.acting || session.disconnecting,
     windowShare: session.share?.phase === "sharing" && session.share.target === "window",
+    display: `${metrics?.horizontalSizeClass ?? "unknown"} ${hinge === null ? "none" : "crease"}`,
     captureToken: session.captureToken,
     isRouteActive: props.isRouteActive,
     subscribeToRouteInactive: props.subscribeToRouteInactive,
@@ -939,7 +946,7 @@ export function MirrorStage(props: {
       ? duoMenu.rect
       : foldMenu !== null
         ? foldMenu.rect
-        : iphone && railChrome.topBar !== null
+        : railChrome.device === "iphone" && railChrome.topBar !== null
           ? { x: menuX, y: iphoneMenuTop, width: menuWidth, height: iphoneMenuHeight }
           : {
               x: menuX,

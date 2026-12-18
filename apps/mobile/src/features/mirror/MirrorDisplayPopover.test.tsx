@@ -42,6 +42,7 @@ const environment = vi.hoisted(() => ({
     height: number;
     hasHinge?: boolean;
     horizontalSizeClass: "compact" | "regular";
+    verticalSizeClass?: "compact" | "regular";
     verticalBarEdge: "none" | "left" | "right";
     safeArea: { top: number; bottom: number; left: number; right: number };
     reservedRegions: readonly {
@@ -1878,9 +1879,10 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
   await ui.dismissPicker();
 
   // Native answers the resize with the new pane. The zoom press captured on
-  // the cover render is stale now and must not reach the resized picture.
+  // the cover render is stale now and must not reach the resized picture. A
+  // cover this close keeps Fill on every display, so no fold picks again here.
   const innerViewport: Viewport = {
-    ...viewport,
+    ...closeCover,
     zoom: 3,
     pane: { width: inner.width, height: 784 },
   };
@@ -1920,11 +1922,11 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
   expect(native.endRouteFocus).not.toHaveBeenCalled();
 
   // The retired view's late answers are dropped, not applied to its successor.
-  await act(async () => retiredViewport({ ...viewport, zoom: 7 }));
+  await act(async () => retiredViewport({ ...closeCover, zoom: 7 }));
   await act(async () => retiredAction("zoomIn"));
   expect(native.zoomBy).toHaveBeenCalledTimes(1);
   const rehosted: Viewport = {
-    ...viewport,
+    ...closeCover,
     zoom: 4,
     pane: { width: cover.width, height: 784 },
   };
@@ -1936,6 +1938,65 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
   expect(captured.viewCommands).toEqual([
     { view: 1, command: "zoomBy" },
     { view: 2, command: "zoomBy" },
+  ]);
+});
+
+it("picks Fit or Fill again when the fold changes", async () => {
+  const cover = { width: 360, height: 840 };
+  const inner = { width: 712, height: 844 };
+  await using ui = await openPopover({ window: cover });
+  await startSharedControl(ui);
+  // Filled on the cover, where the crop is small.
+  await act(async () =>
+    ui.emitViewport({ ...closeCover, zoom: 1.1, pane: { width: 360, height: 700 } }),
+  );
+  expect(native.fit).not.toHaveBeenCalled();
+
+  environment.window = inner;
+  environment.posture = {
+    orientation: "vertical",
+    bent: true,
+    rect: { x: 356, y: 0, width: 24, height: 844 },
+  };
+  await ui.rerender();
+  // The inner pane would crop far more: the share goes back to Fit.
+  const cropped: Viewport = {
+    ...viewport,
+    zoom: 1.9,
+    coverZoom: 1.9,
+    maxZoom: 9.5,
+    pane: { width: 712, height: 700 },
+  };
+  const fitted: Viewport = {
+    ...cropped,
+    zoom: 1,
+    isFit: true,
+    isCover: false,
+    fitAvailable: false,
+  };
+  native.fit.mockResolvedValue(fitted);
+  await act(async () => ui.emitViewport(cropped));
+  expect(native.fit).toHaveBeenCalledOnce();
+  // Later reports on the same display leave the choice alone.
+  await act(async () => ui.emitViewport({ ...fitted, zoom: 2, isFit: false, fitAvailable: true }));
+  expect(native.fit).toHaveBeenCalledOnce();
+
+  // Folding back finds a small crop again and fills.
+  environment.window = cover;
+  environment.posture = null;
+  await ui.rerender();
+  const small: Viewport = {
+    ...fitted,
+    coverZoom: 1.1,
+    maxZoom: 5.5,
+    pane: { width: 360, height: 700 },
+  };
+  native.fill.mockResolvedValue({ ...small, zoom: 1.1, isFit: false, isCover: true });
+  await act(async () => ui.emitViewport(small));
+  expect(native.fill).toHaveBeenCalledOnce();
+  expect(captured.viewCommands).toEqual([
+    { view: 1, command: "fit" },
+    { view: 1, command: "fill" },
   ]);
 });
 
@@ -2408,6 +2469,9 @@ const viewport: Viewport = {
   fitAvailable: true,
   gesture: "idle",
 };
+
+/** A Fill whose crop is small: the auto rule keeps it on any display. */
+const closeCover: Viewport = { ...viewport, coverZoom: 1.1, maxZoom: 5.5 };
 
 const activeControl: Sources = {
   ...screens,
@@ -4567,6 +4631,7 @@ it("sends each key strip usage through the HID key path and never asks for contr
 
 it("draws the real bar with Keyboard, help and Stop reachable", async () => {
   await using ui = await openPopover({
+    isPad: false,
     window: { width: 844, height: 390 },
     insets: { top: 0, bottom: 0, left: 0, right: 0 },
   });
@@ -4579,7 +4644,7 @@ it("draws the real bar with Keyboard, help and Stop reachable", async () => {
     // corner duplicate, every action still a real target.
     const bar = ui.controls()!;
     expect(chromeRect(bar)).toEqual(
-      isAndroid ? { x: 0, y: 0, width: 844, height: 56 } : { x: 0, y: 28, width: 844, height: 52 },
+      isAndroid ? { x: 0, y: 0, width: 844, height: 56 } : { x: 0, y: 4, width: 844, height: 52 },
     );
     for (const label of [
       "Disconnect",
@@ -5194,6 +5259,8 @@ const ipadPanes = [
     name: "short Stage Manager 700x430",
     window: { width: 700, height: 430 },
     insets: { top: 0, bottom: 8, left: 0, right: 0 },
+    // Too short to read as a tablet by size alone: the traits say regular.
+    regular: true,
     bar: { x: 0, y: 28, width: 700, height: 52 },
     card: { x: 64, y: 88, width: 288, height: 334 },
   },
@@ -5209,7 +5276,22 @@ const ipadPanes = [
 duoOnly.each(ipadPanes)(
   "anchors the Display picker exactly in the iPad pane $name",
   async (pane) => {
-    await using ui = await openPopover({ window: pane.window, insets: pane.insets });
+    await using ui = await openPopover({
+      window: pane.window,
+      insets: pane.insets,
+      ...("regular" in pane
+        ? {
+            metrics: {
+              ...pane.window,
+              horizontalSizeClass: "regular" as const,
+              verticalSizeClass: "regular" as const,
+              verticalBarEdge: "none" as const,
+              safeArea: pane.insets,
+              reservedRegions: [],
+            },
+          }
+        : {}),
+    });
     expect(ui.card()).not.toBeNull();
     const bar = chromeRect(ui.controls()!);
     const card = anchoredRect(ui.card()!);

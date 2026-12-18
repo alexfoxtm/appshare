@@ -18,6 +18,8 @@ export interface NativeLayoutMetrics {
   readonly height: number;
   readonly hasHinge?: boolean;
   readonly horizontalSizeClass: "compact" | "regular";
+  /** Absent from binaries that predate it. */
+  readonly verticalSizeClass?: "compact" | "regular";
   readonly verticalBarEdge: "none" | "left" | "right";
   readonly safeArea: NativeLayoutInsets;
   readonly reservedRegions: ReadonlyArray<ReservedRegion>;
