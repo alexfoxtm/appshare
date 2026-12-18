@@ -211,6 +211,11 @@ final class AppShareMirrorView: ExpoView {
   private var textSelectionOwner: Int?
   /// The last placement sent to the surface: a repeated sample is a no-op.
   private var placement = MirrorGeometry.PicturePlacement()
+  /// This window's screen rate: the scene's screen can change without a layout
+  /// pass (Stage Manager moves a window between displays), so it is watched.
+  private var screenObservation: NSKeyValueObservation?
+  private var screenRateTimer: Timer?
+  private var lastDisplayFPS: Int?
 
   func prepareLiveHost(_ surface: MirrorPictureSurface, session: MirrorSession) {
     if liveSession !== session { detach() }
@@ -259,6 +264,7 @@ final class AppShareMirrorView: ExpoView {
   func attach() {
     MainActor.assumeIsolated {
       guard canAttachToSession else { return }
+      watchScreenRate()
       // Two contacts must both reach this view so a second finger can
       // cancel a pending tap instead of being swallowed by UIKit.
       isMultipleTouchEnabled = true
@@ -301,6 +307,7 @@ final class AppShareMirrorView: ExpoView {
 
   func detach() {
     MainActor.assumeIsolated {
+      stopScreenRateWatch()
       // Whatever this view still holds dies with it: the gesture, the hold
       // timer, the trailing delivery and the keyboard. A committed press is
       // balanced once; nothing new is sent.
@@ -332,6 +339,45 @@ final class AppShareMirrorView: ExpoView {
       }
       callbackRegistration = nil
     }
+  }
+
+  /// Follow this window's screen. A scene moved between screens has no public
+  /// notification, so the scene's screen is observed and checked once a
+  /// second; only an actual rate change reaches the Mac (#209).
+  @MainActor
+  private func watchScreenRate() {
+    screenObservation = nil
+    if let scene = window?.windowScene {
+      screenObservation = scene.observe(\.screen, options: [.new]) { [weak self] _, _ in
+        DispatchQueue.main.async { MainActor.assumeIsolated { self?.screenRateChanged() } }
+      }
+    }
+    if screenRateTimer == nil {
+      let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
+        guard let self else { timer.invalidate(); return }
+        MainActor.assumeIsolated { self.screenRateChanged() }
+      }
+      RunLoop.main.add(timer, forMode: .common)
+      screenRateTimer = timer
+    }
+    screenRateChanged()
+  }
+
+  @MainActor
+  private func stopScreenRateWatch() {
+    screenObservation = nil
+    screenRateTimer?.invalidate()
+    screenRateTimer = nil
+    lastDisplayFPS = nil
+  }
+
+  @MainActor
+  private func screenRateChanged() {
+    guard window != nil else { return }
+    let next = MirrorScreenRate.maximum(of: window)
+    guard next != lastDisplayFPS else { return }
+    lastDisplayFPS = next
+    session.displayFPSDidChange(next)
   }
 
   override func didMoveToWindow() {
@@ -784,8 +830,9 @@ final class AppShareMirrorView: ExpoView {
     }
     deliverForLayout(paneChanged: paneChanged)
     if paneChanged || publishForHost {
-      session.paneDidChange(
-        next, displayFPS: window?.screen.maximumFramesPerSecond ?? 60, localCursor: true)
+      let displayFPS = MirrorScreenRate.maximum(of: window)
+      lastDisplayFPS = displayFPS
+      session.paneDidChange(next, displayFPS: displayFPS, localCursor: true)
     }
     if publishForHost, preferencesChanged {
       preferencesChanged = false
