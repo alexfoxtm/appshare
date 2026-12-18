@@ -463,7 +463,7 @@ it("switches inline choices in one press and ignores the current pick", async ()
   }
 });
 
-it("disables an inline choice that cannot act and says why for frame rate", async () => {
+it("disables an inline choice that cannot act and hides the device frame rate", async () => {
   const ui = setup();
   const onInput = vi.fn();
   const onRate = vi.fn();
@@ -477,9 +477,10 @@ it("disables an inline choice that cannot act and says why for frame rate", asyn
     expect(trackpad.getAttribute("aria-disabled")).toBe("true");
     trackpad.click();
     expect(onInput).not.toHaveBeenCalled();
-    ui.choice("Frame rate")!.segment("Auto").click();
+    // A window share cannot use the device cap: no dead chips, no reason line.
+    expect(ui.choice("Frame rate")).toBeNull();
+    expect(ui.text()).not.toContain("Screen shares only.");
     expect(onRate).not.toHaveBeenCalled();
-    expect(ui.text()).toContain("Screen shares only.");
   } finally {
     await ui.dispose();
   }
@@ -534,7 +535,7 @@ it("keeps screen preferences separate from one Mac change per Quality pick", asy
   }
 });
 
-it("draws one Frame rate while a window share cannot use the device's", async () => {
+it("hides the device Frame rate while a window share cannot use it", async () => {
   const ui = setup();
   const onRate = vi.fn();
   const quality = {
@@ -556,13 +557,23 @@ it("draws one Frame rate while a window share cannot use the device's", async ()
     expect(ui.row("Auto. The Mac's now: 60 fps")).not.toBeNull();
     await ui.press("Back");
 
-    // A Mac without the field rows leaves the disabled device row and reason.
+    // Even without the Mac's field rows the dead device chips stay hidden.
     await ui.render({
       frameRate: { value: 30, disabled: true, onChange: onRate },
       quality: { ...quality, fields: false },
     });
-    expect(ui.choice("Frame rate")).not.toBeNull();
-    expect(ui.text()).toContain("Screen shares only.");
+    expect(ui.choice("Frame rate")).toBeNull();
+    expect(ui.text()).not.toContain("Screen shares only.");
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("a window share says Direct Touch is its input", async () => {
+  const ui = setup();
+  try {
+    await ui.render({ windowShare: true });
+    expect(ui.text()).toContain("Window shares use Direct Touch.");
   } finally {
     await ui.dispose();
   }

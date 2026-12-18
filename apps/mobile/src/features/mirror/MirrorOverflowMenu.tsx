@@ -93,6 +93,8 @@ export function MirrorOverflowMenu(props: {
   readonly spaces?: { readonly value: string; readonly row: ReactNode } | null;
   readonly split?: { readonly value: boolean; readonly onChange: (value: boolean) => void } | null;
   readonly help?: (() => void) | null;
+  /** One Mac window is shared: input is fixed to Direct Touch. */
+  readonly windowShare?: boolean;
 }) {
   const gt = useGT();
   const resolve = useMessages();
@@ -132,16 +134,9 @@ export function MirrorOverflowMenu(props: {
   const spacesRow = props.spaces?.row ?? null;
   // Only a live screen share supplies the device's viewport resolution.
   const screenShare = props.resolution !== undefined;
-  // A window share disables the device cap. Hide it only if the Mac offers a working control.
-  const windowFrameRateAvailable =
-    !screenShare &&
-    qualitySection &&
-    props.quality?.fields === true &&
-    props.quality?.changeField !== undefined;
-  const frameRate =
-    props.frameRate != null && !(props.frameRate.disabled && windowFrameRateAvailable)
-      ? props.frameRate
-      : null;
+  // The device frame-rate cap belongs to screen shares. A window share keeps
+  // the Mac's own frame-rate field on the Quality page instead.
+  const frameRate = props.frameRate?.disabled === true ? null : (props.frameRate ?? null);
 
   return (
     <MirrorMenuPanel
@@ -163,6 +158,11 @@ export function MirrorOverflowMenu(props: {
                 props.onOpenWindow?.();
               }}
             />
+          ) : null}
+          {props.windowShare ? (
+            <AppText className="px-4 pb-1 text-xs text-white/60">
+              {gt`Window shares use Direct Touch.`}
+            </AppText>
           ) : null}
           {props.spaces && spacesRow !== null ? (
             <MirrorMenuRow
@@ -332,8 +332,6 @@ export function MirrorOverflowMenu(props: {
               columns={choiceWidth >= 320 ? 4 : choiceWidth >= 176 ? 2 : 1}
               choices={frameRates.map((value) => ({ value, label: frameRateName(value) }))}
               selected={frameRate.value}
-              disabled={frameRate.disabled}
-              note={frameRate.disabled ? gt`Screen shares only.` : null}
               onSelect={(value) => frameRate.onChange(value)}
             />
           ) : null}
