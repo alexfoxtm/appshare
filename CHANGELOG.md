@@ -4,6 +4,22 @@ All notable changes to AppShare are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.7.4
+
+Release notes are prepared. The tag waits until device acceptance. Desktop switching stays off.
+
+### Fixed
+
+- A Mirror mic stop ends the phone's session mic too: the session is disarmed, its default-input route ends, and the phone is told the microphone stopped (`e19ad365`).
+- A failed microphone restore is tried again on an input change and at the next share (`eb3acbc3`).
+
+### Changed
+
+- The Mac host starts a detached microphone keeper that restores a left microphone route once when that host is gone, unless another AppShare host is running (`f0d0fd58`). The previous-input device check is still due (#48).
+- More checks now prove themselves with mutants: approval, file outcomes, file transfer, browser view, pairing PAKE, microphone trust, installed chooser, keychain startup, phone-mic indicator, running apps, file upload, adaptive frame gate, agent app reveal, build number and design tokens. The remaining parked mutants are still open (#78).
+
+Known issues: the Duo rail waits on a real device (#80). The iPad Fill shot is merged and waits on real-device acceptance (#81). A refused share waits on a real device (#61). Portrait regions show the Your Macs list in the simulator shot (#64). Same-title pictures show generic icons in the shot (#112). The previous-input shot is still missing (#48). The Galaxy NSD run is still missing (#101).
+
 ## 0.7.3, build 378
 
 Prerelease [v0.7.3-rc.1](https://github.com/alexfoxtm/appshare/releases/tag/v0.7.3-rc.1). The Mac tag is `mac-v0.7.3-rc.1`. iOS build 376 and Android build 377 are on the phone branch. Desktop switching stays off. 0.7.2 was not shipped.
