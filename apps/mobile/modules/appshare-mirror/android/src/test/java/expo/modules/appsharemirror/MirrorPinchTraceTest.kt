@@ -397,14 +397,18 @@ class MirrorPinchTraceTest {
   @Test
   fun aBaseChangeAppliesOneTransform() {
     val view = source(androidView)
-    val fill = body(view, "fun fill()")
-    assertEquals(1, Regex("setZoom\\(").findAll(fill).count())
-    assertFalse("fill must not apply directly", fill.contains("sendViewportChange"))
-    assertFalse("fill must not apply directly", fill.contains("applyTransform"))
-    val set = body(view, "fun setZoom(")
-    assertEquals(1, Regex("sendViewportChange\\(\\)").findAll(set).count())
-    assertFalse("setZoom must apply through one send", set.contains("applyTransform"))
-    val fit = body(view, "fun fit()")
-    assertEquals(1, Regex("sendViewportChange\\(\\)").findAll(fit).count())
+    for (command in listOf("fun fill(", "fun fit(", "fun setZoom(")) {
+      val commandBody = body(view, command)
+      assertEquals(
+        "$command must route through the one target path",
+        1,
+        Regex("moveZoomTo\\(").findAll(commandBody).count(),
+      )
+      assertFalse("$command must not apply directly", commandBody.contains("applyTransform"))
+      assertFalse("$command must not emit directly", commandBody.contains("sendViewportChange"))
+    }
+    val move = body(view, "private fun moveZoomTo(")
+    assertEquals(1, Regex("sendViewportChange\\(\\)").findAll(move).count())
+    assertFalse("moveZoomTo must not apply a frame transform", move.contains("applyTransform"))
   }
 }
