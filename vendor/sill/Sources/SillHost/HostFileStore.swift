@@ -107,13 +107,18 @@ final class HostFileStore {
     }
 
     /// The download's marks and final mode, on the descriptor that keeps the bytes.
-    private func finish(_ fd: Int32) throws {
+    private func mark(_ fd: Int32) throws {
         let quarantine = Data("0081;\(String(Int(Date().timeIntervalSince1970), radix: 16));AppShare;\(UUID().uuidString)".utf8)
         let origin = try PropertyListSerialization.data(fromPropertyList: ["Received through AppShare"], format: .binary, options: 0)
         for (key, data) in [("com.apple.quarantine", quarantine), ("com.apple.metadata:kMDItemWhereFroms", origin)] {
             guard data.withUnsafeBytes({ fsetxattr(fd, key, $0.baseAddress, $0.count, 0, 0) }) == 0 else { throw Failure.cantSave }
         }
-        guard fchmod(fd, 0o644) == 0, fsync(fd) == 0 else { throw Failure.cantSave }
+        guard fchmod(fd, 0o644) == 0 else { throw Failure.cantSave }
+    }
+
+    private func finish(_ fd: Int32) throws {
+        try mark(fd)
+        guard fsync(fd) == 0 else { throw Failure.cantSave }
     }
 
     func verify() throws {
@@ -138,35 +143,73 @@ final class HostFileStore {
         return fd >= 0 ? fd : -errno
     }
 
-    /// Writes the verified bytes into the claimed name, then confirms the name still refers to that
-    /// file. A name taken during the write is left intact and reported as EEXIST, so the caller
-    /// tries the next name; the received bytes are never reported saved over it.
-    private func fill(_ name: String, _ fd: Int32) -> Int32 {
-        var mine = stat()
+    /// Whether `name` still names the file open at `fd`. Both are read after the copy: exFAT and
+    /// FAT32 give an empty file a sentinel inode that becomes its cluster id once bytes land, so
+    /// an identity read before the copy would call the file just written a collision.
+    private func confirm(_ name: String, _ fd: Int32) -> Int32 {
+        var mine = stat(), current = stat()
         guard fstat(fd, &mine) == 0 else { return errno }
-        guard lseek(file.fileDescriptor, 0, SEEK_SET) >= 0, lseek(fd, 0, SEEK_SET) >= 0 else { return errno }
-        guard fcopyfile(file.fileDescriptor, fd, nil, copyfile_flags_t(COPYFILE_DATA)) == 0 else {
-            let failure = errno
-            removeIfOurs(name, fd)
-            return failure
-        }
-        do { try finish(fd) } catch {
-            removeIfOurs(name, fd)
-            return EIO
-        }
-        var current = stat()
         guard fstatat(directory.fileDescriptor, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
               current.st_dev == mine.st_dev, current.st_ino == mine.st_ino else { return EEXIST }
         return 0
     }
 
-    /// Unlinks `name` only while it still names the file open at `fd`.
+    /// Writes the verified bytes into the claimed name in bounded pieces, then confirms the name
+    /// still refers to that file. Each piece is placed only while `placing` still authorizes it, so
+    /// a long save never holds those locks throughout. A name taken during the write is left intact
+    /// and reported as EEXIST, so the caller tries the next name; the received bytes are never
+    /// reported saved over it. nil means the placement was cancelled.
+    private func fill(_ name: String, _ fd: Int32, placing: (Placement, () -> Int32) -> Int32?) -> Int32? {
+        guard lseek(file.fileDescriptor, 0, SEEK_SET) >= 0, lseek(fd, 0, SEEK_SET) >= 0 else { return errno }
+        var remaining = offer.size
+        var buffer = [UInt8](repeating: 0, count: 1 << 20)
+        while remaining > 0 {
+            guard let allowed = placing(.fill, { 0 }) else { removeIfOurs(name, fd); return nil }
+            guard allowed == 0 else { removeIfOurs(name, fd); return allowed }
+            let count = Int(min(UInt64(buffer.count), remaining))
+            var got = 0
+            while got < count {
+                let read = buffer.withUnsafeMutableBytes { Darwin.read(file.fileDescriptor, $0.baseAddress! + got, count - got) }
+                if read < 0 { if errno == EINTR { continue }; let failure = errno; removeIfOurs(name, fd); return failure }
+                if read == 0 { removeIfOurs(name, fd); return EIO }
+                got += read
+            }
+            var put = 0
+            while put < count {
+                let wrote = buffer.withUnsafeBytes { Darwin.write(fd, $0.baseAddress! + put, count - put) }
+                if wrote < 0 { if errno == EINTR { continue }; let failure = errno; removeIfOurs(name, fd); return failure }
+                put += wrote
+            }
+            remaining -= UInt64(count)
+        }
+        guard let marked = placing(.fill, { (try? self.mark(fd)).map { 0 } ?? EIO }) else { removeIfOurs(name, fd); return nil }
+        guard marked == 0 else { removeIfOurs(name, fd); return marked }
+        guard fsync(fd) == 0 else { let failure = errno; removeIfOurs(name, fd); return failure }
+        guard let confirmed = placing(.fill, { self.confirm(name, fd) }) else { removeIfOurs(name, fd); return nil }
+        return confirmed
+    }
+
+    /// Unlinks `name` only while it still names the file open at `fd`. The name is taken with an
+    /// atomic rename first, so a file created after any check can never be unlinked: whatever the
+    /// name held at that instant is what gets verified, and one that is not ours is put back.
     private func removeIfOurs(_ name: String, _ fd: Int32) {
         var mine = stat(), current = stat()
-        guard fstat(fd, &mine) == 0,
-              fstatat(directory.fileDescriptor, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
-              current.st_dev == mine.st_dev, current.st_ino == mine.st_ino else { return }
-        unlinkat(directory.fileDescriptor, name, 0)
+        guard fstat(fd, &mine) == 0 else { return }
+        let aside = UUID().uuidString.lowercased() + ".remove"
+        guard renameat(directory.fileDescriptor, name, staging.fileDescriptor, aside) == 0 else { return }
+        guard fstatat(staging.fileDescriptor, aside, &current, AT_SYMLINK_NOFOLLOW) == 0,
+              current.st_dev == mine.st_dev, current.st_ino == mine.st_ino else {
+            if renameatx_np(staging.fileDescriptor, aside, directory.fileDescriptor, name, UInt32(RENAME_EXCL)) != 0 {
+                let reason = errno
+                var exists = stat()
+                if reason == ENOTSUP || reason == EOPNOTSUPP,
+                   fstatat(directory.fileDescriptor, name, &exists, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT {
+                    _ = renameat(staging.fileDescriptor, aside, directory.fileDescriptor, name)
+                }
+            }
+            return
+        }
+        unlinkat(staging.fileDescriptor, aside, 0)
     }
 
     /// Called only by the current consent/connection owner, after verification. Never replaces a name.
@@ -193,13 +236,9 @@ final class HostFileStore {
                     return false
                 }
                 if claim == 0 {
-                    guard let filled = placing(.fill, { self.fill(name, claimed) }) else {
-                        self.removeIfOurs(name, claimed)
-                        close(claimed)
-                        error = .cancelled
-                        return false
-                    }
+                    let filled = self.fill(name, claimed, placing: placing)
                     close(claimed)
+                    guard let filled else { error = .cancelled; return false }
                     result = filled
                 } else {
                     result = claim
