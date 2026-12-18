@@ -2544,6 +2544,8 @@ struct ConnectScreen: View {
     @State private var newGroupName = ""
     /// The pairing that opened Add a Local Address from its row or tile menu.
     @State private var addressCard: SavedMacPairing?
+    /// The AppShare Network Mac whose Pair over Tailscale card is open.
+    @State private var embeddedPairingPeer: EmbeddedNetwork.Peer?
 
     private var style: ConnectionList.Style {
         #if DEBUG
@@ -2570,7 +2572,8 @@ struct ConnectScreen: View {
 
     /// True when any pairing flow is open or in flight, blocking Add a Local Address.
     private var pendingPairingForAddressCard: Bool {
-        client.pendingLink != nil || adding || homeCard != nil || client.homeAsk != nil || client.isPairingActive
+        client.pendingLink != nil || adding || homeCard != nil || embeddedPairingPeer != nil
+            || client.homeAsk != nil || client.isPairingActive
     }
 
     /// The live eligible saved Mac for the open Add a Local Address card, or nil if stale.
@@ -2578,8 +2581,8 @@ struct ConnectScreen: View {
         SavedMacs.activeTypedLocalTarget(addressCard, in: client.savedMacs, pendingPairing: pendingPairingForAddressCard)
     }
 
-    /// A card is up in the rows' place: Add a Mac, the home card, or Add a Local Address.
-    private var carded: Bool { adding || homeCard != nil || activeAddressMac != nil }
+    /// A card is up in the rows' place: Add a Mac, the home card, Add a Local Address, or Pair over Tailscale.
+    private var carded: Bool { adding || homeCard != nil || activeAddressMac != nil || embeddedPairingPeer != nil }
 
     /// A card with the scanner is up: its side-by-side layout on a wide short screen.
     /// Add a Local Address has no scanner: the column stays its own width.
@@ -2589,6 +2592,7 @@ struct ConnectScreen: View {
     /// confirmation; "Add a Local Address" over a saved Mac's local address card.
     private var title: String {
         if client.pendingLink != nil || adding { return "Add a Mac" }
+        if embeddedPairingPeer != nil { return "Pair over Tailscale" }
         if let mac = homeCard { return DiscoveryPolicy.HomeCopy.cardTitle(mac: mac) }
         if activeAddressMac != nil { return "Add a Local Address" }
         return "Your Macs"
@@ -2823,6 +2827,14 @@ struct ConnectScreen: View {
                     .padding(16)
                     .background(WorkspacePalette.surface, in: .rect(cornerRadius: 18))
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+            } else if let peer = embeddedPairingPeer {
+                EmbeddedPairingForm(client: client, layout: layout, peer: peer, close: foldEmbedded, paired: {
+                    editing = false
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { embeddedPairingPeer = nil }
+                })
+                .padding(16)
+                .background(WorkspacePalette.surface, in: .rect(cornerRadius: 18))
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             } else if let pairing = addressCard, let mac = activeAddressMac {
                 AddressCard(client: client, layout: layout, mac: mac, pairing: pairing, macName: client.displayName(mac.macID),
                             close: foldAddress, editing: $editing)
@@ -2909,7 +2921,7 @@ struct ConnectScreen: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
 
-        EmbeddedNetworkSection(client: client)
+        EmbeddedNetworkSection(client: client, pairingPeer: $embeddedPairingPeer)
 
         VStack(alignment: .leading, spacing: 5) {
             if client.showsNearbyHint {
@@ -3135,7 +3147,16 @@ struct ConnectScreen: View {
             adding = false
             homeCard = nil
             addressCard = nil
+            embeddedPairingPeer = nil
         }
+        titleFocused = true
+    }
+
+    /// Cancel, Esc and the VoiceOver escape gesture on Pair over Tailscale: the pairing stops and the
+    /// rows come back. A successful pairing closes the card without calling this.
+    private func foldEmbedded() {
+        editing = false
+        withAnimation(.easeOut(duration: 0.18)) { embeddedPairingPeer = nil }
         titleFocused = true
     }
 
