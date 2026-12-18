@@ -5,7 +5,10 @@
 catalog fills at once, with no approval at the Mac. The gate (`WindowPickerGate`) offers no picker to an
 unknown, unpaired, revoked or locked session, or to a session without Sill.app's policy. It also offers
 none while another device's share is live, a manual grant is under way, or another key has a pick in
-flight or a handoff. Lists are per session; another device may list at the same time. Request spacing
+flight or a handoff. A device whose hello arrives while another holds that share or its pick is
+refused with a reason (`refusesHello`), not left with an empty list; a Terminal consent link is
+independent, and a Mirror owner still offers Mirror (and may hand it over), so it is not refused
+as a window share. Lists are per session; another device may list at the same time. Request spacing
 and the denial's cooldown follow the key, so a reconnect does not reset them. Both lapse on schedule,
 and their tables stay bounded.
 

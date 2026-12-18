@@ -1025,6 +1025,16 @@ package enum WindowPickerGate {
         scopedMode && policy && unlocked && !shuttingDown && !revoked && key != nil && paired && !otherRecipientLive
             && !manualGrant && !reservedByOther
     }
+
+    /// Whether a device's hello is refused because another device already holds the Mac's one window
+    /// share, or the pick that starts it: the second would be offered nothing and left to hang up
+    /// with no reason, so it is told why instead. A Terminal consent link is independent of the
+    /// window slot, and a Mirror owner is not a window share: the second device is still offered
+    /// Mirror, and the same-device handover runs as usual. Pure, so the check drives it.
+    package static func refusesHello(singleWindow: Bool, terminalConsent: Bool,
+                                     ownerElsewhere: Bool, ownerIsMirror: Bool, shareElsewhere: Bool) -> Bool {
+        singleWindow && !terminalConsent && (shareElsewhere || (ownerElsewhere && !ownerIsMirror))
+    }
 }
 
 /// The order and labels of an offer's choices (pure, so the check drives it): app instances grouped, those

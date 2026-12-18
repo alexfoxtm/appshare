@@ -44,5 +44,17 @@ mutants = [
      "jpeg.count <= maxJPEGBytes, jpeg.starts(with: [0xff, 0xd8, 0xff])", "jpeg.count <= maxJPEGBytes"),
     ("ambiguous name", "Sources/SillHost/WindowPickerBroker.swift",
      ", group.allSatisfy({ source($0.id) == owner })", ""),
+    ("second device not asked", "Sources/SillHost/WindowPickerBroker.swift",
+     "singleWindow && !terminalConsent && (shareElsewhere || (ownerElsewhere && !ownerIsMirror))",
+     "!terminalConsent && (shareElsewhere || (ownerElsewhere && !ownerIsMirror))"),
+    ("terminal refused", "Sources/SillHost/WindowPickerBroker.swift",
+     "singleWindow && !terminalConsent && (shareElsewhere || (ownerElsewhere && !ownerIsMirror))",
+     "singleWindow && (shareElsewhere || (ownerElsewhere && !ownerIsMirror))"),
+    ("mirror owner refused", "Sources/SillHost/WindowPickerBroker.swift",
+     "singleWindow && !terminalConsent && (shareElsewhere || (ownerElsewhere && !ownerIsMirror))",
+     "singleWindow && !terminalConsent && (shareElsewhere || ownerElsewhere)"),
+    ("only when both", "Sources/SillHost/WindowPickerBroker.swift",
+     "singleWindow && !terminalConsent && (shareElsewhere || (ownerElsewhere && !ownerIsMirror))",
+     "singleWindow && !terminalConsent && shareElsewhere && ownerElsewhere && !ownerIsMirror"),
 ]
 sys.exit(not module.mutate("window-picker", mutants, sys.argv[1]))
