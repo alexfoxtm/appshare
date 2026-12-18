@@ -47,8 +47,27 @@ final class HostFileStore {
         return dir
     }
 
+    /// Whether this Mac can put a file in the folder: a probe is created and renamed there, then
+    /// removed. A volume without RENAME_EXCL still passes, because `commit` falls back to a
+    /// reserved rename; one that cannot take a file at all fails here, when the folder is chosen,
+    /// rather than after a whole transfer.
+    private static func placesFile(_ dir: FileHandle) -> Bool {
+        let name = ".AppShare Probe " + UUID().uuidString
+        let moved = name + ".moved"
+        let fd = openat(dir.fileDescriptor, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return false }
+        close(fd)
+        guard renameat(dir.fileDescriptor, name, dir.fileDescriptor, moved) == 0 else {
+            unlinkat(dir.fileDescriptor, name, 0)
+            return false
+        }
+        unlinkat(dir.fileDescriptor, moved, 0)
+        return true
+    }
+
     static func validate(_ path: String, createDefault: Bool = false) -> Bool {
-        (try? directory(path, createDefault: createDefault)) != nil
+        guard let dir = try? directory(path, createDefault: createDefault) else { return false }
+        return placesFile(dir)
     }
 
     init(folder: String, offer: FileTransfer.Offer) throws {
@@ -95,6 +114,31 @@ final class HostFileStore {
         guard fchmod(fd, 0o644) == 0, fsync(fd) == 0 else { throw Failure.cantSave }
     }
 
+    /// The exclusive rename, which never replaces a name but which exFAT and FAT32 refuse.
+    private func renameExclusive(_ name: String) -> Int32 {
+        renameatx_np(staging.fileDescriptor, temporary, directory.fileDescriptor, name, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+    }
+
+    /// For a volume without RENAME_EXCL: claim the name with an exclusive create, then rename over
+    /// our own placeholder. An existing file still loses only to EEXIST, so nothing is replaced.
+    private func renameReserved(_ name: String) -> Int32 {
+        let d = directory.fileDescriptor
+        let placeholder = openat(d, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard placeholder >= 0 else { return errno }
+        var claimed = stat()
+        let known = fstat(placeholder, &claimed) == 0
+        close(placeholder)
+        if renameat(staging.fileDescriptor, temporary, d, name) == 0 { return 0 }
+        let failure = errno
+        // Remove only our own placeholder: a name swapped out from under us is not ours to delete.
+        var current = stat()
+        if known, fstatat(d, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
+           current.st_dev == claimed.st_dev, current.st_ino == claimed.st_ino {
+            unlinkat(d, name, 0)
+        }
+        return failure
+    }
+
     /// Called only by the current consent/connection owner, after verification. Never replaces a name.
     func commit(placing: (_ rename: () -> Int32) -> Int32?) throws -> UploadWire.Receipt {
         var source = stat(), named = stat()
@@ -108,9 +152,13 @@ final class HostFileStore {
             guard error == nil else { return false }
             let receipt = UploadWire.Receipt(id: offer.id, savedFolder: folder, savedName: name)
             guard UploadWire.Frame.complete(receipt).encoded() != nil else { error = .cantSave; return false }
-            guard let result = placing({
-                renameatx_np(staging.fileDescriptor, temporary, directory.fileDescriptor, name, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
-            }) else { error = .cancelled; return false }
+            guard let first = placing({ self.renameExclusive(name) }) else { error = .cancelled; return false }
+            var result = first
+            if result == ENOTSUP || result == EOPNOTSUPP {
+                // The volume has no exclusive rename (exFAT, FAT32): reserve the name instead.
+                guard let second = placing({ self.renameReserved(name) }) else { error = .cancelled; return false }
+                result = second
+            }
             if result == 0 { return false }
             if result == EEXIST { return true }
             error = .cantSave

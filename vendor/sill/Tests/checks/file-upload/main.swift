@@ -475,6 +475,41 @@ func run() async throws {
     let link = root.appendingPathComponent("link")
     try fm.createSymbolicLink(at: link, withDestinationURL: dest)
     require(!HostFileStore.validate(link.path) && !HostFileStore.validate("/Applications"), "destination validation")
+    // The folder check tries a real rename: a folder that cannot take a file is refused when chosen.
+    let frozen = root.appendingPathComponent("frozen")
+    try fm.createDirectory(at: frozen, withIntermediateDirectories: false)
+    require(HostFileStore.validate(frozen.path), "a writable folder failed validation")
+    require(chflags(frozen.path, UInt32(UF_IMMUTABLE)) == 0, "could not freeze the fixture folder")
+    require(!HostFileStore.validate(frozen.path), "a folder that cannot take a file passed validation")
+    require(chflags(frozen.path, 0) == 0, "could not thaw the fixture folder")
+    // exFAT and FAT32 have no RENAME_EXCL. The save reserves the name and renames over its own
+    // placeholder: cleaned name, a numbered second file, and an existing file never replaced.
+    let exfat = root.appendingPathComponent("exfat-like")
+    try fm.createDirectory(at: exfat, withIntermediateDirectories: false)
+    func saveOnNoExclusiveVolume(_ fileName: String, _ bytes: Data) throws -> String {
+        let exfatOffer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: fileName,
+                                           size: UInt64(bytes.count), sha256: digest(bytes))
+        let exfatStore = try HostFileStore(folder: exfat.path, offer: exfatOffer)
+        try exfatStore.write(.init(id: exfatOffer.id, offset: 0, data: bytes))
+        try exfatStore.verify()
+        var tries = 0
+        return try exfatStore.commit { rename in
+            // Every exclusive rename is refused, as on these volumes; the reserved one goes through.
+            tries += 1
+            return tries.isMultiple(of: 2) ? rename() : ENOTSUP
+        }.savedName
+    }
+    let exfatPayload = Data(repeating: 0x5A, count: 64)
+    let exfatFirst = try saveOnNoExclusiveVolume("taken.txt", exfatPayload)
+    require(exfatFirst == "taken.txt", "a volume without RENAME_EXCL did not save under the cleaned name")
+    let exfatKept = try Data(contentsOf: exfat.appendingPathComponent("taken.txt"))
+    require(exfatKept == exfatPayload, "the saved bytes changed")
+    let exfatSecond = try saveOnNoExclusiveVolume("taken.txt", Data([1, 2, 3]))
+    require(exfatSecond == "taken (2).txt", "a second file with the same name was not numbered")
+    let exfatStillKept = try Data(contentsOf: exfat.appendingPathComponent("taken.txt"))
+    require(exfatStillKept == exfatPayload, "a volume without RENAME_EXCL replaced an existing file")
+    let exfatNumbered = try Data(contentsOf: exfat.appendingPathComponent("taken (2).txt"))
+    require(exfatNumbered == Data([1, 2, 3]), "the numbered file has the wrong bytes")
     let saveWords = FileTransfer.CancelReason.pathFailureSentence("cantSave")
     let roomWords = FileTransfer.CancelReason.pathFailureSentence("noRoom")
     require(saveWords != nil && roomWords != nil && FileTransfer.CancelReason.pathFailureSentence("hashMismatch") == nil,

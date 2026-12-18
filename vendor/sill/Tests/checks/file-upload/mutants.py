@@ -36,6 +36,12 @@ MUTANTS = [
     ("a misaligned chunk is written", HS,
      "guard chunk.id == offer.id, chunk.offset == written, written <= offer.size,",
      "guard chunk.id == offer.id, true, written <= offer.size,"),
+    ("a volume without RENAME_EXCL cannot save", HS,
+     "if result == ENOTSUP || result == EOPNOTSUPP {",
+     "if false {"),
+    ("the reserved name is not exclusive", HS,
+     "let placeholder = openat(d, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)",
+     "let placeholder = openat(d, name, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)"),
     # HostFileReceiver: rows, admission, folder changes, verification and lock holds.
     ("a saved row is cleared by a disconnect", HR,
      "if case .receiving = status, (connection == nil || statusOwner == connection),",
