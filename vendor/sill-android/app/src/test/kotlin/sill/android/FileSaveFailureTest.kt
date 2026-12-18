@@ -27,8 +27,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
+import sill.protocol.DeviceIdentity
 import sill.protocol.FileReceiveSession
 import sill.protocol.FileTransfer
+import sill.protocol.Session
+import sill.protocol.SessionListener
+import sill.protocol.Target
 
 /** A refused or failed save returns to File ready and keeps the verified file for another location. */
 @RunWith(RobolectricTestRunner::class)
@@ -58,37 +62,13 @@ class FileSaveFailureTest {
     }
 
     @Test fun aRefusedSaveKeepsTheFileAndOpensFileReadyOnlyAfterTheMessageIsDismissed() {
-        val activity = Robolectric.buildActivity(MainActivity::class.java).get().apply {
-            setTheme(android.R.style.Theme_Material_NoActionBar)
-        }
+        val activity = activity()
         val messages = mutableListOf<String>()
         val messageDialogs = mutableListOf<AlertDialog>()
-        val transfer = FileTransferHost(
-            activity, Handler(Looper.getMainLooper()), requestSaveCode = 1, savedInstanceState = null,
-            macName = { "Fixture Mac" }, isForeground = { true }, isLocked = { false },
-            tell = { message ->
-                messages += message
-                AlertDialog.Builder(activity).setMessage(message).setPositiveButton("OK", null).create()
-                    .also { it.show(); messageDialogs += it }
-            },
-            updateVersion = { null }, onProgressChanged = {}, dialogPane = { null },
-        )
-        val staged = File.createTempFile("verified", ".pdf", activity.cacheDir).apply { writeBytes(payload) }
+        val transfer = host(activity, messages, messageDialogs)
+        val staged = stagedFile(activity)
         try {
-            set(transfer, "state", savingSession())
-            set(transfer, "stagedFile", staged)
-            (get(transfer, "saveGuard") as FileSaveGuard<Uri>).onPickerLaunched()
-            val authority = "sill.test.save"
-            registerSaveDestination(activity, authority)
-            val destination = Uri.parse("content://$authority/document/1")
-
-            transfer.onSavePickerResult(Activity.RESULT_OK, destination)
-
-            // Let the copy worker finish, then run the callback it posted to the main thread.
-            val drained = CountDownLatch(1)
-            (get(transfer, "io") as ExecutorService).execute { drained.countDown() }
-            assertTrue("the copy worker finished", drained.await(5, TimeUnit.SECONDS))
-            shadowOf(Looper.getMainLooper()).idle()
+            refuseSave(activity, transfer, staged)
 
             assertTrue("the verified file survives a refused destination", staged.exists())
             assertEquals(1, messages.size)
@@ -109,6 +89,79 @@ class FileSaveFailureTest {
             transfer.shutdown()
             staged.delete()
         }
+    }
+
+    /** A plain disconnect (user Disconnect, socket failure, non-revoked Goodbye) clears the failure message. */
+    @Test fun aPlainDisconnectDismissesTheFailureMessageWithoutOpeningFileReady() {
+        val activity = activity()
+        val messages = mutableListOf<String>()
+        val messageDialogs = mutableListOf<AlertDialog>()
+        val transfer = host(activity, messages, messageDialogs)
+        val staged = stagedFile(activity)
+        val session = Session(
+            Target("127.0.0.1", 1, ByteArray(32)), DeviceIdentity.generate(),
+            "Fixture viewer", "0.6.2", "0", object : SessionListener {},
+        )
+        try {
+            refuseSave(activity, transfer, staged)
+            assertTrue("the failure is a dialog", messageDialogs.single().isShowing)
+            set(transfer, "transferSession", session)
+
+            transfer.onSessionChanged(null, revoked = false)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertFalse("a plain disconnect clears the failure message", messageDialogs.single().isShowing)
+            assertFalse(
+                "File ready does not open on a plain disconnect",
+                (get(transfer, "savePromptDialog") as AlertDialog?)?.isShowing == true,
+            )
+            assertTrue("the verified file is still kept", staged.exists())
+        } finally {
+            session.close()
+            transfer.shutdown()
+            staged.delete()
+        }
+    }
+
+    private fun activity(): MainActivity =
+        Robolectric.buildActivity(MainActivity::class.java).get().apply {
+            setTheme(android.R.style.Theme_Material_NoActionBar)
+        }
+
+    private fun host(
+        activity: MainActivity,
+        messages: MutableList<String>,
+        messageDialogs: MutableList<AlertDialog>,
+    ): FileTransferHost = FileTransferHost(
+        activity, Handler(Looper.getMainLooper()), requestSaveCode = 1, savedInstanceState = null,
+        macName = { "Fixture Mac" }, isForeground = { true }, isLocked = { false },
+        tell = { message ->
+            messages += message
+            AlertDialog.Builder(activity).setMessage(message).setPositiveButton("OK", null).create()
+                .also { it.show(); messageDialogs += it }
+        },
+        updateVersion = { null }, onProgressChanged = {}, dialogPane = { null },
+    )
+
+    private fun stagedFile(activity: MainActivity): File =
+        File.createTempFile("verified", ".pdf", activity.cacheDir).apply { writeBytes(payload) }
+
+    /** Runs a save to a destination that refuses the copy, leaving the failure message showing. */
+    private fun refuseSave(activity: MainActivity, transfer: FileTransferHost, staged: File) {
+        set(transfer, "state", savingSession())
+        set(transfer, "stagedFile", staged)
+        (get(transfer, "saveGuard") as FileSaveGuard<Uri>).onPickerLaunched()
+        val authority = "sill.test.save"
+        registerSaveDestination(activity, authority)
+        val destination = Uri.parse("content://$authority/document/1")
+
+        transfer.onSavePickerResult(Activity.RESULT_OK, destination)
+
+        // Let the copy worker finish, then run the callback it posted to the main thread.
+        val drained = CountDownLatch(1)
+        (get(transfer, "io") as ExecutorService).execute { drained.countDown() }
+        assertTrue("the copy worker finished", drained.await(5, TimeUnit.SECONDS))
+        shadowOf(Looper.getMainLooper()).idle()
     }
 
     private fun savingSession(): FileReceiveSession {

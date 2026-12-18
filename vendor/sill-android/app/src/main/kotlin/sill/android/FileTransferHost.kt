@@ -111,6 +111,9 @@ internal class FileTransferHost(
                 dismissAllDialogs()
             }
         }
+        // The session is gone: a pending failure message belongs to it. Close the message with
+        // its listener detached so it cannot reopen File ready for the ended session.
+        if (next == null) dismissSaveFailureDialog()
     }
 
     fun onResume() {
