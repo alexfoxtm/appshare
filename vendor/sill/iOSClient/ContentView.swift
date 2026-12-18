@@ -306,6 +306,40 @@ struct ContentView: View {
     }
     #endif
 
+    /// Whether `app` is showing StreamScreen, which speaks a bad pair link over the stream itself.
+    /// Mirror, a locked Mac, an unavailable terminal and the landing render other views, so a bad
+    /// link needs the connected root's own presentation there.
+    private var streamScreenShown: Bool {
+        guard client.connected else { return false }
+        guard let mode = client.viewerModePicked else {
+            return client.sessionListed && !client.hasNegotiatedViewerModes
+        }
+        if mode == .mirror { return false }
+        if mode == .terminal, client.lockShade != nil || client.lockWhy != nil { return false }
+        if mode == .terminal, client.macTerminal == nil { return false }
+        return true
+    }
+
+    /// A bad outside pair link over every live session that is not StreamScreen (mirror, a locked
+    /// Mac, an unavailable terminal, the landing): the connect screen has its own row, and
+    /// StreamScreen shows it over the stream. It is not the pairing's state, so a pairing in
+    /// progress keeps its own progress line. Shown and spoken, as StreamScreen's is.
+    @ViewBuilder private var connectedPairLinkProblem: some View {
+        if client.connected, !streamScreenShown, let problem = client.pairLinkProblem {
+            HStack(spacing: 12) {
+                Text(problem.text).font(.callout)
+                Button("Dismiss", systemImage: "xmark") { client.pairLinkProblem = nil }
+                    .labelStyle(.iconOnly)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Palette.control, in: RoundedRectangle(cornerRadius: 12))
+            .padding()
+            .onAppear { AccessibilityNotification.Announcement(problem.text).post() }
+            .onChange(of: problem.text) { _, text in AccessibilityNotification.Announcement(text).post() }
+        }
+    }
+
     private var app: some View {
         let screens = ZStack {
             if client.connected {
@@ -357,6 +391,7 @@ struct ContentView: View {
             }
         }
         let sheets = screens
+            .overlay(alignment: .top) { connectedPairLinkProblem }
             .environment(\.openViewerModeChooser) { choosingMode = true }
             .preferredColorScheme(.dark)
         .sheet(isPresented: $choosingMode) {
@@ -1056,9 +1091,13 @@ struct ContentView: View {
     private var mirrorScreenStack: some View {
         ZStack {
             NavigationStack {
-                Color.clear
+                // Black to every edge: beside the picture the system's bar draws no glass, so this is
+                // what shows from the picture's edge to the hardware edge.
+                Palette.panel
+                    .ignoresSafeArea()
                     .toolbar { mirrorRailItems }
                     .toolbar(mirrorBarPlacement == .verticalBar ? .visible : .hidden, for: .navigationBar)
+                    .toolbarBackground(.hidden, for: .navigationBar)
                     .navigationBarTitleDisplayMode(.inline)
                     .modifier(SystemVerticalBarReader(available: $mirrorSystemVerticalBar))
             }
@@ -1082,15 +1121,15 @@ struct ContentView: View {
         #endif
     }
 
-    /// The top strip's five controls as toolbar items: navigation (Views) first, then the rest in the strip's
-    /// order. Each has a title and a symbol, which is what the system needs to put it on the vertical axis.
+    /// The vertical bar's controls in one group: the bar anchors the group at its bottom edge, so the
+    /// system's own overflow (···) takes the slot under the status pill and the five controls sit in one
+    /// compact capsule at the bottom. Each has a title and a symbol, which is what the system needs to
+    /// put it on the vertical axis.
     @ToolbarContentBuilder private var mirrorRailItems: some ToolbarContent {
         if mirrorBarPlacement == .verticalBar {
-            ToolbarItem(placement: .topBarLeading) {
+            ToolbarItemGroup(placement: .bottomBar) {
                 mirrorRailButton(open: choosingMode, symbol: "rectangle.3.group", label: "Views",
                                  accessibilityLabel: "Change view") { choosingMode = true }
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
                 let fill = mirrorFraming == .fill
                 mirrorRailButton(open: false, symbol: mirrorFramingSymbol, label: fill ? "Fit" : "Fill",
                                  accessibilityLabel: fill ? "Fit the whole Mac display" : "Fill the screen with the Mac display",
@@ -1132,6 +1171,7 @@ struct ContentView: View {
             // control shows as its filled symbol instead of the strip's accent.
             Label(label, systemImage: symbol)
                 .symbolVariant(open ? .fill : .none)
+                .frame(minWidth: AppShareDesign.MinTarget.ios, minHeight: AppShareDesign.MinTarget.ios)
         }
         .accessibilityLabel(accessibilityLabel)
         .accessibilityAddTraits(open ? .isSelected : [])
@@ -2544,6 +2584,8 @@ struct ConnectScreen: View {
     @State private var newGroupName = ""
     /// The pairing that opened Add a Local Address from its row or tile menu.
     @State private var addressCard: SavedMacPairing?
+    /// The AppShare Network Mac whose Pair over Tailscale card is open.
+    @State private var embeddedPairingPeer: EmbeddedNetwork.Peer?
 
     private var style: ConnectionList.Style {
         #if DEBUG
@@ -2570,7 +2612,8 @@ struct ConnectScreen: View {
 
     /// True when any pairing flow is open or in flight, blocking Add a Local Address.
     private var pendingPairingForAddressCard: Bool {
-        client.pendingLink != nil || adding || homeCard != nil || client.homeAsk != nil || client.isPairingActive
+        client.pendingLink != nil || adding || homeCard != nil || embeddedPairingPeer != nil
+            || client.homeAsk != nil || client.isPairingActive
     }
 
     /// The live eligible saved Mac for the open Add a Local Address card, or nil if stale.
@@ -2578,8 +2621,8 @@ struct ConnectScreen: View {
         SavedMacs.activeTypedLocalTarget(addressCard, in: client.savedMacs, pendingPairing: pendingPairingForAddressCard)
     }
 
-    /// A card is up in the rows' place: Add a Mac, the home card, or Add a Local Address.
-    private var carded: Bool { adding || homeCard != nil || activeAddressMac != nil }
+    /// A card is up in the rows' place: Add a Mac, the home card, Add a Local Address, or Pair over Tailscale.
+    private var carded: Bool { adding || homeCard != nil || activeAddressMac != nil || embeddedPairingPeer != nil }
 
     /// A card with the scanner is up: its side-by-side layout on a wide short screen.
     /// Add a Local Address has no scanner: the column stays its own width.
@@ -2589,6 +2632,7 @@ struct ConnectScreen: View {
     /// confirmation; "Add a Local Address" over a saved Mac's local address card.
     private var title: String {
         if client.pendingLink != nil || adding { return "Add a Mac" }
+        if embeddedPairingPeer != nil { return "Pair over Tailscale" }
         if let mac = homeCard { return DiscoveryPolicy.HomeCopy.cardTitle(mac: mac) }
         if activeAddressMac != nil { return "Add a Local Address" }
         return "Your Macs"
@@ -2835,6 +2879,14 @@ struct ConnectScreen: View {
                     .padding(16)
                     .background(WorkspacePalette.surface, in: .rect(cornerRadius: 18))
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+            } else if let peer = embeddedPairingPeer {
+                EmbeddedPairingForm(client: client, layout: layout, peer: peer, close: foldEmbedded, paired: {
+                    editing = false
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { embeddedPairingPeer = nil }
+                })
+                .padding(16)
+                .background(WorkspacePalette.surface, in: .rect(cornerRadius: 18))
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             } else if let pairing = addressCard, let mac = activeAddressMac {
                 AddressCard(client: client, layout: layout, mac: mac, pairing: pairing, macName: client.displayName(mac.macID),
                             close: foldAddress, editing: $editing)
@@ -2921,7 +2973,7 @@ struct ConnectScreen: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
 
-        EmbeddedNetworkSection(client: client)
+        EmbeddedNetworkSection(client: client, pairingPeer: $embeddedPairingPeer)
 
         VStack(alignment: .leading, spacing: 5) {
             if client.showsNearbyHint {
@@ -3147,7 +3199,16 @@ struct ConnectScreen: View {
             adding = false
             homeCard = nil
             addressCard = nil
+            embeddedPairingPeer = nil
         }
+        titleFocused = true
+    }
+
+    /// Cancel, Esc and the VoiceOver escape gesture on Pair over Tailscale: the pairing stops and the
+    /// rows come back. A successful pairing closes the card without calling this.
+    private func foldEmbedded() {
+        editing = false
+        withAnimation(.easeOut(duration: 0.18)) { embeddedPairingPeer = nil }
         titleFocused = true
     }
 

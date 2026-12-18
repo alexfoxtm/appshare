@@ -507,20 +507,28 @@ struct PortraitStreamScreen: View {
             // past row 1's leading edge; the strip goes while either is open, so nothing cut shows
             // beside them.
             PhoneRows(size: layout.size, rects: rects) {
-                picturePane(measured: false).accessibilityHidden(drawerOpen)
+                picturePane(measured: false)
+                    .regionLabel(PhonePortraitLayout.Region.picture.label)
+                    .accessibilityHidden(drawerOpen)
                 if !hidden {
                     phoneRow1(layout, menus: larger && client.menus.hasMenus)
+                        .regionLabel(PhonePortraitLayout.Region.row1.label)
                         .transition(chromeTransition)
                     if !larger {
                         phoneRow2(layout)
+                            .regionLabel(PhonePortraitLayout.Region.strip.label)
                             .opacity(drawerOpen || settingsOpen || lift.tucked ? 0 : 1)
                             .allowsHitTesting(!lift.tucked)
                             .accessibilityHidden(drawerOpen || lift.tucked)
                             .transition(chromeTransition)
                     }
-                    keyRow(.phone).accessibilityHidden(drawerOpen)
+                    keyRow(.phone)
+                        .regionLabel(PhonePortraitLayout.Region.keys.label)
+                        .accessibilityHidden(drawerOpen)
                         .transition(chromeTransition)
-                    trackpad(verticalSpan: span).accessibilityHidden(drawerOpen)
+                    trackpad(verticalSpan: span)
+                        .regionLabel(PhonePortraitLayout.Region.trackpad.label)
+                        .accessibilityHidden(drawerOpen)
                         .transition(chromeTransition)
                 }
             }
@@ -530,6 +538,7 @@ struct PortraitStreamScreen: View {
                     dim.placed(lift.dim[index], in: layout.size)
                 }
                 drawer
+                    .regionLabel(PhonePortraitLayout.Region.drawer.label)
                     .modifier(AfterRow1(active: larger))
                     .placed(lift.drawer, in: layout.size)
                     .transition(.opacity)
@@ -819,10 +828,16 @@ private struct AfterRow1: ViewModifier {
 
     @ViewBuilder func body(content: Content) -> some View {
         if active {
-            content.accessibilityElement(children: .contain).accessibilitySortPriority(-1)
+            content.accessibilitySortPriority(-1)
         } else {
             content
         }
+    }
+}
+
+private extension View {
+    func regionLabel(_ label: String) -> some View {
+        accessibilityElement(children: .contain).accessibilityLabel(label)
     }
 }
 

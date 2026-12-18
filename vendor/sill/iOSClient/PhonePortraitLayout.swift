@@ -103,6 +103,21 @@ struct PhonePortraitLayout: Equatable {
 
     /// Row 1, in the landscape bar's order.
     enum Button: Int, CaseIterable { case apps, textSize, keyboard, desktop, settings }
+    /// The regions VoiceOver names, top to bottom (issue #64): each one's container label.
+    /// The Menus button is not a region: it is one button in row 1 or the strip, with its own label.
+    enum Region: CaseIterable {
+        case picture, row1, strip, keys, trackpad, drawer
+        var label: String {
+            switch self {
+            case .picture: "Picture"
+            case .row1: "Toolbar"
+            case .strip: "Windows"
+            case .keys: "Modifier keys"
+            case .trackpad: "Trackpad"
+            case .drawer: "Apps"
+            }
+        }
+    }
     /// Row 3's caps: esc, tab, ctrl, opt, cmd, shift.
     static let capCount = 6
 

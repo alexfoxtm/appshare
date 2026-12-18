@@ -19,6 +19,10 @@ struct HostSettingsPanel: View {
     /// What's New: the same, with What's New's one card (TourPolicy.whatsNewRun).
     let whatsNew: () -> Void
     let tourAvailable: Bool
+    /// The one-sentence reason the unavailable tour rows give, or nil when they work.
+    let tourReason: String?
+    /// What's New is a card about Settings: it stays available while only the stream's tour is blocked.
+    let whatsNewAvailable: Bool
     /// Full Screen in This iPad (docs/full-screen-plan.md): the stream screen puts the panel away and hides
     /// its controls; nil where the panel shows no such row.
     var fullScreen: FullScreenRow? = nil
@@ -576,10 +580,22 @@ struct HostSettingsPanel: View {
         if !client.hostScopedWindow {
             deviceAudio
             if client.hostFileReceiveOffered {
-                Button("Send File to Mac…") {
-                    close()
-                    client.fileSender.pick()
+                settingsHeading("Files")
+                Rows {
+                    Button {
+                        close()
+                        client.fileSender.pick()
+                    } label: {
+                        Text("Send File to Mac…")
+                            .foregroundStyle(Palette.accent)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Choose a file on this \(device) to send to \(mac).")
+                    .rowFrame()
                 }
+                Footnote(text: "Sends a file from this \(device) to \(mac).")
             }
             deviceClipboard
         }
@@ -587,7 +603,6 @@ struct HostSettingsPanel: View {
         inputSettings
         settingsHeading("About")
         tour
-            .disabled(!tourAvailable)
         versionLine
     }
 
@@ -642,7 +657,7 @@ struct HostSettingsPanel: View {
             VersionLine(label: label)
                 .font(.footnote)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 14)
+                .padding(.horizontal, AppShareDesign.Layout.gutter)
                 .padding(.bottom, 12)
         }
     }
@@ -657,22 +672,29 @@ struct HostSettingsPanel: View {
             tourButton(TourPolicy.takeTourTitle,
                        hint: client.hostScopedWindow ? "Walks through the shared window and session controls."
                                                      : TourPolicy.takeTourHint(device: device),
+                       available: tourAvailable,
+                       unavailableReason: tourReason,
                        action: takeTour)
             RowDivider()
-            tourButton(TourPolicy.whatsNewTitle, hint: TourPolicy.whatsNewHint, action: whatsNew)
+            tourButton(TourPolicy.whatsNewTitle, hint: TourPolicy.whatsNewHint,
+                       available: whatsNewAvailable,
+                       unavailableReason: tourReason,
+                       action: whatsNew)
         }
-        Footnote(text: TourPolicy.takeTourFootnote(device: device))
+        Footnote(text: TourPolicy.takeTourFootnote(device: device, reason: tourReason))
     }
 
-    private func tourButton(_ title: String, hint: String, action: @escaping () -> Void) -> some View {
+    private func tourButton(_ title: String, hint: String, available: Bool,
+                            unavailableReason: String?, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .foregroundStyle(Palette.accent)
+                .foregroundStyle(available ? Palette.accent : Palette.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityHint(hint)
+        .disabled(!available)
+        .accessibilityHint(available ? hint : (unavailableReason ?? hint))
         .rowFrame()
     }
 
@@ -804,7 +826,7 @@ struct HostSettingsPanel: View {
             Text("Away from home")
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Palette.muted)
-                .padding(.horizontal, 14)
+                .padding(.horizontal, AppShareDesign.Layout.gutter)
                 .padding(.top, 6)
                 .padding(.bottom, 6)
                 .accessibilityAddTraits(.isHeader)
@@ -1549,7 +1571,7 @@ private struct ClipboardPasteRow: View {
 /// A hairline between rows, inset like the system's.
 private struct RowDivider: View {
     var body: some View {
-        Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5).padding(.leading, 14)
+        Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5).padding(.leading, AppShareDesign.Layout.gutter)
     }
 }
 
@@ -1589,7 +1611,7 @@ private struct Footnote: View {
         .foregroundStyle(warning ? Palette.text : Palette.muted)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, AppShareDesign.Layout.gutter)
         .padding(.top, top)
         .padding(.bottom, 12)
     }
@@ -1638,9 +1660,9 @@ private struct Callout: View {
 }
 
 private extension View {
-    /// A row inside a group: at least 44 pt tall, inset 14 pt.
+    /// A row inside a group: at least 44 pt tall, inset by the layout gutter.
     func rowFrame() -> some View {
-        frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal, 14)
+        frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal, AppShareDesign.Layout.gutter)
     }
 
     /// This view with its top-leading corner at (x, y) of the leading-edge space (SettingsPane.Layout's), in a

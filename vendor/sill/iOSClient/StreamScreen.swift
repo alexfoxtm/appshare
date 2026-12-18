@@ -314,6 +314,8 @@ struct StreamScreen: View {
     /// The tour on screen, if any. While it shows the layouts take no touch and the keyboard is down.
     @State private var tour: TourRun? = nil
     @State private var tourHandoff: Task<Void, Never>?
+    /// Which Settings row started the handoff, so What's New survives a lock that blocks the tour.
+    @State private var tourHandoffStep: TourTopic?
     @State private var tourFileConsentID: UUID?
     @State private var tourOwner: ScopedTourPicture?
     /// Where the tour's targets are, as the layout on screen reports them.
@@ -328,6 +330,9 @@ struct StreamScreen: View {
     @State private var layoutAt: Double = ProcessInfo.processInfo.systemUptime
     /// The decision waiting out its beat.
     @State private var tourWait: Task<Void, Never>? = nil
+    /// The scoped session pill is being held open so the tour has Session controls to point at
+    /// (issue #156: a pill that tucked itself before the picture is no reason to give up).
+    @State private var tourPillHeld = false
     /// Every touch on the screen, taken by none.
     @State private var touches = TouchWatch()
     @State private var tourStore = TourStore()
@@ -815,6 +820,8 @@ struct StreamScreen: View {
                     HostSettingsPanel(client: client, close: { setSettings(false) }, disconnect: requestDisconnect,
                                       pairThisDevice: openPairingOverlay,
                                       takeTour: takeTour, whatsNew: showWhatsNew, tourAvailable: !tourUnavailable,
+                                      tourReason: tourUnavailableBlock?.sentence,
+                                      whatsNewAvailable: !whatsNewUnavailable,
                                       fullScreen: fullScreenRow, bottomInset: insets.bottom)
                         .transition(settingsTransition)
                         .zIndex(1)
@@ -852,6 +859,11 @@ struct StreamScreen: View {
             }
             .coordinateSpace(.named(TourSpace.name))
             .onPreferenceChange(TourTargetsKey.self) { tourTargets = $0 }
+            // The pill held open for a tucked tour reports Session controls a layout later: ask
+            // the rule again (issue #156).
+            .onChange(of: tourTargets[.sessionControls]) { _, controls in
+                if controls != nil { considerTour() }
+            }
             .onPreferenceChange(KeyboardToggleFrameKey.self) { keyboardToggleFrame = $0 }
             .onChange(of: layout, initial: true) { _, now in layoutChanged(to: now) }
             // A thumbnail's lights hang from the strip, which Larger Picture's arrangement has none
@@ -1110,8 +1122,14 @@ struct StreamScreen: View {
         .onChange(of: client.connection.map(ObjectIdentifier.init)) { _, _ in cancelTourHandoff() }
         .onChange(of: tourUnavailable) { _, unavailable in
             if unavailable {
-                cancelTourHandoff()
-                if tour != nil { endTour() }
+                if tourHandoffStep != .whatsNew { cancelTourHandoff() }
+                if let tour, tour.steps != [.whatsNew] { endTour() }
+            }
+        }
+        .onChange(of: whatsNewUnavailable) { _, unavailable in
+            if unavailable {
+                if tourHandoffStep == .whatsNew { cancelTourHandoff() }
+                if let tour, tour.steps == [.whatsNew] { endTour() }
             }
         }
         .onChange(of: offeredFileID) { _, offer in
@@ -2174,14 +2192,35 @@ struct StreamScreen: View {
         tourPictureStart?.availableAt(scoped: usesScopedViewer, current: scopedTourPicture)
     }
 
-    private var tourUnavailable: Bool {
-        if fileReceiver.state != .idle || fileReceiver.export != nil { return true }
+    private var tourUnavailable: Bool { tourUnavailableBlock != nil }
+
+    /// Why the Settings tour rows are unavailable now. What's New only needs Settings, so the Mac's
+    /// lock blocks Take the Tour but leaves What's New available.
+    private var tourUnavailableBlock: TourBlock? {
+        if fileReceiver.state != .idle || fileReceiver.export != nil { return .fileTransfer }
         if usesScopedViewer {
-            return scopedTourPicture == nil || sessionModalOpen || client.macTerminal != nil
+            if scopedTourPicture == nil || sessionModalOpen || client.macTerminal != nil
                 || client.scopedSecureFocused || client.quitSharedAppConfirmationID != nil
-                || chrome != .shown
+                || chrome != .shown { return .other }
+            return nil
         }
-        return client.macLocked || client.lockShade != nil || client.lockView
+        return client.macLocked || client.lockShade != nil || client.lockView ? .locked : nil
+    }
+
+    /// A file from the Mac takes priority over every tour row, and the scoped viewer keeps its own
+    /// blocks. The Mac's lock does not block What's New, which only explains Settings.
+    private var whatsNewUnavailable: Bool {
+        if fileReceiver.state != .idle || fileReceiver.export != nil { return true }
+        if usesScopedViewer { return tourUnavailable }
+        return false
+    }
+
+    private func stepUnavailable(_ step: TourTopic?) -> Bool {
+        step == .whatsNew ? whatsNewUnavailable : tourUnavailable
+    }
+
+    private func runUnavailable(_ run: TourRun) -> Bool {
+        run.steps == [.whatsNew] ? whatsNewUnavailable : tourUnavailable
     }
 
     private var offeredFileID: UUID? {
@@ -2199,7 +2238,8 @@ struct StreamScreen: View {
 
     /// The tour gives way to pairing and lock UI.
     private var tourOnScreen: Bool {
-        tour != nil && tourOwner == scopedTourPicture && !overlayShown && !tourUnavailable
+        guard let tour else { return false }
+        return tourOwner == scopedTourPicture && !overlayShown && !runUnavailable(tour)
     }
 
     /// Whether the session a piece of the tour's delayed work began in (`client.connectedAt` then) is
@@ -2228,7 +2268,7 @@ struct StreamScreen: View {
         // keyboard attached still gets the tour (HardwareKeyboardPolicy).
         if keyboardShown || inlineFieldKeyboard || scopedFieldKeyboard { return "the keyboard was up" }
         if overlayShown || tourUnavailable { return "another session control or onboarding took priority" }
-        if usesScopedViewer, tourTargets[.sessionControls] == nil || tourTargets[.stream] == nil {
+        if usesScopedViewer, tourTargets[.stream] == nil {
             return "the scoped viewer was still opening"
         }
         if usesScopedViewer, client.terminalInputUnavailable || fieldInsertionMessage != nil || client.sessionInputNotice != nil {
@@ -2367,9 +2407,15 @@ struct StreamScreen: View {
         let moment = TourMoment(now: now, pictureAt: pictureAt, layoutAt: layoutAt, decided: session.decided,
                                 lastActivityAt: activity, touchesDown: touches.down, busy: tourBusy != nil,
                                 offered: session.offered.contains(layout), voiceOver: tourVoiceOver,
-                                enabled: tourStore.automatic)
+                                enabled: tourStore.automatic,
+                                controls: tourTargets[.sessionControls] != nil)
         switch TourPolicy.automatic(moment, layout, tourStore.memory, scoped: usesScopedViewer) {
         case .wait(let until):
+            // A tucked pill reports no Session controls: hold it open and wait for it, rather
+            // than deciding the tour against it (issue #156).
+            if until == nil, usesScopedViewer, pictureAt != nil, !session.decided, !session.offered.contains(layout) {
+                tourPillHeld = true
+            }
             guard let until else { return }
             #if DEBUG
             if tourWaitLogged != until {
@@ -2386,6 +2432,7 @@ struct StreamScreen: View {
                 if !Task.isCancelled, sameSession(mark), owner == scopedTourPicture { considerTour() }
             }
         case .pass(let reason):
+            tourPillHeld = false
             // A pass before the picture (the tour off) or once decided changes nothing.
             guard pictureAt != nil, moment.enabled, !moment.offered else { return }
             let since = session.decided && layoutAt > (pictureAt ?? 0) ? "the turn" : "the picture"
@@ -2400,6 +2447,7 @@ struct StreamScreen: View {
                 tourLog("not this session: \(touches.down > 0 ? "a touch was down" : tourBusy ?? "something was open")")
             }
         case .show(let steps):
+            tourPillHeld = false
             startTour(TourPolicy.run(owed: steps))
         }
     }
@@ -2412,7 +2460,7 @@ struct StreamScreen: View {
     /// down, and so hardware keys stop reaching the Mac. `keyboardAfter` is whether it comes back at
     /// the end (Take the Tour: whether it was up before Settings opened).
     private func startTour(_ run: TourRun?, keyboardAfter: Bool? = nil) {
-        guard let run, !tourUnavailable, !overlayShown else { return }
+        guard let run, !runUnavailable(run), !overlayShown else { return }
         tourWait?.cancel()
         tourWait = nil
         if let layout = tourLayout { client.tourSession.offered.insert(layout) }
@@ -2482,7 +2530,7 @@ struct StreamScreen: View {
     }
 
     private func replayTour(from step: TourTopic? = nil) {
-        guard settingsOpen, !tourOwnsInput, !tourUnavailable, !sessionModalOpen else { return }
+        guard settingsOpen, !tourOwnsInput, !stepUnavailable(step), !sessionModalOpen else { return }
         let connection = client.connection
         let session = client.connectedAt
         let source = client.active
@@ -2494,15 +2542,17 @@ struct StreamScreen: View {
             scopedFieldKeyboard = false
         }
         tourLog(step == .whatsNew ? "What’s New" : "Take the Tour")
+        tourHandoffStep = step
         tourHandoff = Task { @MainActor in
             try? await Task.sleep(for: .seconds(reduceMotion ? 0.2 : SettingsPane.closeSeconds))
             guard !Task.isCancelled else { return }
             defer {
                 tourFileConsentID = tourFileClaim
                 tourHandoff = nil
+                tourHandoffStep = nil
             }
             guard client.connection === connection, sameSession(session), client.active == source,
-                  scopedTourPicture == owner, !settingsOpen, !tourUnavailable, !sessionModalOpen else { return }
+                  scopedTourPicture == owner, !settingsOpen, !stepUnavailable(step), !sessionModalOpen else { return }
             startTour(TourPolicy.replay(tourLayout ?? .landscape, voiceOver: tourVoiceOver,
                                         from: step, scoped: usesScopedViewer), keyboardAfter: keyboard)
         }
@@ -2518,6 +2568,7 @@ struct StreamScreen: View {
         tourFileConsentID = tourFileClaim
         tourHandoff?.cancel()
         tourHandoff = nil
+        tourHandoffStep = nil
     }
 
     /// What's New's Open Settings: its card is passed, as by Done, and Settings opens, the keyboard put back
@@ -2921,7 +2972,8 @@ struct StreamScreen: View {
             menusOpened: menusOpened, menusClosed: menusClosed,
             settings: { setSettings(true) }, disconnect: requestDisconnect,
             streamTouch: streamTouch,
-            tuckHeld: tourOwnsInput || settingsOpen || overlayShown || client.macTerminal != nil
+            tuckHeld: tourOwnsInput || tourPillHeld || settingsOpen || overlayShown || client.macTerminal != nil,
+            expandForTour: tourPillHeld
         )
         .simultaneousGesture(TapGesture().onEnded(windowTappedOutsideDock), including: windowDock.shown ? .all : .subviews)
     }
@@ -3496,6 +3548,8 @@ struct ScopedWindowHeader: View {
     let streamTouch: Int
     /// Tour, settings, pairing, or the terminal is up: leave the pill as it is.
     let tuckHeld: Bool
+    /// The tour is waiting for Session controls: open the pill and keep it open.
+    let expandForTour: Bool
 
     /// The pill starts open so the session is readable, then rests tucked.
     @State private var collapsed = false
@@ -3574,6 +3628,9 @@ struct ScopedWindowHeader: View {
                 armTuck()
             }
         }
+        .onChange(of: expandForTour) { _, expand in
+            if expand { collapsed = false }
+        }
         .onChange(of: client.showsInlineAppPicker) { _, picking in
             guard picking else { return }
             tuckTask?.cancel()
@@ -3584,7 +3641,7 @@ struct ScopedWindowHeader: View {
 
     /// The app list, an open pill panel, or a screen that is holding the person: the pill stays put.
     private var tuckBlocked: Bool {
-        client.showsInlineAppPicker || switcherOpen || sessionMenuOpen || tuckHeld
+        client.showsInlineAppPicker || switcherOpen || sessionMenuOpen || tuckHeld || expandForTour
     }
 
     /// Starts the few-second wait. An open panel, the app list, or a held screen does not.
@@ -3604,7 +3661,7 @@ struct ScopedWindowHeader: View {
     /// Collapses the pill to the Show Controls handle. A stream touch also closes the pill's panels.
     /// The timer does not, so an open switcher or menu is not taken away at the end of the wait.
     private func tuckNow(fromStream: Bool) {
-        guard !collapsed, !client.showsInlineAppPicker, !tuckHeld else { return }
+        guard !collapsed, !client.showsInlineAppPicker, !tuckHeld, !expandForTour else { return }
         if !fromStream && (switcherOpen || sessionMenuOpen) { return }
         switcherOpen = false
         sessionMenuOpen = false

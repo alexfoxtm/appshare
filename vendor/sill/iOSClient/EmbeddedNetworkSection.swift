@@ -73,11 +73,10 @@ struct MacWorkspaceRow: View {
 
 struct EmbeddedNetworkSection: View {
     @ObservedObject var client: StreamClient
+    @Binding var pairingPeer: EmbeddedNetwork.Peer?
     @ObservedObject private var network = EmbeddedNetwork.shared
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
-    @State private var pairingPeer: EmbeddedNetwork.Peer?
-    @State private var pairingCompleted = false
     @Environment(\.dynamicTypeSize) private var typeSize
     // Same inset, device slot and label gap as the rows in this group.
     private let rowInset = CGFloat(AppShareDesign.Layout.gutter)
@@ -130,16 +129,6 @@ struct EmbeddedNetworkSection: View {
             RoundedRectangle(cornerRadius: 16).strokeBorder(WorkspacePalette.rule.opacity(0.35))
                 .allowsHitTesting(false)
         }
-        .sheet(item: $pairingPeer, onDismiss: {
-            if !pairingCompleted { client.cancelPairing() }
-            pairingCompleted = false
-        }) { peer in
-            EmbeddedPairingForm(client: client, peer: peer) {
-                pairingCompleted = true
-                pairingPeer = nil
-            }
-        }
-        .onChange(of: network.disconnectRevision) { _, _ in pairingPeer = nil }
         .onChange(of: network.snapshot.peers) { _, _ in
             if client.reconnect?.embeddedPeerID != nil { client.reconnectIfListed() }
         }
@@ -299,88 +288,179 @@ struct EmbeddedNetworkSection: View {
     }
 }
 
-private struct EmbeddedPairingForm: View {
+struct EmbeddedPairingForm: View {
     @ObservedObject var client: StreamClient
+    let layout: ConnectLayout
     let peer: EmbeddedNetwork.Peer
+    let close: () -> Void
     let paired: () -> Void
-    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var network = EmbeddedNetwork.shared
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var code = ""
     @State private var scanning = false
     @State private var scannedLink: EmbeddedPairLink?
     @FocusState private var codeFocused: Bool
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
+        Group {
+            if layout.fitsScannerBesideText && !typeSize.isAccessibilitySize && scanning {
+                HStack(alignment: .top, spacing: 16) {
+                    scanner
+                        .frame(width: 260, height: 200)
+                    VStack(alignment: .leading, spacing: AppShareDesign.Space.sm) {
+                        header
+                        words
+                        formAction("Enter Code") { resetScanner(scanning: false) }
+                        status
+                        actions
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: AppShareDesign.Space.sm) {
+                    header
                     if scannedLink != nil {
                         Label("QR code ready", systemImage: "checkmark.circle")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(WorkspacePalette.text)
+                        words
                         formAction("Scan Again") { resetScanner(scanning: true) }
                     } else if scanning {
-                        CodeScanner(mode: .live, onLink: { _, _ in }, mac: peer.label,
-                                    onEmbeddedLink: received)
-                            .frame(minHeight: 220)
+                        words
+                        scanner
+                            .frame(height: layout.short ? 200 : 230)
                         formAction("Enter Code") { resetScanner(scanning: false) }
                     } else {
-                        TextField("Pairing code", text: $code, prompt: Text("12-digit code").foregroundStyle(WorkspacePalette.muted))
-                            .keyboardType(PairingField.codeKeyboard)
-                            .textContentType(.oneTimeCode)
-                            .submitLabel(.go)
-                            .onSubmit(pair)
-                            .disabled(working)
-                            .accessibilityLabel("Pairing code")
-                            .focused($codeFocused)
-                            .frame(minHeight: AppShareDesign.MinTarget.ios)
-                            .background {
-                                Rectangle().fill(.clear).contentShape(Rectangle())
-                                    .onTapGesture { if !working { codeFocused = true } }
-                                    .accessibilityHidden(true)
-                            }
+                        words
+                        codeField
                         if CodeScanner.isSupported {
                             formAction("Scan QR Code") { resetScanner(scanning: true) }
                         }
                     }
-                } header: {
-                    Label(peer.label, systemImage: "desktopcomputer")
-                        .font(.headline)
-                        .textCase(nil)
-                } footer: {
-                    Text(CodeScanner.isSupported ? "On your Mac, choose Pair Device in AppShare Network. Scan the QR code or enter the 12-digit code." : "On your Mac, choose Pair Device in AppShare Network and enter the 12-digit code.")
-                        .foregroundStyle(WorkspacePalette.muted)
+                    status
+                    actions
                 }
-                .listRowBackground(WorkspacePalette.surface)
-                switch client.pairing {
-                case .working(let text):
-                    ProgressView(text)
-                case .failed(let problem):
-                    Label(problem.text, systemImage: "exclamationmark.circle")
-                default:
-                    EmptyView()
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background(WorkspacePalette.canvas.ignoresSafeArea())
-            .tint(WorkspacePalette.accent)
-            .navigationTitle("Pair over Tailscale")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", systemImage: "xmark") {
-                        client.cancelPairing()
-                        dismiss()
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Pair", systemImage: "link", action: pair)
-                        .disabled(working || (scannedLink == nil && (scanning || code.isEmpty)))
-                }
-            }
-            .onChange(of: client.pairing) { _, phase in
-                if case .paired = phase { paired() }
             }
         }
-        .preferredColorScheme(.dark)
-        .presentationBackground(WorkspacePalette.canvas)
+        .onChange(of: client.pairing) { _, phase in
+            if case .paired = phase { paired() }
+        }
+        .onChange(of: network.disconnectRevision) { _, _ in cancel() }
+        .accessibilityAction(.escape, cancel)
+        .background(EscapeKey(action: cancel))
+    }
+
+    private var header: some View {
+        Label(peer.label, systemImage: "desktopcomputer")
+            .font(.headline)
+            .foregroundStyle(WorkspacePalette.text)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var words: some View {
+        Text(CodeScanner.isSupported
+             ? "On your Mac, choose Pair Device in AppShare Network. Scan the QR code or enter the 12-digit code."
+             : "On your Mac, choose Pair Device in AppShare Network and enter the 12-digit code.")
+            .font(.footnote)
+            .foregroundStyle(WorkspacePalette.muted)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var scanner: some View {
+        CodeScanner(mode: .live, onLink: { _, _ in }, mac: peer.label, onEmbeddedLink: received)
+    }
+
+    private var codeField: some View {
+        TextField("Pairing code", text: $code, prompt: Text("12-digit code").foregroundStyle(WorkspacePalette.muted))
+            .font(.body.monospacedDigit())
+            .foregroundStyle(WorkspacePalette.text)
+            .textFieldStyle(.plain)
+            .keyboardType(PairingField.codeKeyboard)
+            .textContentType(.oneTimeCode)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .submitLabel(.go)
+            .onSubmit(pair)
+            .disabled(working)
+            .accessibilityLabel("Pairing code")
+            .focused($codeFocused)
+            .padding(.vertical, 8)
+            .frame(minHeight: AppShareDesign.MinTarget.ios)
+            .padding(.horizontal, 14)
+            .background {
+                RoundedRectangle(cornerRadius: AppShareDesign.Layout.controlRadius)
+                    .fill(WorkspacePalette.control)
+                    .contentShape(Rectangle())
+                    .onTapGesture { if !working { codeFocused = true } }
+                    .accessibilityHidden(true)
+            }
+            .onChange(of: code) { _, typed in
+                let grouped = PairingField.grouped(typed)
+                if grouped != typed { code = grouped }
+            }
+    }
+
+    @ViewBuilder private var status: some View {
+        switch client.pairing {
+        case .working(let text):
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small).tint(WorkspacePalette.muted)
+                Text(text)
+            }
+            .font(.footnote)
+            .foregroundStyle(WorkspacePalette.muted)
+            .accessibilityElement(children: .combine)
+        case .failed(let problem):
+            ProblemLine(text: problem.text)
+        default:
+            EmptyView()
+        }
+    }
+
+    private var actions: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: AppShareDesign.Space.lg) {
+                cancelButton
+                pairButton
+            }
+            VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+                pairButton
+                cancelButton
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var pairDisabled: Bool {
+        working || (scannedLink == nil && (scanning || code.isEmpty))
+    }
+
+    private var pairButton: some View {
+        Button(action: pair) {
+            Text("Pair")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(WorkspacePalette.actionInk)
+                .frame(minWidth: 2 * AppShareDesign.MinTarget.ios, minHeight: AppShareDesign.MinTarget.ios)
+                .padding(.horizontal, 12)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(WorkspacePalette.accent.opacity(pairDisabled ? 0.4 : 1)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(pairDisabled)
+        .keyboardShortcut(.defaultAction)
+    }
+
+    private var cancelButton: some View {
+        Button(action: cancel) {
+            Text("Cancel")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(WorkspacePalette.accent)
+                .frame(minWidth: AppShareDesign.MinTarget.ios, minHeight: AppShareDesign.MinTarget.ios, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(.cancelAction)
     }
 
     private var working: Bool {
@@ -391,19 +471,28 @@ private struct EmbeddedPairingForm: View {
     private func formAction(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .frame(maxWidth: .infinity, minHeight: AppShareDesign.MinTarget.ios, alignment: .leading)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(WorkspacePalette.accent)
+                .frame(minWidth: AppShareDesign.MinTarget.ios, minHeight: AppShareDesign.MinTarget.ios, alignment: .leading)
                 .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .disabled(working)
     }
 
     private func pair() {
         guard !working else { return }
+        codeFocused = false
         if let scannedLink {
             client.pairEmbedded(peer, link: scannedLink)
         } else if !scanning, !code.isEmpty {
             client.pairEmbedded(peer, code: code)
         }
+    }
+
+    private func cancel() {
+        client.cancelPairing()
+        close()
     }
 
     private func received(_ link: EmbeddedPairLink) {

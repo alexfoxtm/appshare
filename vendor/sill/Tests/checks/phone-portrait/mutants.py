@@ -100,6 +100,8 @@ MUTANTS = {
     "S3 what streams ignored (the Desktop and nothing with Larger Picture, as before 2026-10-15)": ("switchOn && streaming == .window", "switchOn"),
     "S4 the switch ignored while a window streams": ("switchOn && streaming == .window", "streaming == .window"),
     "S5 the rule turned around (the Desktop larger, a window not)": ("switchOn && streaming == .window", "switchOn && streaming != .window"),
+    # The regions' VoiceOver labels (issue #64).
+    "A1 the trackpad's label blanked": ('case .trackpad: "Trackpad"', 'case .trackpad: ""'),
 }
 caught = 0
 for name, (old, new) in MUTANTS.items():

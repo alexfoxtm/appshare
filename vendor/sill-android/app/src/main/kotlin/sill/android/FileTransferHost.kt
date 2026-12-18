@@ -43,7 +43,7 @@ internal class FileTransferHost(
     private val macName: () -> String,
     private val isForeground: () -> Boolean,
     private val isLocked: () -> Boolean,
-    private val tell: (String) -> Unit,
+    private val tell: (String) -> AlertDialog?,
     private val acceptsUpdate: (Session, FileTransfer.Offer) -> Boolean = { _, _ -> false },
     private val receivedUpdate: (Session, FileTransfer.Offer, File) -> Boolean = { _, _, _ -> false },
     private val updateOwns: (String) -> Boolean = { false },
@@ -64,9 +64,16 @@ internal class FileTransferHost(
         }
     }
 
+    private val restoredPickerPending =
+        savedInstanceState?.getBoolean(STATE_SAVE_PICKER_PENDING, false) == true
+    private val restoredFileName = savedInstanceState?.getString(STATE_SAVE_FILE_NAME)
+    private val restoredUnsavedFile =
+        savedInstanceState?.getBoolean(STATE_SAVE_UNSAVED_FILE, false) == true ||
+            restoredPickerPending || restoredFileName != null
+    private var saveLostAfterRecreation = restoredUnsavedFile
     private val state = FileReceiveSession()
     private val saveGuard = FileSaveGuard<Uri>(
-        restoredPickerPending = savedInstanceState?.getBoolean(STATE_SAVE_PICKER_PENDING, false) == true,
+        restoredPickerPending = restoredPickerPending,
     )
     private val stagingDir = File(activity.cacheDir, "file-transfer-staging")
     private val io = Executors.newSingleThreadExecutor { r ->
@@ -82,16 +89,44 @@ internal class FileTransferHost(
     var progressBanner: GalaxyTransferBanner? = null
         private set
     private var savePromptDialog: AlertDialog? = null
+    private var saveFailureDialog: AlertDialog? = null
     private var savingDialog: AlertDialog? = null
     private var timeoutTick: Runnable? = null
 
     init {
-        io.execute { wipeStagingDirectory() }
+        if (restoredUnsavedFile) {
+            // Keep the verified staging file across recreation. When the picker was open, report
+            // the lost save with its result; when File ready was showing, there is no result to wait for.
+            if (restoredPickerPending) {
+                // onSavePickerResult reports the loss when the picker returns.
+            } else {
+                saveLostAfterRecreation = false
+                main.post {
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        tell(unsavedAfterRecreationMessage())
+                    }
+                }
+            }
+        } else {
+            io.execute { wipeStagingDirectory() }
+        }
     }
 
     fun onSaveInstanceState(outState: Bundle) {
         if (saveGuard.pickerPending) {
             outState.putBoolean(STATE_SAVE_PICKER_PENDING, true)
+        }
+        val offer = when (val phase = state.phase) {
+            is FileReceiveSession.Phase.Verified -> phase.offer
+            is FileReceiveSession.Phase.Saving -> phase.offer
+            else -> null
+        }
+        if (offer != null) {
+            outState.putBoolean(STATE_SAVE_UNSAVED_FILE, true)
+            outState.putString(STATE_SAVE_FILE_NAME, offer.name)
+        } else if (saveLostAfterRecreation) {
+            outState.putBoolean(STATE_SAVE_UNSAVED_FILE, true)
+            restoredFileName?.let { outState.putString(STATE_SAVE_FILE_NAME, it) }
         }
     }
 
@@ -110,12 +145,17 @@ internal class FileTransferHost(
                 dismissAllDialogs()
             }
         }
+        // The session is gone: a pending failure message belongs to it. Close the message with
+        // its listener detached so it cannot reopen File ready for the ended session.
+        if (next == null) dismissSaveFailureDialog()
     }
 
     fun onResume() {
         val verified = state.phase as? FileReceiveSession.Phase.Verified ?: return
         if (updateOwns(verified.offer.id)) return
-        if (isForeground() && !activity.isFinishing && !activity.isDestroyed && savePromptDialog?.isShowing != true) {
+        if (isForeground() && !activity.isFinishing && !activity.isDestroyed &&
+            savePromptDialog?.isShowing != true && saveFailureDialog?.isShowing != true
+        ) {
             showSavePromptDialog(verified.offer)
         }
     }
@@ -172,6 +212,12 @@ internal class FileTransferHost(
             if (ownedPickerResult && resultCode == Activity.RESULT_OK && uri != null) {
                 deleteFailedDestinationAsync(uri)
             }
+            if (saveLostAfterRecreation) {
+                saveLostAfterRecreation = false
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    tell(unsavedAfterRecreationMessage())
+                }
+            }
             return
         }
         val offer = current.offer
@@ -226,7 +272,8 @@ internal class FileTransferHost(
                 saveGuard.markCopyFailedOnWorker(copy)
                 deleteFailedDestination(uri, destinationOpened = copy.destinationOpened)
             }
-            file.delete()
+            // A refused or failed copy keeps the verified file for Save… at another location.
+            if (!outcome.keepsVerifiedFile) file.delete()
             main.post {
                 when (outcome) {
                     FileSaveGuard.CopyOutcome.SUCCESS -> {
@@ -242,17 +289,30 @@ internal class FileTransferHost(
                     }
                 }
                 dismissSavingDialog()
+                val failureMessage = when (outcome) {
+                    FileSaveGuard.CopyOutcome.PROVIDER_REFUSED ->
+                        "The chosen location didn’t allow saving ${offer.name}."
+                    FileSaveGuard.CopyOutcome.IO_ERROR -> "Couldn’t save ${offer.name}."
+                    else -> null
+                }
+                if (outcome.keepsVerifiedFile && state.failSaving(offer.id)) {
+                    // Back to File ready: Save… retries another location, Discard deletes the file.
+                    // The message is its own dialog, so File ready waits until it is dismissed.
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        if (failureMessage != null) showSaveFailureThenPrompt(offer, failureMessage)
+                        else if (isForeground()) showSavePromptDialog(offer)
+                    }
+                    return@post
+                }
                 state.finishSaving(offer.id)
-                if (stagedFile == file) stagedFile = null
+                if (outcome.keepsVerifiedFile) discardStaging() else if (stagedFile == file) stagedFile = null
                 transferSession = null
                 if (!activity.isFinishing && !activity.isDestroyed) {
                     when (outcome) {
                         FileSaveGuard.CopyOutcome.SUCCESS ->
                             Toast.makeText(activity, "Saved ${offer.name}", Toast.LENGTH_SHORT).show()
-                        FileSaveGuard.CopyOutcome.PROVIDER_REFUSED ->
-                            tell("The chosen location didn’t allow saving ${offer.name}.")
-                        FileSaveGuard.CopyOutcome.IO_ERROR ->
-                            tell("Couldn’t save ${offer.name}.")
+                        FileSaveGuard.CopyOutcome.PROVIDER_REFUSED,
+                        FileSaveGuard.CopyOutcome.IO_ERROR -> failureMessage?.let(tell)
                         FileSaveGuard.CopyOutcome.CANCELLED -> Unit
                     }
                 }
@@ -261,6 +321,11 @@ internal class FileTransferHost(
     }
 
     fun shutdown() {
+        // Keep the verified file across any destroy while it is waiting to be saved or when a
+        // recreated host still has to report the lost save, not only configuration changes.
+        val keepStaging = state.phase is FileReceiveSession.Phase.Verified ||
+            state.phase is FileReceiveSession.Phase.Saving ||
+            saveLostAfterRecreation
         cancelTimeout()
         dismissAllDialogs()
         val uriToDelete = saveGuard.cancelActiveCopy()
@@ -273,7 +338,7 @@ internal class FileTransferHost(
                 activeWriter?.closeQuietly()
                 activeWriter = null
                 if (uriToDelete != null) deleteFailedDestination(uriToDelete, destinationOpened = true)
-                wipeStagingDirectory()
+                if (!keepStaging) wipeStagingDirectory()
             }
         } catch (_: Exception) {}
         io.shutdown()
@@ -504,6 +569,7 @@ internal class FileTransferHost(
     private fun cancelActiveByUser() {
         dismissOfferDialog()
         dismissProgressBanner()
+        dismissSaveFailureDialog()
         dismissSavePromptDialog()
         dismissSavingDialog()
         saveGuard.cancelActiveCopy()?.let { deleteFailedDestinationAsync(it, destinationOpened = true) }
@@ -809,6 +875,25 @@ internal class FileTransferHost(
         onProgressChanged()
     }
 
+    private fun showSaveFailureThenPrompt(offer: FileTransfer.Offer, message: String) {
+        val dialog = tell(message) ?: run {
+            if (isForeground()) showSavePromptDialog(offer)
+            return
+        }
+        saveFailureDialog = dialog
+        dialog.setOnDismissListener {
+            if (saveFailureDialog === dialog) saveFailureDialog = null
+            if (isForeground() && !activity.isFinishing && !activity.isDestroyed) showSavePromptDialog(offer)
+        }
+    }
+
+    private fun dismissSaveFailureDialog() {
+        val d = saveFailureDialog
+        saveFailureDialog = null
+        d?.setOnDismissListener(null)
+        d?.dismiss()
+    }
+
     private fun dismissSavePromptDialog() {
         val d = savePromptDialog
         savePromptDialog = null
@@ -825,6 +910,7 @@ internal class FileTransferHost(
     private fun dismissAllDialogs() {
         dismissOfferDialog()
         dismissProgressBanner()
+        dismissSaveFailureDialog()
         dismissSavePromptDialog()
         dismissSavingDialog()
     }
@@ -845,6 +931,11 @@ internal class FileTransferHost(
             topMargin = dp(top)
         }
 
+    private fun unsavedAfterRecreationMessage(): String {
+        val subject = restoredFileName?.takeIf { it.isNotBlank() } ?: "The file"
+        return "$subject wasn’t saved and needs to be sent again from ${macName()}."
+    }
+
     private fun hex(bytes: ByteArray): String {
         val chars = CharArray(bytes.size * 2)
         val digits = "0123456789abcdef"
@@ -858,5 +949,7 @@ internal class FileTransferHost(
 
     companion object {
         private const val STATE_SAVE_PICKER_PENDING = "appshare.fileTransfer.savePickerPending"
+        private const val STATE_SAVE_UNSAVED_FILE = "appshare.fileTransfer.unsavedFile"
+        private const val STATE_SAVE_FILE_NAME = "appshare.fileTransfer.saveFileName"
     }
 }

@@ -72,6 +72,19 @@ rule("client.pairLinkProblem" in connect and "problem.text" in connect,
 rule("client.pairLinkProblem" in stream and "problem.text" in stream
      and "AccessibilityNotification.Announcement(problem.text)" in stream,
      "the stream screen shows the pair link failure, spoken")
+app = function(connect, "private var app: some View")
+connected_problem = function(connect, "private var connectedPairLinkProblem")
+rule(".overlay" in app and "connectedPairLinkProblem" in app,
+     "the connected root carries the pair link failure",
+     "Full Screen Mirror, a locked Mac and the landing render views other than StreamScreen")
+rule("client.connected" in connected_problem and "client.pairLinkProblem" in connected_problem
+     and "problem.text" in connected_problem,
+     "a live session that is not StreamScreen shows the pair link failure")
+rule("AccessibilityNotification.Announcement(problem.text)" in connected_problem,
+     "the connected root speaks the pair link failure")
+rule("streamScreenShown" in connected_problem,
+     "the connected root leaves StreamScreen's own pair link failure to it",
+     "one message, announced once")
 rule("LinkConfirmation(link:" in connect and "LinkConfirmation(link:" in read("iOSClient/PairingOverlay.swift"),
      "a valid pair link still goes through LinkConfirmation")
 

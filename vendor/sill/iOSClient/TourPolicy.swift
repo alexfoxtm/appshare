@@ -210,6 +210,9 @@ struct TourMoment: Equatable {
     var voiceOver: Bool
     /// Release: always; Debug: only with `-SillTourState`.
     var enabled: Bool
+    /// The scoped session pill is open, so its Session controls anchor is there to point at.
+    /// A pill that tucked itself reports nothing; that is no reason to decide the tour against it.
+    var controls = true
 }
 
 enum TourReason: String, Equatable {
@@ -219,6 +222,25 @@ enum TourReason: String, Equatable {
     case used
     /// A touch still down, or something open, at the decision.
     case busy
+}
+
+/// Why the Settings tour rows cannot open now, in one sentence for the footnote and VoiceOver.
+enum TourBlock: Equatable {
+    /// The Mac is locked, unlocking, or off console: the stream's tour has no live picture to show.
+    case locked
+    /// A file from the Mac is offered, being received, ready, or being saved.
+    case fileTransfer
+    /// The scoped viewer or another session state is not ready for a card yet.
+    case other
+
+    /// One sentence saying why the row is unavailable now.
+    var sentence: String {
+        switch self {
+        case .locked: return "The tour isn’t available while the Mac is locked."
+        case .fileTransfer: return "The tour isn’t available while a file transfer from the Mac is in progress."
+        case .other: return "The tour isn’t available until this session is ready."
+        }
+    }
 }
 
 enum TourDecision: Equatable {
@@ -438,6 +460,10 @@ enum TourPolicy {
         if m.now < opens + beat { return .wait(until: opens + beat) }
         if m.touchesDown > 0 { return .pass(.busy) }
         if m.busy { return .pass(.busy) }
+        // The pill tucked itself before the picture: its Session controls anchor is not in the
+        // tree, so wait for the pill to be held open rather than marking the session decided
+        // (issue #156). A tap on the picture still counts as activity above and skips the tour.
+        if scoped && !m.controls { return .wait(until: nil) }
         return .show(list)
     }
 
@@ -728,8 +754,9 @@ enum TourPolicy {
     static func takeTourHint(device: String) -> String { "Walks through the Mac controls on this \(device)." }
     static let whatsNewTitle = "What’s New"
     static let whatsNewHint = "Shows recent AppShare controls and settings."
-    static func takeTourFootnote(device: String) -> String {
-        "Review the controls on this \(device) or see what’s new in AppShare."
+    static func takeTourFootnote(device: String, reason: String? = nil) -> String {
+        if let reason { return reason }
+        return "Review the controls on this \(device) or see what’s new in AppShare."
     }
 
     /// The title as VoiceOver reads it: its place in the run, when the run has more than one card.

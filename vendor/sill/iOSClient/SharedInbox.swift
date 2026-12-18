@@ -654,9 +654,18 @@ enum SharedInboxClient {
         let type: String?
     }
 
+    /// Why a share was refused. The ack stays one byte (`ready` 2 / `received` 1 / `rejected` 0): the
+    /// reason comes from the phase the `0` arrives in. A `0` before `ready` also covers a malformed
+    /// header from a foreign sender and the rare failure to create the batch folder, neither of which
+    /// can come from this extension's validated batch, so `.busy` is the reason a user can actually hit.
+    enum Refusal: Equatable, Sendable {
+        case busy          // `rejected` before `ready`: another share is still arriving
+        case notAccepted   // `rejected` after the files: no open AppShare session took them
+        case tooLarge      // refused locally: the header would exceed `SharedInbox.maxHeaderBytes`
+    }
     enum SendOutcome: Equatable, Sendable {
         case received
-        case rejected
+        case rejected(Refusal)
         case unreachable
     }
 
@@ -680,7 +689,7 @@ enum SharedInboxClient {
         )
         guard let headerBytes = try? JSONEncoder().encode(header),
               headerBytes.count <= SharedInbox.maxHeaderBytes else {
-            done(.rejected)
+            done(.rejected(.tooLarge))
             return {}
         }
         let headerFrame = withUnsafeBytes(of: UInt32(headerBytes.count).bigEndian) { Data($0) } + headerBytes
@@ -740,13 +749,13 @@ enum SharedInboxClient {
                                     finish(.unreachable); return
                                 }
                                 // The server can acknowledge a previously delivered batch without reading its bytes again.
-                                guard status == .ready else { finish(status == .received ? .received : .rejected); return }
+                                guard status == .ready else { finish(status == .received ? .received : .rejected(.busy)); return }
                                 sendFilesSequentially(files, index: 0, on: conn, watchdog: watchdog) { ok in
                                     guard ok else { finish(.unreachable); return }
                                     watchdog.bump(timeout: SharedInbox.clientProgressTimeout)
                                     receiveExactClient(from: conn, length: 1) { final in
                                         guard let byte = final?.first else { finish(.unreachable); return }
-                                        finish(byte == SharedInbox.AckStatus.received.rawValue ? .received : .rejected)
+                                        finish(byte == SharedInbox.AckStatus.received.rawValue ? .received : .rejected(.notAccepted))
                                     }
                                 }
                             }
