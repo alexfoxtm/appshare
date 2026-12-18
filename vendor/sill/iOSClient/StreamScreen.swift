@@ -884,11 +884,15 @@ struct StreamScreen: View {
             // A gesture cut short by a scene change never ends: put the transient UI away.
             if phase != .active {
                 modifiers = StreamModifiers()
-                scaleOpen = false; windowMenu = nil; windowPickerPresented = false; appleUpdatePresented = false
+                scaleOpen = false; windowMenu = nil
                 overlay.view?.discardPendingReturn()
                 overlay.view?.cancelFloatingScrub()
             }
             if phase == .background {
+                // Inactive is still on screen (Control Center, Notification Center): keep the
+                // sheets up there; a real background closes them.
+                windowPickerPresented = false
+                appleUpdatePresented = false
                 composerTarget = nil
                 client.closeMacTerminal(preserveVisibility: true)
             }
@@ -4032,7 +4036,7 @@ struct ScopedWindowPicker: View {
             if phase == .active {
                 loading = true
                 requestID = UUID()
-            } else {
+            } else if phase == .background {
                 client.closeWindowPicker()
             }
         }
