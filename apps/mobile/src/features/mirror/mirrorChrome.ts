@@ -84,6 +84,8 @@ export type MirrorChromeInput = {
    * leading edge, so the session bar starts after them.
    */
   readonly windowed?: boolean;
+  /** The session microphone takes a round slot in the horizontal bar. */
+  readonly microphone?: boolean;
 };
 
 export type MirrorChrome = {
@@ -142,6 +144,13 @@ const GALAXY_INSET = 12;
 export const WINDOW_BUTTONS_INSET = 64;
 /** The session bar's trailing margin inside a window. */
 export const WINDOW_TRAILING_MARGIN = 12;
+/** The compact row's tighter gap and the name-less pill's 44 pt hit target. */
+const COMPACT_CHROME_GAP = 2;
+const COMPACT_PILL_FLOOR = 44;
+/** The display pill's fixed parts: padding, avatar, gaps and chevron. */
+export const MIRROR_BAR_PILL_FIXED = 2 * 8 + 28 + 2 * 6 + 12;
+/** The narrowest display name worth drawing. */
+export const MIRROR_BAR_NAME_MIN = 64;
 
 // The spacer adds one gap, so each button costs its width plus one gap.
 export function galaxyTopBarSlots(width: number): number {
@@ -252,6 +261,83 @@ export function mirrorTopBarFit(options: {
     width - 2 * inset - roundTargets * round - pillFixed - (roundTargets + 1) * gap,
   );
   return { nameRoom, nameVisible: nameRoom >= nameMin, compact: nameRoom < nameMin };
+}
+
+export type MirrorTopBarRow = {
+  readonly compact: boolean;
+  readonly nameVisible: boolean;
+  /** Input is drawn; false folds it into More. */
+  readonly input: boolean;
+  /** The row's drawn width at the metrics it chose. */
+  readonly width: number;
+};
+
+/**
+ * The row the top bar draws. The regular metrics keep the name; when it no
+ * longer fits, the compact row tightens the gap and drops the name, but its
+ * pill cannot shrink below the 44 pt hit target. If that row is still wider
+ * than the bar, Input folds into More so Keyboard and More stay inside.
+ */
+export function mirrorTopBarRow(options: {
+  readonly width: number;
+  readonly inset: number;
+  readonly round: number;
+  readonly gap: number;
+  readonly pillFixed: number;
+  readonly nameMin: number;
+  readonly microphone: boolean;
+  readonly input: boolean;
+  readonly keyboard: boolean;
+  readonly help: boolean;
+}): MirrorTopBarRow {
+  const roundTargets = (input: boolean): number =>
+    1 +
+    (options.microphone ? 1 : 0) +
+    (input ? 1 : 0) +
+    (options.keyboard ? 1 : 0) +
+    (options.help ? 1 : 0) +
+    1;
+  const fit = (input: boolean) =>
+    mirrorTopBarFit({
+      width: options.width,
+      roundTargets: roundTargets(input),
+      round: options.round,
+      inset: options.inset,
+      pillFixed: options.pillFixed,
+      gap: options.gap,
+      nameMin: options.nameMin,
+    });
+  const regular = fit(options.input);
+  if (!regular.compact) {
+    const targets = roundTargets(options.input);
+    return {
+      compact: false,
+      nameVisible: regular.nameVisible,
+      input: options.input,
+      width:
+        2 * options.inset +
+        targets * options.round +
+        options.pillFixed +
+        (targets + 1) * options.gap,
+    };
+  }
+  const compactWidth = (input: boolean): number => {
+    const targets = roundTargets(input);
+    return (
+      2 * options.inset +
+      targets * options.round +
+      COMPACT_PILL_FLOOR +
+      (targets + 1) * COMPACT_CHROME_GAP
+    );
+  };
+  // Keep Input only when the compact row with it already fits.
+  const input = options.input && compactWidth(true) <= options.width;
+  return {
+    compact: true,
+    nameVisible: false,
+    input,
+    width: compactWidth(input),
+  };
 }
 
 /**
@@ -507,6 +593,22 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     inputMode = galaxyTopBarSlots(available) >= (keyboardInTopBar ? 5 : 4);
   } else {
     help = w >= 360;
+    // The regular row may already have dropped the name: measure the compact
+    // row too, and fold Input into More when even that is wider than the bar.
+    const row = mirrorTopBarRow({
+      width: barWidth,
+      // A scoped rect already carries the window's margins.
+      inset: windowedBar ? 0 : edgeInset,
+      round,
+      gap: CHROME_GAP,
+      pillFixed: MIRROR_BAR_PILL_FIXED,
+      nameMin: MIRROR_BAR_NAME_MIN,
+      microphone: input.microphone === true,
+      input: inputMode,
+      keyboard: keyboardInTopBar,
+      help,
+    });
+    inputMode = row.input;
   }
   const keyboardButton: MirrorRect | null = !keyboardDrawn
     ? null

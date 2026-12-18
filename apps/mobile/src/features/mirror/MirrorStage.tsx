@@ -544,6 +544,10 @@ export function MirrorStage(props: {
   // one, or once a start is admitted, it waits generically.
   const shareActive = session.share?.phase === "starting" || session.share?.phase === "sharing";
   const showChrome = props.active && actionable && !session.loading && !foreignMac;
+  // The phone microphone is offered only while the Mac publishes one; the
+  // button keeps its slot and is disabled when no live picture can send.
+  const micAudio = session.sources.screen.mirrorAudio;
+  const microphoneOffered = showChrome && micAudio !== undefined && micAudio.mic !== "unavailable";
   const chromeInput: MirrorChromeInput = {
     window: { width, height },
     safeArea: insets,
@@ -554,6 +558,7 @@ export function MirrorStage(props: {
     keyboardReservedHeight: keyboardReservedHeight,
     keysOpen,
     windowed,
+    microphone: microphoneOffered,
     // The stage observer's metrics once it reports, else the window's: the rail must use the safe
     // area and native limits it draws in. deriveMirrorChrome ignores a stale frame size.
     metrics,
@@ -612,11 +617,6 @@ export function MirrorStage(props: {
    * the grant or the fold; only the disabled state does.
    */
   const capsuleSlotFree = showChrome;
-  // The phone microphone is offered only while the Mac publishes one; the
-  // button keeps its slot and is disabled when no live picture can send.
-  const micAudio = session.sources.screen.mirrorAudio;
-  const microphoneOffered =
-    capsuleSlotFree && micAudio !== undefined && micAudio.mic !== "unavailable";
   /** The last publication's answer: a stop is a change from on, not fresh idle. */
   const microphoneState = useRef<MicrophoneState>(MICROPHONE_IDLE);
   const sessionMicrophone = buildMicrophoneControl({

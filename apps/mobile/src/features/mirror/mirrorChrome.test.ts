@@ -18,6 +18,7 @@ import {
   mirrorChromeDevice,
   mirrorHingeOpening,
   mirrorTopBarFit,
+  mirrorTopBarRow,
   restingChromeInput,
   type MirrorChromeInput,
 } from "./mirrorChrome.ts";
@@ -763,7 +764,11 @@ describe("windowed iPad session chrome (window buttons on the leading edge only)
     window: { width: number; height: number },
     safeArea: MirrorChromeInput["safeArea"],
     windowed: boolean,
-  ) => deriveMirrorChrome(base({ platform: "ios", window, safeArea, hinge: null, windowed }));
+    microphone = false,
+  ) =>
+    deriveMirrorChrome(
+      base({ platform: "ios", window, safeArea, hinge: null, windowed, microphone }),
+    );
 
   test("full screen keeps the plain safe area and its regular row", () => {
     const safeArea = { top: 24, bottom: 20, left: 0, right: 0 };
@@ -786,13 +791,29 @@ describe("windowed iPad session chrome (window buttons on the leading edge only)
     expect(chrome.topBar!.width).toBe(window.width - 64 - 12);
   });
 
-  test("a short window folds Keyboard into the bar and keeps it inside the trailing edge", () => {
-    const window = { width: 700, height: 430 };
-    const chrome = ipad(window, { top: 0, bottom: 8, left: 0, right: 0 }, true);
+  test("a short window folds Input into More and keeps the drawn row inside the bar", () => {
+    const window = { width: 320, height: 430 };
+    const chrome = ipad(window, { top: 0, bottom: 8, left: 0, right: 0 }, true, true);
     expect(chrome.keyboardInTopBar).toBe(true);
-    const button = chrome.keyboardButton!;
-    expect(button.x).toBeGreaterThanOrEqual(chrome.topBar!.x);
-    expect(button.x + button.width).toBeLessThanOrEqual(chrome.topBar!.x + chrome.topBar!.width);
+    expect(chrome.topBarHelp).toBe(false);
+    // Disconnect, the pill, the microphone, Input, Keyboard and More do not fit;
+    // Input folds into More before Keyboard takes its slot.
+    expect(chrome.topBarInput).toBe(false);
+    const row = mirrorTopBarRow({
+      width: chrome.topBar!.width,
+      inset: 0,
+      round: 44,
+      gap: 4,
+      pillFixed: 68,
+      nameMin: 64,
+      microphone: true,
+      input: true,
+      keyboard: true,
+      help: false,
+    });
+    expect(row.compact).toBe(true);
+    expect(row.input).toBe(false);
+    expect(row.width).toBeLessThanOrEqual(chrome.topBar!.width);
     expect(chrome.topBar!.x + chrome.topBar!.width).toBe(window.width - 12);
   });
 });

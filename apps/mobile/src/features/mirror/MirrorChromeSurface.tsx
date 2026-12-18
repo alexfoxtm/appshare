@@ -29,7 +29,12 @@ import {
   type DuoRailLayout,
 } from "../../lib/duoRail";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
-import { galaxyTopBarSlots, mirrorTopBarFit } from "./mirrorChrome.ts";
+import {
+  galaxyTopBarSlots,
+  mirrorTopBarFit,
+  MIRROR_BAR_NAME_MIN,
+  MIRROR_BAR_PILL_FIXED,
+} from "./mirrorChrome.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { useReduceMotion } from "./mirrorReduceMotion.ts";
 import { MirrorCommandStrip } from "./MirrorCommandStrip";
@@ -94,19 +99,6 @@ const BAR_INSET = Platform.OS === "ios" ? "px-4" : "px-3";
 const BAR_GAP = 4;
 const BAR_ROUND = Platform.OS === "android" ? 48 : 44;
 const BAR_EDGE = Platform.OS === "android" ? 12 : 16;
-
-/**
- * The display pill's fixed width: `px-2` on both sides, the 28 pt avatar, the
- * 12 pt chevron and the two 6 pt gaps between them. Only the name flexes.
- */
-const DISPLAY_PILL_FIXED = 2 * 8 + 28 + 2 * 6 + 12;
-
-/**
- * The narrowest name worth drawing: about eight letters, so a short name fits
- * whole and a long one still shows both ends. A portrait iPhone keeps its name;
- * a short landscape with every button in the bar drops it.
- */
-const MIRROR_BAR_NAME_MIN = 64;
 
 /**
  * Neon spec §6.1: the tonal circle both grammars rest on
@@ -405,7 +397,7 @@ export function MirrorTopBar(
     roundTargets,
     round: BAR_ROUND,
     inset: props.scoped === true ? 0 : BAR_EDGE,
-    pillFixed: DISPLAY_PILL_FIXED,
+    pillFixed: MIRROR_BAR_PILL_FIXED,
     gap: BAR_GAP,
     nameMin: MIRROR_BAR_NAME_MIN,
   });

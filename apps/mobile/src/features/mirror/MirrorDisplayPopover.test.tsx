@@ -522,6 +522,9 @@ vi.mock("react-native", () => {
       ...environment.window,
       fontScale: environment.fontScale,
     }),
+    Dimensions: {
+      get: () => ({ ...environment.window }),
+    },
     Pressable: ({
       accessibilityActions,
       accessibilityHint,
