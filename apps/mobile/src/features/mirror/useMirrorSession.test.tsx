@@ -2843,6 +2843,35 @@ it("reattaches the window a returning press shared instead of opening the choose
   await harness.dispose();
 });
 
+it("keeps a returning press resuming through a publication that is not the window list", async () => {
+  const harness = setup({ resume: true });
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "w1", app: "Notes", title: "Note" });
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+  expect(harness.api.windowRequests).toHaveLength(1);
+
+  // A queued screen-only publication can reach JS after the window request
+  // started. It is not the Mac's answer to that request.
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", emptySources);
+    await Promise.resolve();
+  });
+  expect(harness.latest().windowResuming).toBe(true);
+  expect(harness.latest().windowResumeNote).toBeNull();
+
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer));
+    await Promise.resolve();
+  });
+  expect(harness.api.choiceCalls).toEqual([{ offerId: "offer-1", choiceId: "w1" }]);
+  expect(harness.latest().windowResuming).toBe(false);
+  await harness.dispose();
+});
+
 it("says the share ended when a returning press no longer has its window", async () => {
   const harness = setup({ resume: true });
   await harness.ready();
@@ -2920,7 +2949,7 @@ it("ends a pending resume when the Mac denies the window list", async () => {
   await harness.dispose();
 });
 
-it("ends a pending resume when the window list goes away", async () => {
+it("keeps a pending resume through a rotated window list and attaches the next one", async () => {
   const harness = setup({ resume: true });
   await harness.ready();
   const memory = await import("./mirrorWindowMemory");
@@ -2938,12 +2967,21 @@ it("ends a pending resume when the window list goes away", async () => {
     await Promise.resolve();
   });
   expect(harness.latest().windowResuming).toBe(true);
+  // The offer rotates away before its replacement: that is not proof the
+  // window is gone, so the wait goes on instead of claiming the share ended.
   await act(async () => {
     harness.api.emit("onSourcesChanged", windowPickerSources);
     await Promise.resolve();
   });
+  expect(harness.latest().windowResuming).toBe(true);
+  expect(harness.latest().windowResumeNote).toBeNull();
+
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer));
+    await Promise.resolve();
+  });
+  expect(harness.api.choiceCalls).toEqual([{ offerId: "offer-1", choiceId: "w1" }]);
   expect(harness.latest().windowResuming).toBe(false);
-  expect(harness.latest().windowResumeNote).toBe("The share ended. Choose a window.");
   await harness.dispose();
 });
 

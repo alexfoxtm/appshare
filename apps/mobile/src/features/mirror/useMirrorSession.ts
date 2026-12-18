@@ -748,7 +748,6 @@ export function useMirrorSession(
     resumeWindowRef.current === null ? null : "pending",
   );
   const windowResumeSeenRef = useRef(false);
-  const windowResumeOfferSeenRef = useRef(false);
   const controlOpSeq = useRef(0);
   /** Fences keyboard settlements: only the newest operation may change state. */
   const keyboardOpRef = useRef(0);
@@ -2414,10 +2413,11 @@ export function useMirrorSession(
   );
 
   // A returning press attaches its own window again. The fresh offer is the
-  // existence check: one unique app-and-title row, with the choice id only as
-  // a tie-break. A denied or withdrawn offer ends the wait so the chooser can
-  // show its reason and retry; it is hidden only while the offer may still
-  // become ready.
+  // existence check: one unique app-and-title row. A denied offer, a closed
+  // connection or a ready list without that row ends the wait; a publication
+  // that is not the window request's answer never does, because a queued
+  // screen-only event can arrive after the request started. The Mac's own
+  // offer deadline bounds a wait whose ready list never comes.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the Mac's fresh window offer, which arrives outside React
   useEffect(() => {
     if (windowResume !== "pending") return;
@@ -2437,15 +2437,8 @@ export function useMirrorSession(
       return;
     }
     windowResumeSeenRef.current = true;
-    if (offer !== undefined) windowResumeOfferSeenRef.current = true;
     if (offer === undefined) {
-      // A live request may still publish its list. One that took the list
-      // away, or one that no longer offers a picker, is the end.
-      if (
-        windowResumeOfferSeenRef.current ||
-        (publication !== null && !hasWindowPicker(publication))
-      )
-        setWindowResume("ended");
+      if (snapshot.connection?.phase === "closed") setWindowResume("ended");
       return;
     }
     if (offer.phase === "denied") {
