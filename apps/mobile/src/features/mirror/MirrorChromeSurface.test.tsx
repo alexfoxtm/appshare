@@ -297,7 +297,6 @@ import { deriveMirrorChrome } from "./mirrorChrome.ts";
 import { themeColorContrastRatio } from "../../lib/mobileTheme";
 import {
   MirrorCornerButtons,
-  MirrorDuoRail,
   MirrorHelpPopover,
   MirrorKeyStrip,
   MirrorMenuChoiceRow,
@@ -315,7 +314,6 @@ import {
   MIRROR_CHROME_SELECTED_ROW,
   MIRROR_CHROME_TITLE,
 } from "./mirrorChromeTokens";
-import { resolveDuoRail } from "../../lib/duoRail";
 import {
   MICROPHONE_ARM,
   MICROPHONE_IDLE,
@@ -761,106 +759,6 @@ test("the horizontal top bar holds the full item set: a missing grant disables, 
   }
 });
 
-test("the Duo rail is a flush full-height edge panel, in rail order", async () => {
-  const layout = resolveDuoRail({
-    metrics: {
-      width: 900,
-      height: 1350,
-      safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
-    },
-    targetSize: 44,
-    footerSize: 44,
-  });
-  const screen = setup();
-  try {
-    await screen.mount(
-      <MirrorDuoRail
-        {...actions}
-        layout={layout}
-        keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
-      />,
-    );
-    const rail = screen.container.querySelector('[data-testid="mirror-chrome"]')!;
-    expect(rail.hasAttribute("data-glass")).toBe(true);
-    expect(screen.styleOf(rail)).toMatchObject({
-      position: "absolute",
-      left: 844,
-      top: 0,
-      width: 56,
-      height: 1350,
-      borderRadius: 0,
-      // Safe top and safe floor, less GlassSurface's 1 pt border.
-      paddingTop: 31,
-      paddingBottom: 19,
-      paddingRight: 0,
-    });
-    expect(screen.cls(rail)).toContain("border-l");
-    const labels = [...rail.querySelectorAll("button")].map((button) =>
-      button.getAttribute("aria-label"),
-    );
-    expect(labels).toEqual([
-      "Disconnect",
-      "Open display options",
-      "Gestures and help",
-      "More options",
-      "Show keyboard",
-    ]);
-    const exit = rail.querySelector('button[aria-label="Disconnect"]')!;
-    expect(screen.cls(exit)).toContain("bg-[#FF6961]/[0.16]");
-    expect(exit.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(destructiveTint);
-
-    // The native bar can clamp the confirmed lane off the band's axis. The
-    // column must follow it in either direction, in the scroller and the foot.
-    const laneCases = [
-      // The bar spans [903, 951]: the whole hit lane sits right of the 909 axis.
-      { left: 903, right: 0, center: 927, padding: [36, 0] },
-      // The bar ends at 915: the hit lane is clamped left of the 909 axis.
-      { left: 0, right: 36, center: 891, padding: [0, 36] },
-    ] as const;
-    for (const laneCase of laneCases) {
-      await screen.mount(
-        <MirrorDuoRail
-          {...actions}
-          layout={resolveDuoRail({
-            metrics: {
-              width: 951,
-              height: 669,
-              safeArea: { top: 60, bottom: 34, left: 0, right: 84 },
-              rightBarInsets: {
-                top: 60,
-                bottom: 0,
-                left: laneCase.left,
-                right: laneCase.right,
-              },
-            },
-            targetSize: 44,
-            footerSize: 44,
-          })}
-          keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
-        />,
-      );
-      const band = screen.container.querySelector('[data-testid="mirror-chrome"]')!;
-      // The 84 pt band is kept; only the column moves inside it.
-      expect(screen.styleOf(band)).toMatchObject({ left: 867, width: 84 });
-      const scroll = band.querySelector("[data-scroll]")!;
-      expect(scroll.getAttribute("data-pad-left")).toBe(String(laneCase.padding[0]));
-      expect(scroll.getAttribute("data-pad-right")).toBe(String(laneCase.padding[1]));
-      const foot = screen.styleOf(band.querySelector('[data-testid="mirror-rail-bottom"]'));
-      expect([foot.paddingLeft, foot.paddingRight]).toEqual(laneCase.padding);
-      // The centered content box lands on the confirmed center, not the axis.
-      const innerWidth = 84 - 2;
-      const contentCenter =
-        867 +
-        1 +
-        laneCase.padding[0] +
-        (innerWidth - laneCase.padding[0] - laneCase.padding[1]) / 2;
-      expect(contentCenter).toBe(laneCase.center);
-    }
-  } finally {
-    await screen.dispose();
-  }
-});
-
 test("corner buttons draw keyboard only until a clipboard capability exists", async () => {
   const screen = setup();
   try {
@@ -1146,36 +1044,9 @@ test("a cramped help sheet keeps its floor and asks the IME to drop", async () =
   }
 });
 
-test("the display item reads the current display as its value; open surfaces report expanded", async () => {
+test("the display item reads the current display as its value; an open surface reports expanded", async () => {
   const screen = setup();
   try {
-    await screen.mount(
-      <MirrorDuoRail
-        {...actions}
-        layout={resolveDuoRail({
-          metrics: {
-            width: 900,
-            height: 1350,
-            safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
-          },
-          targetSize: 44,
-        })}
-        keyboard={null}
-        displayOpen
-        overflowOpen
-      />,
-    );
-    expect(screen.button("Open display options").getAttribute("aria-valuetext")).toBe(
-      "Studio Display (2)",
-    );
-    expect(screen.button("Open display options").getAttribute("aria-expanded")).toBe("true");
-    expect(screen.button("More options").getAttribute("aria-expanded")).toBe("true");
-    expect(screen.button("Gestures and help").getAttribute("aria-expanded")).toBe("false");
-    // Every rail item is a 44 pt target.
-    for (const item of screen.container.querySelectorAll("button")) {
-      expect(item.getAttribute("data-class")).toContain("min-h-[44px]");
-    }
-
     await screen.mount(
       <MirrorTopBar
         {...actions}
@@ -1385,7 +1256,7 @@ test("the session microphone keeps one icon at any phone width and announces eac
       ["replaced", "Another phone took the microphone"],
     ] as const;
     for (const [notice, copy] of notices) {
-      state = { ...state, phase: "off", notice };
+      state = Object.assign({}, state, { phase: "off" as const, notice });
       await mountAt(390);
       expect(motion.announced.at(-1)).toBe(copy);
       const count = motion.announced.length;

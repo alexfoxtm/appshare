@@ -4,7 +4,7 @@
 /**
  * Regression pins for the Neon rail and menus (rail spec §3–§5): exact item set and order per
  * device grammar, one menu order on both platforms, grant gating that disables but never
- * removes, outside-tap dismissal claiming the touch once, and the Duo rail's flush geometry.
+ * removes, outside-tap dismissal claiming the touch once, and the system side bar's geometry.
  * Behaviour pins only; a red pin is a spec change needing sign-off or a real regression.
  */
 
@@ -170,16 +170,29 @@ vi.mock("../../components/ui/RowPressable", () => ({
   ),
 }));
 
-import {
-  MirrorDismissLayer,
-  MirrorDuoRail,
-  MirrorKeyStrip,
-  MirrorTopBar,
-} from "./MirrorChromeSurface";
+/** The system bar's items are UIKit bar buttons; here each one draws as a labelled button. */
+vi.mock("../../components/ui/Toolbar", () => ({
+  Toolbar: Object.assign((props: { readonly children?: ReactNode }) => <>{props.children}</>, {
+    Button: (props: {
+      readonly accessibilityLabel: string;
+      readonly disabled?: boolean;
+      readonly onPress?: () => void;
+    }) => (
+      <button
+        aria-label={props.accessibilityLabel}
+        disabled={props.disabled}
+        onClick={props.onPress}
+      />
+    ),
+  }),
+}));
+vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
+
+import { MirrorDismissLayer, MirrorKeyStrip, MirrorTopBar } from "./MirrorChromeSurface";
+import { MirrorSystemBar } from "./MirrorSystemBar";
 import { MirrorOverflowMenu } from "./MirrorOverflowMenu";
 import { MirrorOverflowMenu as MirrorOverflowMenuIos } from "./MirrorOverflowMenu.ios";
 import { deriveMirrorChrome } from "./mirrorChrome.ts";
-import { resolveDuoRail } from "../../lib/duoRail";
 
 const noop = () => {};
 
@@ -226,37 +239,28 @@ const fullInputMode = {
   disabled: false,
   onSelect: noop,
 };
-/** The shared resolution a full-height Mirror rail draws from. */
-const duoLayout = resolveDuoRail({
-  metrics: {
-    width: 900,
-    height: 1350,
-    safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
-  },
-  targetSize: 44,
-  footerSize: 44,
-});
 
 test("the rail keeps its exact item set and order per device grammar", async () => {
   const rows = [
     {
-      grammar: "duo right rail",
+      grammar: "system side bar",
       node: (
-        <MirrorDuoRail
+        <MirrorSystemBar
           {...railActions}
-          layout={duoLayout}
+          shown
+          microphone={null}
           keyboard={fullKeyboard}
           inputMode={fullInputMode}
         />
       ),
-      // X, Display, Direct Touch, Help, More, Keyboard (pinned at the foot).
+      // Disconnect leads at the top, the session actions follow, More is last.
       expected: [
         "Disconnect",
         "Open display options",
+        "Show keyboard",
         "Switch to Trackpad",
         "Gestures and help",
         "More options",
-        "Show keyboard",
       ],
     },
     {
@@ -615,9 +619,10 @@ test("without a grant Keyboard, Input and Keys disable but stay; a grant enables
   // Without a grant: every input surface is drawn, disabled, and refuses.
   const locked = await render(
     <>
-      <MirrorDuoRail
+      <MirrorSystemBar
         {...railActions}
-        layout={duoLayout}
+        shown
+        microphone={null}
         keyboard={{ checked: false, disabled: true, onToggle: onKeyboard }}
         inputMode={{ mode: "directTouch", disabled: true, onSelect: onInput }}
       />
@@ -631,7 +636,7 @@ test("without a grant Keyboard, Input and Keys disable but stay; a grant enables
     </>,
   );
   try {
-    // Present but disabled on the rail…
+    // Present but disabled on the bar…
     const keyboard = locked.button("Show keyboard")!;
     expect(keyboard.disabled).toBe(true);
     const railToggle = locked.button("Switch to Trackpad")!;
@@ -671,9 +676,10 @@ test("without a grant Keyboard, Input and Keys disable but stay; a grant enables
   // With a grant: the same elements enable and act.
   const granted = await render(
     <>
-      <MirrorDuoRail
+      <MirrorSystemBar
         {...railActions}
-        layout={duoLayout}
+        shown
+        microphone={null}
         keyboard={{ checked: false, disabled: false, onToggle: onKeyboard }}
         inputMode={{ mode: "directTouch", disabled: false, onSelect: onInput }}
       />
@@ -753,116 +759,55 @@ test("an outside tap closes the menu and sends no native input", async () => {
   }
 });
 
-test("the Duo rail stays flush right and full height in every posture", () => {
-  const safeArea = { top: 32, bottom: 20, left: 0, right: 0 };
+test("the system side bar keeps its column and the picture keeps off it and the fold", () => {
+  // The bar's column is part of the stage's own safe area; the left inset differs.
+  const stageSafe = { top: 32, bottom: 20, left: 12, right: 64 };
   const cases = [
-    {
-      posture: "duo landscape, narrow",
-      window: { width: 1200, height: 800 },
-      hingeX: 600,
-      keyboardReservedHeight: 0,
-      rail: { x: 1144, y: 0, width: 56, height: 800 },
-    },
-    {
-      posture: "duo landscape",
-      window: { width: 1350, height: 900 },
-      hingeX: 671,
-      keyboardReservedHeight: 0,
-      rail: { x: 1294, y: 0, width: 56, height: 900 },
-    },
-    {
-      posture: "duo small window",
-      window: { width: 841, height: 673 },
-      hingeX: 420,
-      keyboardReservedHeight: 0,
-      rail: { x: 785, y: 0, width: 56, height: 673 },
-    },
-    {
-      posture: "duo with the software keyboard up",
-      window: { width: 1350, height: 900 },
-      hingeX: 671,
-      keyboardReservedHeight: 400,
-      rail: { x: 1294, y: 0, width: 56, height: 900 },
-    },
+    { posture: "open landscape", window: { width: 1350, height: 900 }, fold: null, ime: 0 },
+    { posture: "small window", window: { width: 841, height: 673 }, fold: null, ime: 0 },
+    { posture: "book, fold active", window: { width: 1350, height: 900 }, fold: 671, ime: 0 },
+    { posture: "keyboard up", window: { width: 1350, height: 900 }, fold: null, ime: 400 },
   ];
   for (const entry of cases) {
+    const { width, height } = entry.window;
     const chrome = deriveMirrorChrome({
       window: entry.window,
-      safeArea,
+      safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
       platform: "ios",
-      hinge: {
-        orientation: "vertical",
-        bent: true,
-        rect: { x: entry.hingeX, y: 0, width: 8, height: entry.window.height },
-      },
-      keyboardReservedHeight: entry.keyboardReservedHeight,
+      hinge:
+        entry.fold === null
+          ? null
+          : {
+              orientation: "vertical",
+              bent: true,
+              rect: { x: entry.fold, y: 0, width: 8, height },
+            },
+      keyboardReservedHeight: entry.ime,
       metrics: {
         ...entry.window,
-        safeArea,
+        safeArea: stageSafe,
         hasHinge: true,
         horizontalSizeClass: "regular",
         verticalBarEdge: "right",
       },
     });
-    expect(chrome.device, entry.posture).toBe("duo");
-    expect(chrome.duoRail, entry.posture).toEqual(entry.rail);
-    // Flush right: the panel's right edge is the window's right edge…
-    expect(chrome.duoRail!.x + chrome.duoRail!.width, `${entry.posture} flush right`).toBe(
-      entry.window.width,
+    expect(chrome.vertical, entry.posture).toBe(true);
+    expect(chrome.topBar, entry.posture).toBeNull();
+    // Flush to the hardware edge, full height, as wide as the bar's inset.
+    expect(chrome.sideBar, entry.posture).toEqual({ x: width - 64, y: 0, width: 64, height });
+    // Each side is inset on its own: the left safe inset is not the bar's.
+    const right = chrome.content.x + chrome.content.width;
+    expect(right, `${entry.posture} picture edge`).toBeLessThanOrEqual(width - 64);
+    expect(chrome.content.x, `${entry.posture} leading`).toBeGreaterThanOrEqual(12);
+    if (entry.fold !== null) {
+      const clear = chrome.content.x >= entry.fold + 8 || right <= entry.fold;
+      expect(clear, `${entry.posture} off the fold`).toBe(true);
+    } else {
+      expect(chrome.content.x, entry.posture).toBe(12);
+      expect(right, entry.posture).toBe(width - 64);
+    }
+    expect(chrome.content.y + chrome.content.height, entry.posture).toBeLessThanOrEqual(
+      height - Math.max(20, entry.ime),
     );
-    // …full height: from the top of the window down to the bottom even behind the IME…
-    expect(chrome.duoRail!.y, `${entry.posture} top`).toBe(0);
-    expect(chrome.duoRail!.height, `${entry.posture} height`).toBe(entry.window.height);
-    // …and the picture fills everything left of it without overlap.
-    expect(chrome.content.x + chrome.content.width, `${entry.posture} picture edge`).toBe(
-      chrome.duoRail!.x,
-    );
-    const overlaps =
-      chrome.content.x < chrome.duoRail!.x + chrome.duoRail!.width &&
-      chrome.duoRail!.x < chrome.content.x + chrome.content.width &&
-      chrome.content.y < chrome.duoRail!.y + chrome.duoRail!.height &&
-      chrome.duoRail!.y < chrome.content.y + chrome.content.height;
-    expect(overlaps, `${entry.posture} no overlap`).toBe(false);
-  }
-});
-
-test("MirrorDuoRail draws the flush rect it is given", async () => {
-  const chrome = deriveMirrorChrome({
-    window: { width: 1350, height: 900 },
-    safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
-    platform: "ios",
-    hinge: {
-      orientation: "vertical",
-      bent: true,
-      rect: { x: 671, y: 0, width: 8, height: 900 },
-    },
-    keyboardReservedHeight: 0,
-    footerSize: 44,
-    metrics: {
-      width: 1350,
-      height: 900,
-      safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
-      hasHinge: true,
-      horizontalSizeClass: "regular",
-      verticalBarEdge: "right",
-    },
-  });
-  const view = await render(
-    <MirrorDuoRail {...railActions} layout={chrome.duoRailLayout!} keyboard={fullKeyboard} />,
-  );
-  try {
-    const rail = view.container.querySelector('[data-testid="mirror-chrome"]')!;
-    expect(JSON.parse(rail.getAttribute("data-style") ?? "{}")).toMatchObject({
-      position: "absolute",
-      left: 1294,
-      top: 0,
-      width: 56,
-      height: 900,
-      borderRadius: 0,
-      paddingTop: 31,
-      paddingBottom: 19,
-    });
-  } finally {
-    await view.dispose();
   }
 });

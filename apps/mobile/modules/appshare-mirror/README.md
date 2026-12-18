@@ -13,9 +13,10 @@ both. Spec: `t3-mirror-spec/interface.md` (§n below refer to it).
 - **Fit returns to zoom 1, centred, in one tap**, and changes this device's
   drawing only. Fit shows whenever `pictureReady && zoom > 1` — no threshold.
 - **A shared window starts at fit** whatever `startAt` says; the native side
-  holds that rule. A full-screen share may start at cover, or with `auto` (the
-  Galaxy) at cover only while the shapes are within 1.2 of each other. Fit
-  returns both to zoom 1.
+  holds that rule. A full-screen share may start at cover, or with `auto` at
+  cover only while the shapes are close: within 1.2 on the Galaxy, and within
+  1.12 on iOS (the first frame and the re-choice after a fold). Fit returns
+  both to zoom 1.
 - **Nothing here resizes a Mac window.** Kind 9 carries `width`, `height`,
   `localCursor`, `fps` only — never `scale`, `fitSharedWindow` or
   `virtualDesktopCustom` — and goes out only when the pane, the wanted rate

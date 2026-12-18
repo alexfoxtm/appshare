@@ -19,6 +19,8 @@ export interface NativeLayoutMetrics {
   readonly hasHinge?: boolean;
   /** UIKit's width class. Android has no metrics view and uses window size classes. */
   readonly horizontalSizeClass: "compact" | "regular";
+  /** Absent from binaries that predate it. */
+  readonly verticalSizeClass?: "compact" | "regular";
   readonly verticalBarEdge: "none" | "left" | "right";
   readonly safeArea: NativeLayoutInsets;
   readonly reservedRegions: ReadonlyArray<ReservedRegion>;

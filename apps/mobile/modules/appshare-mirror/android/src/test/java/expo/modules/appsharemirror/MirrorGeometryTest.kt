@@ -269,4 +269,5 @@ class MirrorGeometryTest {
     // A second release sends nothing.
     assertEquals(null, press.release(at(500, 500)))
   }
+
 }

@@ -151,12 +151,13 @@ function Probe(props: { readonly keyboardHeight?: number }) {
 // The react project compiles Platform.OS per test platform.
 const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
 
-test("only an iPhone with a hinge is a Duo", async () => {
+test("the hinge alone makes a Duo, whatever the idiom", async () => {
   for (const [isPad, metrics, expected] of [
     [false, { hasHinge: true }, !isAndroid],
     [false, { hasHinge: false }, false],
     [false, null, false],
-    [true, { hasHinge: true }, false],
+    [true, { hasHinge: true }, !isAndroid],
+    [true, { hasHinge: false }, false],
   ] as const) {
     env.platform = { OS: isAndroid ? "android" : "ios", isPad };
     env.metrics = metrics === null ? null : { ...metrics };

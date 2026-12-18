@@ -166,9 +166,12 @@ final class LANPairing {
             guard match else { return finish(.declined) }
             var proof: Data?
             if let pakeFinish { proof = pakeFinish.deviceProof }
+            let proofBytes = proof
             guard let frame = Self.request(PairCompareAnswer(
-                accepted: true, proof: proof.map(Base64URL.encode))), live() else { return finish(.failed) }
-            proof?.resetBytes(in: proof!.indices)
+                accepted: true, proof: proofBytes.map(Base64URL.encode))), live() else { return finish(.failed) }
+            // Read the range before wiping: passing proof's own indices into
+            // its mutating reset overlaps the two accesses to proof.
+            if let count = proof?.count { proof?.resetBytes(in: 0..<count) }
             phase = .answering
             mayHaveGranted = true
             ports.channel(owner, .sendAnswer(frame))
