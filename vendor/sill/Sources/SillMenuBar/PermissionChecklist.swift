@@ -36,7 +36,18 @@ struct PermissionChecklist: Equatable {
             }
         }
     }
-    enum ViewingStep { case discovery, capture, pair }
+    enum ViewingStep {
+        case discovery, capture, pair
+
+        /// The Permissions pane's header for this step.
+        var header: String {
+            switch self {
+            case .discovery: "Step 1 of 3 · Find this Mac"
+            case .capture: "Step 2 of 3 · Verify Screen Recording"
+            case .pair: "Step 3 of 3 · Connect your device"
+            }
+        }
+    }
     enum Automation: Equatable { case notRunning, checking, notAsked, denied, allowed, unavailable }
 
     var screenRecording = false

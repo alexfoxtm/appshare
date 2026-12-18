@@ -224,4 +224,31 @@ final class ScreenRecordingTests: XCTestCase {
         XCTAssertNil(PermissionsPane.grantAnnouncement(from: both, to: PermissionChecklist()),
                      "a revocation is not a grant")
     }
+
+    /// What the pane shows a second after a successful check ages out (issue #210): while macOS
+    /// still preflights true, the permission row keeps "Access granted" and the header keeps Step 3.
+    func testAnAgedOutGrantKeepsTheRowAndStepThreeWhilePreflightHolds() {
+        var gate = CaptureAccessGate()
+        let token = gate.beginProbe(explicit: true)
+        XCTAssertTrue(gate.finishProbe(.content(windows: 5), token: token, explicit: true, now: 0))
+        gate.setEligible(2, token: token)
+
+        // The pane reads it once a second; 16 s is past the gate's 15 s lifetime.
+        let aged = CaptureAccessGate.lifetime + 1
+        let readiness = gate.current(preflight: true, now: aged)
+        XCTAssertEqual(readiness, .ready(eligibleWindows: 2), "an aged-out ready stays verified")
+        XCTAssertEqual(readiness.title, "Access granted", "the row keeps Access granted")
+
+        var checklist = PermissionChecklist()
+        checklist.network = .discoverable
+        checklist.screenRecording = true
+        let step = checklist.viewingStep(captureVerified: readiness.accessGranted)
+        XCTAssertEqual(step, .pair, "the checklist keeps its third step")
+        XCTAssertEqual(step.header, "Step 3 of 3 · Connect your device", "the header keeps Step 3")
+
+        XCTAssertEqual(gate.current(preflight: false, now: aged), .unchecked,
+                       "preflight false still drops the aged-out grant")
+        XCTAssertEqual(checklist.viewingStep(captureVerified: false), .capture,
+                       "and the header goes back to Step 2")
+    }
 }

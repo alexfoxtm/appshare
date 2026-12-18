@@ -8003,11 +8003,12 @@ extension StreamCoordinator {
     // MARK: Capture readiness (CaptureAccessGate)
 
     /// What the Mac's panel and permission row show: `.checking` during an explicit query, an aged-out answer
-    /// as `.unchecked`, and `.unavailable(.locked)` while the Mac is locked.
+    /// as `.unchecked` unless preflight still grants (then it stays verified), and `.unavailable(.locked)`
+    /// while the Mac is locked.
     package var captureReadiness: CaptureReadiness {
         guard lockReading == .unlocked else { return .unavailable(.locked) }
         if captureGate.readiness == .checking { return .checking }
-        return captureGate.current(now: Self.captureNow())
+        return captureGate.current(preflight: CGPreflightScreenCaptureAccess(), now: Self.captureNow())
     }
 
     /// Preflight or a fresh live `.ready`, never over a fresh refusal; no ScreenCaptureKit call.
