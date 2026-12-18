@@ -157,9 +157,7 @@ import { FoldFadeView, useFoldTransition } from "./useFoldTransition";
 import { useMirrorPosture } from "./useMirrorPosture";
 import { useMirrorZoomAccess } from "./mirrorZoomAccess.ts";
 import { MirrorSystemBar } from "./MirrorSystemBar";
-import { MirrorZoomChip } from "./MirrorZoomChip";
 import { MirrorUpdate, useMirrorUpdate } from "./MirrorUpdate";
-import { deriveZoomChipRect } from "./mirrorZoomChipLayout.ts";
 import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
 import { useMirrorKeepAwake } from "./mirrorKeepAwake";
@@ -1198,17 +1196,6 @@ export function MirrorStage(props: {
   // Menus and dialogs leave it hidden, so the bar never blinks over a live picture.
   useMirrorImmersiveStatusBar(barsHidden);
   const controlsColumn = railChrome.vertical;
-  // The chip rides the picture slot's first free corner: the slot already
-  // clears the rail, bars and key row, and the planner adds the deck and fold.
-  const zoomChipRect =
-    // Below 1.05 it would read 1.0× while offering to fit.
-    showPicture && !chromeTucked && !waitingForWindow && !dropdownOpen && zoom.scale >= 1.05
-      ? deriveZoomChipRect({
-          picture: pictureRect,
-          hinge,
-          avoid: trackpadDeck !== null ? [trackpadDeck] : [],
-        })
-      : null;
 
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
   // A Galaxy fold page holds the controls: tucking would hand the crease to the picture.
@@ -2173,14 +2160,6 @@ export function MirrorStage(props: {
             />
           ) : null}
 
-          {zoomChipRect !== null ? (
-            <MirrorZoomChip
-              rect={zoomChipRect}
-              scale={zoom.scale}
-              onFit={() => selectZoomMode("fit")}
-            />
-          ) : null}
-
           {railChrome.keysStrip !== null && !textSelecting ? (
             <MirrorRegion region="modifierKeys">
               <MirrorKeyStrip
@@ -2247,6 +2226,7 @@ export function MirrorStage(props: {
               }
               scaling={{
                 mode: zoom.mode,
+                scale: zoom.scale,
                 fitLabel: zoom.fitLabel,
                 fillDisabled: !zoom.fillAvailable,
                 enabled: zoom.available,
@@ -2386,7 +2366,6 @@ export function MirrorStage(props: {
               inputDeck: trackpadDeck,
               rail: null,
             })}
-            zoom={zoomChipRect}
             bottom={height}
           />
         ) : null}

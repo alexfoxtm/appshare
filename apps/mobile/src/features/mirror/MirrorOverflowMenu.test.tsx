@@ -177,6 +177,7 @@ function fullProps(
     input: { mode: "touchpad", enabled: true, onChange: vi.fn() },
     scaling: {
       mode: "fit",
+      scale: 1,
       fitLabel: "Fit screen",
       fillDisabled: false,
       enabled: true,
@@ -300,6 +301,19 @@ function setup() {
     },
   };
 }
+
+it("shows the settled zoom level under Scaling and drops it at fit", async () => {
+  const ui = setup();
+  try {
+    await ui.render({ scaling: { ...fullProps().scaling, scale: 1.5 } });
+    expect(ui.text()).toContain("1.5×");
+    await ui.render({ scaling: { ...fullProps().scaling, scale: 1 } });
+    expect(ui.text()).not.toContain("1.0×");
+    expect(ui.text()).not.toContain("×");
+  } finally {
+    await ui.dispose();
+  }
+});
 
 it("draws every root row once, with Input, Scaling and Frame rate set in place", async () => {
   const ui = setup();
@@ -605,6 +619,7 @@ it("disables a row that cannot act and ignores its press", async () => {
     await ui.render({
       scaling: {
         mode: "fit",
+        scale: 1,
         fitLabel: "Fit window",
         fillDisabled: true,
         enabled: true,

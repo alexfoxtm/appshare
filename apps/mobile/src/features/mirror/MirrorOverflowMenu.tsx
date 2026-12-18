@@ -10,14 +10,15 @@ import type {
   QualityField,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { AppText } from "../../components/ui/AppText";
-import { MirrorMenuChoiceRow, MirrorMenuPanel, MirrorMenuRow } from "./MirrorChromeSurface";
-import type { MirrorRect } from "./mirrorLayout.ts";
-import { MirrorQualitySection } from "./MirrorQualitySection";
+import { useFormattingLocale } from "../../i18n/formattingLocale";
 import {
   MIRROR_MAX_STREAM_LONG_EDGE_CHOICES,
   type MirrorMaxStreamLongEdge,
 } from "../../lib/mirrorFrameRate";
 import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
+import { MirrorMenuChoiceRow, MirrorMenuPanel, MirrorMenuRow } from "./MirrorChromeSurface";
+import type { MirrorRect } from "./mirrorLayout.ts";
+import { MirrorQualitySection } from "./MirrorQualitySection";
 import { qualitySummary } from "./mirrorQuality.ts";
 
 export type MirrorMenuPage = "root" | "quality" | "spaces";
@@ -39,6 +40,8 @@ export function MirrorOverflowMenu(props: {
   };
   readonly scaling: {
     readonly mode: "fit" | "fill";
+    /** The settled magnification, for the level shown beside the choices. */
+    readonly scale: number;
     readonly fitLabel: string;
     readonly fillDisabled: boolean;
     readonly enabled: boolean;
@@ -93,6 +96,7 @@ export function MirrorOverflowMenu(props: {
 }) {
   const gt = useGT();
   const resolve = useMessages();
+  const locale = useFormattingLocale();
   const setPage = props.onPage;
   const page = props.page;
   const titles: Record<MirrorMenuPage, string> = {
@@ -104,6 +108,17 @@ export function MirrorOverflowMenu(props: {
   const frameRates = ["auto", 30, 60, 120] as const;
   const frameRateName = (value: (typeof frameRates)[number]) =>
     value === "auto" ? gt`Auto` : `${value} fps`;
+  // The level lives here instead of over the picture: one decimal in the
+  // locale's own digits and separator, and nothing to read at fit.
+  const scale = props.scaling.scale;
+  const zoomNote = !props.scaling.enabled
+    ? gt`Unavailable`
+    : scale >= 1.05
+      ? `${new Intl.NumberFormat(locale, {
+          minimumFractionDigits: 1,
+          maximumFractionDigits: 1,
+        }).format(scale)}×`
+      : null;
 
   // Android hardware Back is owned by the stage, which pops one submenu level
   // before closing the anchored surface.
@@ -278,7 +293,7 @@ export function MirrorOverflowMenu(props: {
             ]}
             selected={props.scaling.mode}
             disabled={!props.scaling.enabled}
-            note={!props.scaling.enabled ? gt`Unavailable` : null}
+            note={zoomNote}
             onSelect={props.scaling.onSelect}
           />
           {props.scaling.onReset ? (
