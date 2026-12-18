@@ -4763,7 +4763,8 @@ it("draws a bounded overflow menu in a short pane", async () => {
     expect(rect.x + rect.width).toBeLessThanOrEqual(844);
     expect(rect.y + rect.height).toBeLessThanOrEqual(390);
     expect(ui.button("Fill screen")).not.toBeNull();
-    expect(ui.button("Keys")).not.toBeNull();
+    // No key grant in this pane: the unavailable Keys row is absent, not dead.
+    expect(ui.button("Keys")).toBeNull();
   } finally {
     keyboard.visible = false;
     keyboard.height = 0;
@@ -4935,11 +4936,8 @@ it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async (
     const menu = ui.container.querySelector('[role="menu"]')!;
     expect(menu.getAttribute("data-class")).toContain("rounded-2xl");
     expect(menu.getAttribute("data-class")).toContain("bg-[#1C1C1E]");
-    // The IME-open Keys toggle is checked, so its row carries the tonal fill.
-    const keysRow = ui.button("Keys")!;
-    expect(keysRow.getAttribute("aria-checked")).toBe("true");
-    expect(keysRow.getAttribute("data-class")).toContain("bg-[#232B3D]");
-    expect(keysRow.getAttribute("data-class")).toContain("rounded-xl");
+    // No key grant here: the Keys row is absent rather than a dead row.
+    expect(ui.button("Keys")).toBeNull();
     // The key strip is one dark row owned by the command strip.
     const strip = ui.container.querySelector('[aria-label="Key row"]')!;
     expect(strip.getAttribute("data-class")).toContain("bg-[#141517]");

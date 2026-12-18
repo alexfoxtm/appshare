@@ -648,8 +648,8 @@ it("disables a row that cannot act and ignores its press", async () => {
     fill.click();
     expect(onSelect).not.toHaveBeenCalled();
     expect(ui.row("Reset zoom")).toBeNull();
-    expect(ui.row("Keys")!.disabled).toBe(true);
-    expect(ui.row("Keys")!.getAttribute("aria-valuetext")).toBe("Unavailable");
+    // No key control: the row is absent, never a dead leading "Unavailable".
+    expect(ui.row("Keys")).toBeNull();
   } finally {
     await ui.dispose();
   }
