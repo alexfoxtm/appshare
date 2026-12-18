@@ -248,8 +248,8 @@ check(f.ended, "a confirmed close still ends a loss")
 
 // MARK: Delivery, the granted list and input
 
-/// The picture source check: live only at the granted frame; off screen or unknown waits; a close,
-/// a move or a lost selection ends it.
+/// The picture source check: live only at the granted frame; off screen, unknown or moved while
+/// the frozen choice retires waits; only a close or a lost selection ends it.
 enum Source: Equatable, CustomStringConvertible {
     case live, waiting, windowClosed, ended
     var description: String {
@@ -264,7 +264,7 @@ enum Source: Equatable, CustomStringConvertible {
 func sourceState(_ p: Presence, frame: CGRect, selected: Bool = true) -> Source {
     guard selected else { return .ended }
     switch p {
-    case .live(let b): return b == frame ? .live : .ended
+    case .live(let b): return b == frame ? .live : .waiting
     case .offscreen, .unknown: return .waiting
     case .closed: return .windowClosed
     }
@@ -295,7 +295,7 @@ func input(_ p: Presence, frame: CGRect) -> (delivered: Bool, strokeEnded: Bool,
 
 let sourceRows: [(String, Presence, CGRect, Source)] = [
     ("on screen at its frame", .live(frame), frame, .live),
-    ("on screen, moved", .live(moved), frame, .ended),
+    ("on screen, moved", .live(moved), frame, .waiting),
     ("minimized, still listed", .offscreen(frame), frame, .waiting),
     ("minimized, no bounds", .offscreen(nil), frame, .waiting),
     ("a failed enumeration", .unknown, frame, .waiting),
@@ -361,6 +361,9 @@ check(watchSource?.contains("CatalogWindows.keepsSelectedWindow(presence)") == t
         && watchSource?.contains("share.captureResumePending") == true
         && watchSource?.contains("rebindScopedBounds(share)") == true,
       "the liveness watch keeps an off-screen or unknown window, resumes at its frame and rebinds a moved one")
+check(watchSource?.contains("pending != share.frame, share.publication.singleWindowID != nil") == true
+        && watchSource?.contains("self.retireMovedSingleWindow(share, presence: presence)") == true,
+      "a returning single window that moved retires its choice and keeps the device")
 
 let lossSource = body(coordinator, from: "let onUnavailable: ((WindowCapture.ScopedLoss) -> Void)? = scopedGeneration.map",
                       to: "let streamStart = ProcessInfo.processInfo.systemUptime")
@@ -374,7 +377,15 @@ check(singleLoss?.contains("CatalogWindows.keepsSelectedWindow(presence)") == tr
       "the single-window loss retries a still-open window and waits for an off-screen one")
 check(singleLoss?.contains("presence.liveBounds == share.frame") == true
         && singleLoss?.contains("resetViewerMode(share.publication.recipient, presence: presence)") == true,
-      "a moved, closed or refused single window still ends the frozen choice")
+      "a closed or refused single window still ends the frozen choice")
+check(singleLoss?.contains("self.retireMovedSingleWindow(share, presence: presence)") == true,
+      "a moved single window retires its choice through the kept-device path")
+let movedSingle = body(coordinator, from: "private func retireMovedSingleWindow(",
+                       to: "private func resetViewerMode(")
+check(movedSingle?.contains("keepingConnection: true)") == true
+        && movedSingle?.contains("self.note(note, owner: .picker(id))") == true
+        && movedSingle?.contains("publishPicker(id)") == true,
+      "a moved single window keeps the device, its note and the list that offers the window again")
 
 let publication = try! String(contentsOfFile: "Sources/SillHost/ScopedPublication.swift", encoding: .utf8)
 let endCapture = body(publication, from: "func endCapture(", to: "/// Stop delivery for a reserved generation")
@@ -512,6 +523,10 @@ check(refitSource?.contains("if presence == .closed { await scopedWindowDisappea
         && refitSource?.contains("else if now.liveBounds != nil { stopScopedShare(reason: \"refit.failed\"") == true,
       "the refit ends only a confirmed close, and still stops a live window whose fit failed")
 
+let frozenRebind = body(coordinator, from: "private func rebindScopedBounds(", to: "private func rebindBoundsOnce(")
+check(frozenRebind?.contains("retireMovedSingleWindow(share, presence: share.windowPresence())") == true
+      && frozenRebind?.contains("resetViewerMode(id)") == false,
+      "a moved frozen window is retired with the device kept, never reset")
 let rebindSource = body(coordinator, from: "private func rebindBoundsOnce(", to: "private func startScopedHardwareReturn(")
 check(rebindSource?.components(separatedBy: "if share.windowPresence() == .closed { await scopedWindowDisappeared(share) }").count == 3,
       "the bounds rebind ends only a confirmed close")
@@ -526,6 +541,9 @@ for (name, source) in [("generation 1", generation1), ("generation 2", generatio
     check(source?.contains("session.windowClosed(for: selection.id) ? .closed : share.windowPresence()") == true
           && source?.contains("self.resetViewerMode(id, presence: presence)") == true,
           "\(name)'s watch consumes the exact picture queue's close or its own presence")
+    check(source?.contains("if presence == .closed {") == true
+          && source?.contains("self.retireMovedSingleWindow(share, presence: presence)") == true,
+          "\(name)'s watch retires a moved window through the kept-device path")
     check(source?.contains("share.liveBounds() == share.frame") == false,
           "\(name)'s watch no longer reads an off-screen window as gone")
     check(source?.contains("if presence.liveBounds == nil {") == true
@@ -544,8 +562,9 @@ for (name, source) in [("generation 1", generation1), ("generation 2", generatio
 let pictureSource = section(server, from: "case .frame, .parameterSets:", to: "case .terminalSession where")
 check(pictureSource?.contains("case .windowClosed:\n                    return false") == true
       && coordinator.contains("case .closed: return .windowClosed")
+      && coordinator.contains("case .live(let bounds): return bounds == frame ? .live : .waiting")
       && coordinator.contains("closingNotice: presence == .closed ? .windowClosed : nil"),
-      "only a confirmed close gets a final notice; a moved window still cancels")
+      "only a confirmed close gets a final notice; a moved window waits instead of cancelling")
 check(server.contains("Self.closeWithGoodbye(Wire.encode(reason), on: connection, queue: queue, alreadyReceiving: true)")
       && server.contains("if !alreadyReceiving { drain() }"),
       "the registered client sends a FIN without a second socket reader")

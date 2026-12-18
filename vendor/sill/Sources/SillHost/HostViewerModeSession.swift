@@ -32,9 +32,10 @@ final class HostViewerModeSession: @unchecked Sendable {
     }
 
     /// What the granted picture's source is right now. `waiting` is temporary: the window is off
-    /// screen or the window server cannot be read, so no new picture or input passes, but the
-    /// grant, the selection and the connection stay. A confirmed close fences the source
-    /// until the watch retires the connection; other ends cancel immediately.
+    /// screen, the window server cannot be read, or it is live at another frame while the frozen
+    /// choice is retired, so no new picture or input passes, but the grant, the selection and the
+    /// connection stay. A confirmed close fences the source until the watch retires the
+    /// connection; other ends cancel immediately.
     enum SourceState: Equatable {
         case live
         case waiting
