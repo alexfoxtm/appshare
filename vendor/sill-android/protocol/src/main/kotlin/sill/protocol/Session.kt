@@ -1403,11 +1403,14 @@ class Session(
                 MacDock.parse(m.payload)?.let { listener.onMacDock(it) }
             }
             Kind.APP_ICON -> ImageBlob.icon(m.payload)?.let { listener.onAppIcon(it.first, it.second) }
-            Kind.APP_LIST -> (Json.parse(m.payload) as? List<*>)?.let { l ->
-                listener.onAppList(l.mapNotNull { e ->
-                    @Suppress("UNCHECKED_CAST") val a = e as? Map<String, Any?> ?: return@mapNotNull null
-                    AppInfo(a.str("name") ?: return@mapNotNull null, a.str("bundleID") ?: return@mapNotNull null)
-                })
+            Kind.APP_LIST -> {
+                val list = try { Json.parse(m.payload) as? List<*> } catch (_: Json.ParseError) { null }
+                list?.let { l ->
+                    listener.onAppList(l.mapNotNull { e ->
+                        @Suppress("UNCHECKED_CAST") val a = e as? Map<String, Any?> ?: return@mapNotNull null
+                        AppInfo(a.str("name") ?: return@mapNotNull null, a.str("bundleID") ?: return@mapNotNull null)
+                    })
+                }
             }
             Kind.PONG -> {
                 if (m.payload.size == 8) {
