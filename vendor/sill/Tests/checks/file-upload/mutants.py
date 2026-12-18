@@ -27,6 +27,9 @@ MUTANTS = [
     ("quarantine says it is not a download", HS,
      '"0081;\\(String(Int(Date().timeIntervalSince1970), radix: 16));AppShare;\\(UUID().uuidString)"',
      '"0080;\\(String(Int(Date().timeIntervalSince1970), radix: 16));AppShare;\\(UUID().uuidString)"'),
+    ("where-froms names another app", HS,
+     '["Received through AppShare"]',
+     '["Received through Sill"]'),
     ("a saved file stays private", HS,
      "guard fchmod(fd, 0o644) == 0 else { throw Failure.cantSave }",
      "guard fchmod(fd, 0o600) == 0 else { throw Failure.cantSave }"),
@@ -46,8 +49,8 @@ MUTANTS = [
      "current.st_dev == mine.st_dev, current.st_ino == mine.st_ino else { return EEXIST }",
      "current.st_dev == mine.st_dev, current.st_ino == mine.st_ino else { return 0 }"),
     ("a cancelled claim removes a swapped name", HS,
-     "guard fstatat(staging.fileDescriptor, aside, &current, AT_SYMLINK_NOFOLLOW) == 0,\n              current.st_dev == mine.st_dev, current.st_ino == mine.st_ino else {",
-     "guard fstatat(staging.fileDescriptor, aside, &current, AT_SYMLINK_NOFOLLOW) == 0,\n              true else {"),
+     "guard fstat(fd, &mine) == 0,\n              fstatat(staging.fileDescriptor, aside, &current, AT_SYMLINK_NOFOLLOW) == 0,\n              current.st_dev == mine.st_dev, current.st_ino == mine.st_ino else {",
+     "guard fstat(fd, &mine) == 0,\n              fstatat(staging.fileDescriptor, aside, &current, AT_SYMLINK_NOFOLLOW) == 0,\n              true else {"),
     ("the copy is not split across placement steps", HS,
      "guard let allowed = placing(.fill, { 0 }) else { removeIfOurs(name, fd); return nil }",
      "let allowed: Int32 = 0"),
@@ -76,6 +79,9 @@ MUTANTS = [
     ("a closed link still holds the lock", HR,
      "guard let at = lastEndedAt, let link = lastEndedOn, link.state == .ready else { return .init() }",
      "guard let at = lastEndedAt, let link = lastEndedOn, true else { return .init() }"),
+    ("a stale foreground places the file", HR,
+     "t.foreground.whileCurrent(placement)",
+     "Optional(placement())"),
     # AppleFileSender: drops, confirmation, socket identity and inactive receipts.
     ("a web link is offered as a file", AF,
      "?? (!hasLink && types.contains(.data) ? .data : nil)",
@@ -163,6 +169,17 @@ SEAMS = [
 ]
 
 
+def release_fat(work):
+    """A check that traps inside the FAT fixture never reaches its own detach. Free the mount, or
+    the mutant's temporary tree cannot be removed."""
+    mount = os.path.join(work, "fat-volume")
+    if not os.path.ismount(mount):
+        return
+    for arguments in (["detach", "-quiet", mount], ["detach", "-force", "-quiet", mount]):
+        if subprocess.run(["/usr/bin/hdiutil", *arguments], capture_output=True).returncode == 0:
+            return
+
+
 def build_and_run(root, t):
     sill = os.path.join(t, "sill")
     work = os.path.join(t, "work")
@@ -192,6 +209,8 @@ def build_and_run(root, t):
         run = subprocess.run([exe, work], capture_output=True, text=True, timeout=300, cwd=sill)
     except subprocess.TimeoutExpired:
         return -1, "timed out"
+    finally:
+        release_fat(work)
     return run.returncode, (run.stdout + run.stderr)
 
 
