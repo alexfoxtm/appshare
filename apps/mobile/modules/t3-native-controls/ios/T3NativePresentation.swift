@@ -114,12 +114,13 @@ func presentFileShare(
     )
   }
 
+  let traits = source?.traitCollection ?? presenter.traitCollection
   let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
   activity.title = title
-  activity.overrideUserInterfaceStyle = source?.traitCollection.userInterfaceStyle
-    ?? presenter.traitCollection.userInterfaceStyle
+  activity.overrideUserInterfaceStyle = traits.userInterfaceStyle
   activity.completionWithItemsHandler = { _, _, _, _ in promise.resolve(nil) }
-  if presenter.traitCollection.horizontalSizeClass == .regular {
+  // Regular width is a size class, not an iPad: anchor the popover wherever UIKit reports it.
+  if traits.horizontalSizeClass == .regular {
     activity.popoverPresentationController?.sourceView = origin
     activity.popoverPresentationController?.sourceRect = source?.bounds
       ?? CGRect(x: origin.bounds.midX, y: origin.bounds.midY, width: 1, height: 1)
