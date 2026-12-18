@@ -1,0 +1,5 @@
+# `scoped-header-pill`
+
+**Checks:** the windowed iPad header's horizontal layout (issue #141). The leading inset reserves 64 pt for the system window buttons on a windowed iPad and keeps 12 pt on full screen, while the trailing inset stays 12 pt. On a 320 pt Slide Over, a one-third Split View (341.3 and 344 pt) and other narrow windows the session pill switches to compact metrics (238 pt wide with no title, fitting the 244 pt content area of a 320 pt window with a 64 pt leading inset) so it clears the window buttons on the leading edge and Disconnect and the collapse handle end inside the trailing edge. Wide windows keep the 64 pt leading inset and the regular 42 pt buttons; full screen keeps 12 pt on both edges and the regular pill. The picker pill and title limits also fit the content width, and StreamScreen.swift and PillSessionMenu.swift are read as source text to check they use this layout.
+
+**Compiles:** `iOSClient/ScopedHeaderLayout.swift` with `Tests/checks/scoped-header-pill/main.swift`, as one module (`module.py`). `iOSClient/StreamScreen.swift` and `iOSClient/PillSessionMenu.swift` are read as source text, not compiled or built.
