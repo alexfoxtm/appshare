@@ -526,7 +526,11 @@ it("on the Duo the pairing form is one page, never a sheet across the fold", asy
   expect(card.style.height).toBe("669px");
   // The page is the modal, as the native sheet was.
   expect(harness.pageModal).toBe(true);
-
+  // The leading page never reaches the rail, so the header keeps its width.
+  expect(
+    page.container.querySelector<HTMLElement>('[data-testid="pair-environment-header"]')!.style
+      .marginRight,
+  ).toBe("0px");
   // The form is live in the page, and Close retires the request.
   expect(page.text()).toContain("Pair over Wi-Fi");
   await page.press("Close");
@@ -585,6 +589,11 @@ it("in the laptop pose the pairing page stays in the half above the fold", async
   expect(card.style.width).toBe("669px");
   // The keyboard has the lower page; nothing here reaches it.
   expect(card.style.height).toBe("455.5px");
+  // The page spans the window, so the header clears the full-height rail.
+  expect(
+    page.container.querySelector<HTMLElement>('[data-testid="pair-environment-header"]')!.style
+      .marginRight,
+  ).toBe("56px");
 });
 
 it("starts only the native local chooser on Find and retires its exact request on dismissal", async () => {

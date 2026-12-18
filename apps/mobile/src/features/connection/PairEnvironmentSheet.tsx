@@ -28,6 +28,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { useDuoEdgeRailInset } from "../../components/ui/DuoEdgeRail";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetOpenContext, SheetRetiredContext } from "../../components/ui/SheetOpenContext";
 import {
@@ -178,6 +179,7 @@ export function PairEnvironmentSheet(props: {
   const window = useWindowDimensions();
   const nativeMetrics = useNativeLayoutMetrics();
   const insets = useSafeAreaInsets();
+  const duoRailInset = useDuoEdgeRailInset();
   // The leading page is only abandoned when it cannot hold a readable card.
   const page = props.inline
     ? duoFoldPage({
@@ -187,6 +189,12 @@ export function PairEnvironmentSheet(props: {
       })
     : null;
   const pageMode = page !== null;
+  // The page can reach into the rail's band; the header has no safe area of its
+  // own, so it reserves the band only when it overlaps.
+  const railOverlap =
+    pageMode && duoRailInset > 0
+      ? Math.max(0, page.x + page.width - (window.width - duoRailInset))
+      : 0;
   const local = home.isHomePairingAvailable();
   const scanAvailable = canScanPairingCode();
   const scanPairingMutation = useAtomCommand(scanPairing, { reportFailure: false });
@@ -744,8 +752,12 @@ export function PairEnvironmentSheet(props: {
           style={{ left: page.x, top: page.y, width: page.width, height: page.height }}
         >
           <View
+            testID="pair-environment-header"
             className="flex-row items-center gap-2 bg-sheet-solid px-5"
-            style={{ paddingTop: insets.top + 6 }}
+            style={{
+              paddingTop: insets.top + 6,
+              marginRight: railOverlap > 0 ? duoRailInset : 0,
+            }}
           >
             <Text accessibilityRole="header" className="min-w-0 flex-1 font-t3-bold text-lg">
               {gt`Add Mac`}
