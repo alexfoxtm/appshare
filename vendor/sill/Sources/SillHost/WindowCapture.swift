@@ -740,8 +740,12 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     /// Switches the running stream between the shared window alone and its capture group (issue
-    /// #340), in place: updateContentFilter, then updateConfiguration for the crop and size. Both
-    /// are bounded; a failure leaves the caller to stop and restart.
+    /// #340), in place: updateContentFilter, then updateConfiguration for the crop and size.
+    ///
+    /// Both calls are bounded. A timeout halts the stream: the bound stops the wait, not the
+    /// ScreenCaptureKit call, so a late success could still apply the new filter at the old crop
+    /// (or the old filter at the new one). A framework error that applied nothing restores the
+    /// previous filter; one that cannot be undone halts the stream too.
     ///
     /// `sourceRect` is display-local points (nil for the window alone), `exactWindowList` says the
     /// filter names its windows, and `generation` gates the buffers that follow.
@@ -757,8 +761,13 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         // Before the request: any frame displayed up to here is the old picture.
         let cut = mach_absolute_time()
         let deadline = ContinuousClock.now + .seconds(2)
-        try await stream.boundedUpdate(until: deadline) { completion in
-            stream.updateContentFilter(filter, completionHandler: completion)
+        do {
+            try await stream.boundedUpdate(until: deadline) { completion in
+                stream.updateContentFilter(filter, completionHandler: completion)
+            }
+        } catch {
+            if (error as? ScopedCaptureUpdateFailure) == .timedOut { await halt(stream, scoped: scoped) }
+            throw error
         }
         let before = (width: config.width, height: config.height, sourceRect: config.sourceRect)
         let beforeChildWindows: Bool? = {
@@ -782,6 +791,12 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             config.height = before.height
             config.sourceRect = before.sourceRect
             if #available(macOS 14.2, *), let beforeChildWindows { config.includeChildWindows = beforeChildWindows }
+            // A timed-out update may still land: the framework call is not cancelled. The only safe
+            // state then is no stream at all.
+            if (configError as? ScopedCaptureUpdateFailure) == .timedOut {
+                await halt(stream, scoped: scoped)
+                throw configError
+            }
             var restored = false
             if let previousFilter {
                 do {
