@@ -47,7 +47,7 @@ import { ConnectionScrollView } from "./ConnectionScrollView";
 import { HomeDiscoverySection } from "./HomeDiscoverySection";
 import { PairingAnchor, isPairingAnchorTag, newMountToken } from "./PairingAnchor";
 import { PairingScanCard } from "./PairingScanCard";
-import { appSharePairingErrorText } from "./pairing";
+import { appSharePairingErrorText, isPairingPathToggleDisabled } from "./pairing";
 
 const isAppShareError = Schema.is(AppShareConnection.AppShareError);
 
@@ -186,6 +186,7 @@ export function PairEnvironmentSheet(props: {
   const [closing, setClosing] = useState(false);
   const [pending, setPending] = useState<PairingRoute | null>(null);
   const scanning = pending !== null;
+  const pathToggleDisabled = isPairingPathToggleDisabled({ pending, closing });
   const [error, setError] = useState<SheetError | null>(null);
   const [networkError, setNetworkError] = useState<SheetError | null>(null);
   const [access, setAccess] = useState(() => (local ? readLocalNetworkAccess() : "unknown"));
@@ -635,8 +636,8 @@ export function PairEnvironmentSheet(props: {
                 <Pressable
                   ref={findButton}
                   accessibilityRole="button"
-                  disabled={scanning || closing}
-                  accessibilityState={{ disabled: scanning || closing }}
+                  disabled={pathToggleDisabled}
+                  accessibilityState={{ disabled: pathToggleDisabled }}
                   onPress={() => offer("local")}
                   className="mt-1 min-h-[48px] justify-center rounded-full bg-primary px-6 active:opacity-70"
                 >
@@ -684,7 +685,7 @@ export function PairEnvironmentSheet(props: {
             ) : null}
             <PairingScanCard
               ref={scanButton}
-              disabled={scanning || closing || anchorTag === null}
+              disabled={pathToggleDisabled || anchorTag === null}
               onScanPress={() => offer("network")}
             />
           </View>

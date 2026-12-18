@@ -85,3 +85,16 @@ export function appSharePairingErrorText(code: string): string | null {
       return m(msg("Pairing didn't finish. Try again."));
   }
 }
+
+/**
+ * Whether the pairing path toggles (Find nearby Macs, Scan to connect) are
+ * disabled. They stay off for as long as a pairing is in progress, so a second
+ * path cannot be started or swapped in over a running one. Cancel is not a
+ * toggle and is never gated by this.
+ */
+export function isPairingPathToggleDisabled(state: {
+  readonly pending: "local" | "network" | null;
+  readonly closing: boolean;
+}): boolean {
+  return state.pending !== null || state.closing;
+}
