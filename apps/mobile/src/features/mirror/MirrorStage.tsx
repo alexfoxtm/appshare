@@ -35,6 +35,7 @@ import Constants from "expo-constants";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObserver";
+import { useAndroidWindowInsets } from "../../native/AndroidWindowInsets";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { mirrorFrameRateCap } from "../../lib/mirrorFrameRate";
@@ -165,6 +166,7 @@ import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
 import { useMirrorKeepAwake } from "./mirrorKeepAwake";
 import { mirrorFillBounds, mirrorGeometryKey, mirrorPictureRect } from "./mirrorImmersive.ts";
+import { mirrorInsetSources, resolveMirrorInsetPlan } from "./mirrorInsets.ts";
 import { useMirrorImmersiveStatusBar, useMirrorInsetHold } from "./useMirrorImmersive";
 
 /** How long a claimed IME hide gets to move the observed geometry. */
@@ -354,6 +356,18 @@ export function MirrorStage(props: {
   // A zero-height keyboard (hardware keyboard, empty accessory bar) needs no
   // rail pinned and blocks no tuck, so the accepted height is the visibility.
   const keyboardVisible = keyboardHeight > 0;
+  const androidWindowInsets = useAndroidWindowInsets();
+  // The window's sources, resolved edge by edge: the cutout stays on the side
+  // it sits on and the IME only raises the bottom. Without a native split
+  // report the merged safe-area hook is the bars.
+  const insetPlan = resolveMirrorInsetPlan({
+    windowHeight: height,
+    ...mirrorInsetSources({
+      native: androidWindowInsets.insets,
+      safeArea,
+      keyboardHeight: keyboardReservedHeight,
+    }),
+  });
   const readerEnabled = useScreenReaderEnabled();
   const screenReader = readerEnabled === true;
   const localNetworkAccess = useLocalNetworkAccess();
@@ -421,7 +435,7 @@ export function MirrorStage(props: {
   // hidden fact.
   const insetHold = useMirrorInsetHold({
     geometry: mirrorGeometryKey({ width, height, hinge }),
-    insets: safeArea,
+    insets: insetPlan.safeArea,
     metrics: reportedMetrics,
     barsHidden,
   });
@@ -2659,6 +2673,7 @@ export function MirrorStage(props: {
       <View collapsable={false} pointerEvents="none" className="absolute inset-0">
         <NativeLayoutObserver onChange={setLocalMetrics} />
         <AndroidHingeObserver onChange={(next) => setAndroidHinge(next)} />
+        {androidWindowInsets.observer}
       </View>
     </View>
   );

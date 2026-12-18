@@ -27,6 +27,16 @@ export type MirrorInsetSources = {
   readonly ime?: Partial<MirrorEdgeInsets> | undefined;
 };
 
+/** One edge's resolved value and the keyboard's own, kept apart. */
+export type MirrorInsetPlan = {
+  /** The window's safe area: system bars and cutout, never the IME. */
+  readonly safeArea: MirrorEdgeInsets;
+  /** The IME's edges as reported, kept separate from the safe area. */
+  readonly ime: MirrorEdgeInsets;
+  /** Where the IME band starts: the window less the bottom edge's largest source. */
+  readonly keyboardTop: number;
+};
+
 function edge(...sources: Array<number | undefined>): number {
   let max = 0;
   for (const source of sources) {
@@ -35,20 +45,44 @@ function edge(...sources: Array<number | undefined>): number {
   return Math.max(0, max);
 }
 
+function normalise(source: Partial<MirrorEdgeInsets> | undefined): MirrorEdgeInsets {
+  return {
+    top: edge(source?.top),
+    bottom: edge(source?.bottom),
+    left: edge(source?.left),
+    right: edge(source?.right),
+  };
+}
+
 /**
- * One safe area from the separate sources, each edge counted on its own. The
- * IME is not folded into the top, left or right, and the cutout is not folded
- * into the edge opposite the one it sits on.
+ * The safe area from the bars and the cutout, each edge counted on its own:
+ * the cutout never pads the edge opposite the one it sits on.
  */
 export function resolveMirrorInsets(sources: MirrorInsetSources): MirrorEdgeInsets {
-  const bars = sources.systemBars ?? NO_EDGE_INSETS;
-  const cutout = sources.displayCutout ?? NO_EDGE_INSETS;
-  const ime = sources.ime ?? NO_EDGE_INSETS;
+  const bars = normalise(sources.systemBars);
+  const cutout = normalise(sources.displayCutout);
   return {
     top: edge(bars.top, cutout.top),
-    bottom: edge(bars.bottom, cutout.bottom, ime.bottom),
-    left: edge(bars.left, cutout.left, ime.left),
-    right: edge(bars.right, cutout.right, ime.right),
+    bottom: edge(bars.bottom, cutout.bottom),
+    left: edge(bars.left, cutout.left),
+    right: edge(bars.right, cutout.right),
+  };
+}
+
+/**
+ * The whole plan: the safe area without the IME, the IME on its own, and the
+ * keyboard's top edge. The IME only ever raises the bottom, never the top or a
+ * side.
+ */
+export function resolveMirrorInsetPlan(
+  sources: MirrorInsetSources & { readonly windowHeight: number },
+): MirrorInsetPlan {
+  const safeArea = resolveMirrorInsets(sources);
+  const ime = normalise(sources.ime);
+  return {
+    safeArea,
+    ime,
+    keyboardTop: Math.max(0, sources.windowHeight - edge(safeArea.bottom, ime.bottom)),
   };
 }
 
@@ -62,9 +96,36 @@ export function resolvedKeyboardTop(input: {
   readonly safeArea: MirrorEdgeInsets;
   readonly keyboardHeight: number;
 }): number {
-  const bottom = resolveMirrorInsets({
-    systemBars: input.safeArea,
-    ime: { bottom: input.keyboardHeight },
-  }).bottom;
-  return Math.max(0, input.windowHeight - bottom);
+  return Math.max(0, input.windowHeight - edge(input.safeArea.bottom, input.keyboardHeight));
+}
+
+/**
+ * The sources the live stage passes to the resolver. A native split report
+ * keeps the bars and the cutout apart; without one the merged safe-area hook
+ * is the bars, and the cutout is simply not known separately.
+ */
+export function mirrorInsetSources(input: {
+  readonly native?: {
+    readonly systemBars: MirrorEdgeInsets;
+    readonly displayCutout: MirrorEdgeInsets;
+    readonly ime: MirrorEdgeInsets;
+    readonly imeVisible: boolean;
+  } | null;
+  readonly safeArea: MirrorEdgeInsets;
+  /** The keyboard hook's accepted height, which may settle before the native one. */
+  readonly keyboardHeight: number;
+}): MirrorInsetSources {
+  const native = input.native ?? null;
+  const nativeIme = native !== null && native.imeVisible ? native.ime : null;
+  const imeBottom = edge(nativeIme?.bottom, input.keyboardHeight);
+  return {
+    systemBars: native?.systemBars ?? input.safeArea,
+    ...(native !== null ? { displayCutout: native.displayCutout } : {}),
+    ime: {
+      top: edge(nativeIme?.top),
+      right: edge(nativeIme?.right),
+      bottom: imeBottom,
+      left: edge(nativeIme?.left),
+    },
+  };
 }

@@ -451,7 +451,15 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       owner: { width: w, height: h },
       // The column follows the system's reported bar edge, left or right.
       edge: verticalBarEdge === "left" ? "left" : "right",
-      ...(keyboard > 0 ? { keyboardTop: h - keyboard } : {}),
+      ...(keyboard > 0
+        ? {
+            keyboardTop: resolvedKeyboardTop({
+              windowHeight: h,
+              safeArea: safe,
+              keyboardHeight: keyboard,
+            }),
+          }
+        : {}),
       targetSize: DUO_RAIL_BUTTON_SIZE,
       ...(input.footerSize !== undefined ? { footerSize: input.footerSize } : {}),
       gap: DUO_RAIL_GAP,
@@ -477,8 +485,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     const keyStripHeight = android ? 48 : 44;
     let keysStrip: MirrorRect | null = null;
     let contentBottom = Math.min(
-      h - safe.bottom,
-      h - keyboard,
+      resolvedKeyboardTop({ windowHeight: h, safeArea: safe, keyboardHeight: keyboard }),
       hingeTop ?? Number.POSITIVE_INFINITY,
     );
     // Keyboard stays on the rail only when the strip clears the safe top.
