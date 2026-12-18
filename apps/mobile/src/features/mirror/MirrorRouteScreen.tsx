@@ -1,7 +1,14 @@
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import type { RouteProp } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { ActivityIndicator, AppState, Platform, View } from "react-native";
 
 import {
@@ -14,7 +21,13 @@ import { Button } from "../../components/ui/Button";
 import { consumeView, type HomeSelection } from "../connection/savedMacs";
 import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
 import { MirrorStage } from "./MirrorStage";
+import {
+  captureHeldMirrorSession,
+  clearHeldMirrorSession,
+  saveHeldMirrorSession,
+} from "./mirrorHeldSession";
 import { mirrorPresence, retiresMirrorOnAppState } from "./mirrorPresence";
+import { recallWindow } from "./mirrorWindowMemory";
 
 function subscribeToAppState(notify: () => void) {
   const subscription = AppState.addEventListener("change", notify);
@@ -52,7 +65,11 @@ export function MirrorRouteScreen(props: {
   // An iOS inactive is an interruption, not a blur: the press stays.
   const interrupted = Platform.OS === "ios" && !leaving && appState !== "active";
   const selection = props.route.params?.selection;
+  /** This press was admitted by the process Android ended, and is restored from saved state. */
+  const resumeFromDeath = props.route.params?.resume === true;
   const claimed = useRef<HomeSelection | null>(null);
+  /** The route was retired: a pause delivered after it must not save a hold again. */
+  const retired = useRef(false);
   /** The admitted press came back from a background; a new press clears it. */
   const [resumed, setResumed] = useState(false);
   const [admitted, admit] = useState<HomeSelection | null | undefined>(undefined);
@@ -108,7 +125,9 @@ export function MirrorRouteScreen(props: {
     }
     // The press was already consumed by an earlier admission: an iOS
     // background retired the stage, and coming back resumes the same press
-    // instead of asking for another one.
+    // instead of asking for another one. A press restored from saved state
+    // was consumed by the process that died, so it resumes the same way.
+    if (claimed.current === null && resumeFromDeath) claimed.current = selection;
     const resuming = claimed.current === selection;
     setResumed(resuming);
     if (resuming) {
@@ -121,8 +140,13 @@ export function MirrorRouteScreen(props: {
       claimed.current = selection;
     }
     let alive = true;
+    retired.current = false;
     const unsubscribe = subscribeToRouteInactive(() => {
       alive = false;
+      retired.current = true;
+      // The person left, or the Activity stopped: a held session is over,
+      // so a later launch must open the connect screen as usual.
+      void clearHeldMirrorSession();
       // A navigation blur forgets the press; an iOS background keeps it.
       if (retiresMirrorOnAppState(AppState.currentState, Platform.OS)) {
         admit(undefined);
@@ -145,8 +169,36 @@ export function MirrorRouteScreen(props: {
       alive = false;
       unsubscribe();
     };
-  }, [selection, isFocused, leaving, interrupted, isRouteActive, subscribeToRouteInactive]);
+  }, [
+    selection,
+    isFocused,
+    leaving,
+    interrupted,
+    isRouteActive,
+    subscribeToRouteInactive,
+    resumeFromDeath,
+  ]);
   /* oxlint-enable react/set-state-in-effect */
+
+  // Android can end a paused process while the Mac still holds the share.
+  // Save just enough to return; a real leave clears it above.
+  const admittedSelection = admitted === selection ? selection : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the held-session file in step with a paused process Android may end
+  useEffect(() => {
+    if (Platform.OS !== "android" || admittedSelection === null || appState === "active") return;
+    if (retired.current) return;
+    const window = recallWindow(admittedSelection.macId);
+    const held = captureHeldMirrorSession({
+      macId: admittedSelection.macId,
+      intent: admittedSelection.intent,
+      window:
+        window === null
+          ? null
+          : { choiceId: window.choiceId, app: window.app, title: window.title },
+      now: Date.now(),
+    });
+    if (held !== null) void saveHeldMirrorSession(held);
+  }, [admittedSelection, appState]);
 
   if (!selection || admitted !== selection) {
     return (

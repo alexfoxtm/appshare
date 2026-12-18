@@ -30,6 +30,12 @@ import { AsyncResult } from "effect/reactivity";
 
 import { isHomeMirrorAvailable } from "../../../modules/appshare-mirror/src/index.ts";
 import { isMacBusy, useMacBusy } from "../mirror/macBusy";
+import {
+  clearHeldMirrorSession,
+  heldMirrorSessionLive,
+  loadHeldMirrorSession,
+} from "../mirror/mirrorHeldSession";
+import { rememberWindow } from "../mirror/mirrorWindowMemory";
 import { isSendFilesAvailable } from "../send-files/sendFilesNative";
 import { beginSend } from "../send-files/sendFilesSelection";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -51,6 +57,7 @@ import { SavedMacActionsMenu, type SavedMacMenuAction } from "./SavedMacActionsM
 import { SetupChecklistSection } from "./SetupChecklistSection";
 import {
   beginView,
+  consumeView,
   deviceFavoriteKey,
   filterSavedMacRows,
   isOnlineNow,
@@ -1594,6 +1601,37 @@ export function SavedMacMirrorSection({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a refresh version asks native storage to be read again
   useLayoutEffect(refresh, [refresh, refreshVersion]);
+
+  // After a process death only this list can say which Mirror was left: one
+  // saved-state read per mount, resumed while the Mac's hold lasts. A normal
+  // exit already cleared it, so nothing redials then.
+  const heldChecked = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one saved-state read answers which Mirror a dead process left
+  useEffect(() => {
+    if (heldChecked.current || viewable !== true || snapshot?.status !== "ready" || !active()) {
+      return;
+    }
+    heldChecked.current = true;
+    void loadHeldMirrorSession().then((held) => {
+      if (held === null) return;
+      void clearHeldMirrorSession();
+      if (!heldMirrorSessionLive(held, Date.now()) || !active()) return;
+      const row = rows.find(
+        (candidate) => candidate.macId === held.macId && candidate.state === "saved",
+      );
+      if (row === undefined) return;
+      if (held.window !== null) {
+        rememberWindow(row.macId, {
+          id: held.window.choiceId,
+          app: held.window.app,
+          title: held.window.title,
+        });
+      }
+      const selection = beginView(row, held.intent);
+      consumeView(selection);
+      navigation.navigate("Mirror", { selection, resume: true });
+    });
+  }, [rows, snapshot, viewable, active, navigation]);
 
   const hasPeer = rows.some((row) => row.peer !== undefined);
 

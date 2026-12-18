@@ -24,6 +24,8 @@ const state = vi.hoisted(() => ({
   mounts: 0,
   unmounts: 0,
   consumeCalls: 0,
+  heldSaves: [] as Array<{ macId: string; intent?: string; deadline: number }>,
+  heldClears: 0,
   goBack: vi.fn(),
   texts: [] as string[],
   buttons: [] as Array<{ label: string; onPress: () => void }>,
@@ -109,6 +111,18 @@ vi.mock("./MirrorStage", async () => {
         };
       }, []);
       return null;
+    },
+  };
+});
+vi.mock("./mirrorHeldSession", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./mirrorHeldSession")>();
+  return {
+    ...actual,
+    saveHeldMirrorSession: async (held: (typeof state.heldSaves)[number]) => {
+      state.heldSaves.push(held);
+    },
+    clearHeldMirrorSession: async () => {
+      state.heldClears += 1;
     },
   };
 });
@@ -250,6 +264,8 @@ it("keeps the stage through an Android pause and retires on the Activity stop", 
   state.stageProps = null;
   state.mounts = 0;
   state.unmounts = 0;
+  state.heldSaves = [];
+  state.heldClears = 0;
   const document = { nodeType: 9, addEventListener() {}, removeEventListener() {} };
   const container = {
     nodeType: 1,
@@ -295,6 +311,11 @@ it("keeps the stage through an Android pause and retires on the Activity stop", 
     expect(state.stageProps?.foreground).toBe(true);
     expect(retire).not.toHaveBeenCalled();
     expect(state.unmounts).toBe(0);
+    // The Mac still holds the share, so the paused session is saved for a
+    // relaunch that Android may force.
+    expect(state.heldSaves).toHaveLength(1);
+    expect(state.heldSaves[0]).toMatchObject({ macId: "mac-1", intent: "screen" });
+    expect(state.heldClears).toBe(0);
 
     // The Activity stop is the real leave: the route un-admits and the stage
     // (with its authorized session) unmounts.
@@ -303,6 +324,8 @@ it("keeps the stage through an Android pause and retires on the Activity stop", 
     });
     expect(retire).toHaveBeenCalledOnce();
     expect(state.unmounts).toBe(1);
+    // A deliberate leave never redials on the next launch.
+    expect(state.heldClears).toBe(1);
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
@@ -399,5 +422,57 @@ it("resumes the same press after an iOS background instead of saying unavailable
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
     state.appState = "active";
+  }
+});
+
+it("admits a press restored after process death without consuming it again", async () => {
+  state.platform = "android";
+  state.appState = "active";
+  state.appListeners.clear();
+  state.activityListeners.clear();
+  state.navListeners = {};
+  state.mirrorAvailable = true;
+  state.stageProps = null;
+  state.mounts = 0;
+  state.unmounts = 0;
+  state.consumeCalls = 0;
+  const document = { nodeType: 9, addEventListener() {}, removeEventListener() {} };
+  const container = {
+    nodeType: 1,
+    tagName: "DIV",
+    namespaceURI: "http://www.w3.org/1999/xhtml",
+    ownerDocument: document,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  vi.stubGlobal("document", document);
+  vi.stubGlobal("window", { document, HTMLIFrameElement: EventTarget });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(container as unknown as HTMLElement);
+
+  try {
+    const { MirrorRouteScreen } = await import("./MirrorRouteScreen");
+    await act(async () => {
+      root.render(
+        createElement(MirrorRouteScreen, {
+          route: {
+            name: "Mirror",
+            key: "mirror-restored",
+            params: {
+              selection: { macId: "mac-1", revision: "r2", intent: "window" },
+              resume: true,
+            },
+          },
+        } as never),
+      );
+    });
+    // The saved-state press was consumed by the process that died: the
+    // restored route resumes it instead of asking for another one.
+    expect(state.consumeCalls).toBe(0);
+    expect(state.stageProps).not.toBeNull();
+    expect(state.mounts).toBe(1);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
   }
 });

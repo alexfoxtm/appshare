@@ -78,6 +78,16 @@ const harness = vi.hoisted(() => ({
   backHandlers: [] as Array<() => boolean>,
   /** The optional native module this build links; null is a build without it. */
   nativeModule: null as unknown,
+  /** The held Mirror a dead process left, read once by the list. */
+  held: null as null | {
+    macId: string;
+    intent: "screen" | "window";
+    window: { choiceId: string; app: string; title: string } | null;
+    startedAt: number;
+    deadline: number;
+  },
+  heldLive: true,
+  heldClears: 0,
 }));
 
 vi.mock("../../state/preferences", () => ({ saveMobilePreferences: {} }));
@@ -350,6 +360,13 @@ vi.mock("./savedMacsNative", () => ({
   },
 }));
 vi.mock("./terminalSelection", () => ({ launchTerminal: harness.launchTerminal }));
+vi.mock("../mirror/mirrorHeldSession", () => ({
+  heldMirrorSessionLive: () => harness.heldLive,
+  loadHeldMirrorSession: async () => harness.held,
+  clearHeldMirrorSession: async () => {
+    harness.heldClears += 1;
+  },
+}));
 vi.mock("./DeviceArtwork", async () => {
   const React = await import("react");
   return { DeviceArtwork: () => React.createElement("div", { "data-artwork": "true" }) };
@@ -482,6 +499,9 @@ afterEach(() => {
   harness.panHandlers = {};
   harness.touchHeld = false;
   harness.backHandlers = [];
+  harness.held = null;
+  harness.heldLive = true;
+  harness.heldClears = 0;
   vi.mocked(home.forgetHomeMac).mockReset();
   vi.mocked(confirm).mockReset();
 });
@@ -516,6 +536,57 @@ it("keeps the card press navigating on a phone", async () => {
   expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
     selection: expect.objectContaining({ macId: studio.macId, intent: "screen" }),
   });
+});
+
+it("resumes the Mirror a dead process left, once, while its hold lasts", async () => {
+  harness.rows = [studio];
+  harness.held = {
+    macId: studio.macId,
+    intent: "window",
+    window: { choiceId: "w1", app: "Safari", title: "Apple" },
+    startedAt: 1_000,
+    deadline: 301_000,
+  };
+  using section = await setup();
+
+  expect(harness.heldClears).toBe(1);
+  expect(harness.navigation.navigate).toHaveBeenCalledTimes(1);
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ macId: studio.macId, intent: "window" }),
+    resume: true,
+  });
+  expect(section.text()).toContain("Mac Studio");
+});
+
+it("never resumes a hold that ran out or a Mac that is gone", async () => {
+  harness.rows = [studio];
+  harness.heldLive = false;
+  harness.held = {
+    macId: studio.macId,
+    intent: "screen",
+    window: null,
+    startedAt: 1_000,
+    deadline: 301_000,
+  };
+  using expired = await setup();
+  expect(expired.text()).toContain("Mac Studio");
+  expect(harness.heldClears).toBe(1);
+  expect(harness.navigation.navigate).not.toHaveBeenCalled();
+
+  harness.heldLive = true;
+  harness.heldClears = 0;
+  harness.held = {
+    macId: mini.macId,
+    intent: "screen",
+    window: null,
+    startedAt: 1_000,
+    deadline: 301_000,
+  };
+  harness.rows = [studio];
+  using missing = await setup();
+  expect(missing.text()).toContain("Mac Studio");
+  expect(harness.heldClears).toBe(1);
+  expect(harness.navigation.navigate).not.toHaveBeenCalled();
 });
 
 it("shows one instruction and Add Mac immediately below Saved Macs when nothing is saved", async () => {

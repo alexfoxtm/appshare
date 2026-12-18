@@ -26,7 +26,11 @@ import {
 
 export type RootStackParamList = {
   Connections: { compose?: number } | undefined;
-  Mirror: { selection: HomeSelection };
+  /**
+   * `resume` marks the press restored after Android ended the process in the
+   * background: the stage reconnects instead of asking for a new press.
+   */
+  Mirror: { selection: HomeSelection; resume?: boolean };
   HomeTerminal: { selection: TerminalSelection };
   SendFiles: { selection: SendSelection };
   Files: undefined;
