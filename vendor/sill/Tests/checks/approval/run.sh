@@ -1,8 +1,11 @@
 #!/bin/bash
-# Approval codec, shared by Swift, C, and the PAM module. No mutants: the vectors are the oracle.
+# Approval codec, shared by Swift, C, and the PAM module. The vectors are the oracle.
+#   Tests/checks/approval/run.sh             compile and run the check
+#   Tests/checks/approval/run.sh --mutants   one-line mutants of the policy, the gate and the codec; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../common.sh
 source "$here/../common.sh"
+if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
 sdk="$(xcrun --sdk macosx --show-sdk-path)"
 xcrun swiftc -O -o "$out/approval-swift" \
     Sources/ApprovalCore/Approval.swift \
