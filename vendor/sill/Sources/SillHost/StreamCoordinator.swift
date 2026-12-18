@@ -12626,8 +12626,11 @@ extension StreamCoordinator {
                         self.note("The Mac couldn’t restart screen capture. Choose the window again to retry.",
                                   owner: .picker(id))
                     } else {
-                        // An app share keeps its Windows selection and its own note.
-                        self.note("The Mac couldn’t restart screen capture. Choose the app again to retry.", owner: .picker(id))
+                        // An app share keeps its Windows selection and its own note, on the Mac
+                        // and in the list the device reads: never the single-window reset.
+                        let text = "The Mac couldn’t restart screen capture. Choose the app again to retry."
+                        self.note(text, owner: .picker(id))
+                        self.viewerModes[id]?.retryNote(text)
                     }
                     self.publishPicker(id)
                 }
