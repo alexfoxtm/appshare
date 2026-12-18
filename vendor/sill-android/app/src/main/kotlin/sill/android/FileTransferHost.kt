@@ -700,8 +700,9 @@ internal class FileTransferHost(
         val dialog = AlertDialog.Builder(activity)
             .setTitle("File ready")
             .setView(ScrollView(activity).apply { addView(box) })
-            .setOnCancelListener { cancelActiveByUser() }
+            .setCancelable(false)
             .create()
+        dialog.setCanceledOnTouchOutside(false)
         savePromptDialog = dialog
         GalaxyChrome.show(dialog, sheet = true, anchor = activity.window.decorView, workspace = dialogPane)
     }

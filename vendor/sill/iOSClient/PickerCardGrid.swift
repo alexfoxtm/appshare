@@ -12,6 +12,8 @@ struct PickerCardGrid: View {
     let close: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.duoEnvironment) private var duoEnvironment
+    @ScaledMetric(relativeTo: .body) private var minimumPane: CGFloat = 280
     @State private var segment = PickerCardSegment.windows
     @State private var running: CatalogSnap?
     @State private var installed: CatalogSnap?
@@ -24,17 +26,31 @@ struct PickerCardGrid: View {
 
     var body: some View {
         GeometryReader { geometry in
+            let posture = DuoPosture.read(geometry, duoEnvironment)
+            let bounds = CGRect(origin: .zero, size: geometry.size)
+            // The grid is one scrolling column, so it never asks pickerLevels for the
+            // two-pane split (regularWidth: false); it only takes the page a fold leaves.
+            let levels = posture.pickerLevels(in: geometry.size, regularWidth: false,
+                                              headerHeight: headerHeight,
+                                              minimumHeight: inline ? 200 : 240,
+                                              minimumWidth: 2 * AppShareDesign.Layout.gutter + AppShareDesign.MinTarget.ios,
+                                              minimumPane: minimumPane,
+                                              gutter: AppShareDesign.Layout.gutter)
+            let page = PickerCardMetrics.page(in: bounds, fold: posture.info(in: geometry.size), levels: levels)
+            let width = max(0, page.width - PickerCardMetrics.pageInset * 2)
             VStack(alignment: .leading, spacing: 12) {
-                header
+                header(width: width)
                 if client.showsSharedWindowActions {
                     sharedActions
                 }
-                content(width: max(0, geometry.size.width - PickerCardMetrics.pageInset * 2))
+                content(width: width)
             }
             .padding(.horizontal, PickerCardMetrics.pageInset)
             .padding(.top, inline ? max(headerHeight, PickerCardMetrics.inlineHeaderClearance) : 12)
             .padding(.bottom, 12)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .frame(width: page.width, height: page.height, alignment: .top)
+            .clipped()
+            .position(x: page.midX, y: page.midY)
         }
         .background(Color.black.ignoresSafeArea())
         .foregroundStyle(Color.white.opacity(0.95))
@@ -54,7 +70,7 @@ struct PickerCardGrid: View {
         }
     }
 
-    private var header: some View {
+    private func header(width: CGFloat) -> some View {
         HStack(spacing: 12) {
             segmentSwitch
             if !inline {
@@ -69,6 +85,7 @@ struct PickerCardGrid: View {
             .frame(minWidth: 44, minHeight: 44)
             .accessibilityLabel(PickerCardBoard.refreshLabel)
         }
+        .frame(maxWidth: width, alignment: .leading)
     }
 
     private var segmentSwitch: some View {
@@ -90,7 +107,7 @@ struct PickerCardGrid: View {
         } label: {
             Text(title)
                 .font(.system(size: PickerCardMetrics.titlePointSize, weight: .semibold))
-                .frame(maxWidth: .infinity, minHeight: 36)
+                .frame(maxWidth: .infinity, minHeight: CGFloat(AppShareDesign.MinTarget.ios))
                 .foregroundStyle(Color.white.opacity(on ? 0.95 : 0.36))
                 .background(on ? Color(hex: 0x78A8FF).opacity(0.28) : Color.clear, in: Capsule())
         }
@@ -142,6 +159,8 @@ struct PickerCardGrid: View {
     }
 
     @ViewBuilder private func sectionView(_ section: PickerCardSection, width: CGFloat) -> some View {
+        let cardColumns = PickerCardMetrics.columns(for: width)
+        let rowColumns = PickerCardMetrics.rowColumns(for: width)
         VStack(alignment: .leading, spacing: 8) {
             if section.kind != .windows {
                 Text(section.title)
@@ -157,14 +176,14 @@ struct PickerCardGrid: View {
                     ForEach(runs(section.items, windows: windows)) { run in
                         switch run.kind {
                         case .cards(let items):
-                            LazyVGrid(columns: gridColumns(PickerCardMetrics.columns(for: width)),
+                            LazyVGrid(columns: gridColumns(cardColumns),
                                       spacing: PickerCardMetrics.gridGap) {
                                 ForEach(items) { item in
                                     windowCard(item, installedCatalog: section.kind == .allApps)
                                 }
                             }
                         case .rows(let items):
-                            LazyVGrid(columns: gridColumns(PickerCardMetrics.rowColumns(for: width)),
+                            LazyVGrid(columns: gridColumns(rowColumns),
                                       spacing: PickerCardMetrics.gridGap) {
                                 ForEach(items) { item in
                                     compactRow(item, installedCatalog: section.kind == .allApps)
@@ -175,6 +194,7 @@ struct PickerCardGrid: View {
                 }
             }
         }
+        .frame(maxWidth: width, alignment: .leading)
     }
 
     private func gridColumns(_ count: Int) -> [GridItem] {
