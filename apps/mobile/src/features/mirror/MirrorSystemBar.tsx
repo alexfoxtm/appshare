@@ -2,7 +2,8 @@
  * The Mirror session controls as the system's own navigation bar, for windows where UIKit
  * stands its bars on one edge (the iPhone Duo). UIKit places, spaces and folds the items:
  * Close leads at the top, then Display, Keyboard, Input mode, and More is last, so the
- * system's overflow grows from the bottom. Help lives in More, never a second bar glyph.
+ * system's overflow grows from the bottom. Match joins Display only while the Mac's aspect
+ * differs from the picture area's. Help lives in More, never a second bar glyph.
  */
 
 import { useGT } from "gt-react-native";
@@ -33,6 +34,11 @@ export function MirrorSystemBar(
     readonly inert?: boolean;
     readonly keyboard: MirrorKeyboardControl | null;
     readonly inputMode: MirrorInputModeToggle | null;
+    /**
+     * Match the Mac's display to this device, offered on the stage only when
+     * the Mac's aspect differs from the picture area's by more than 10%.
+     */
+    readonly match?: { readonly onPress: () => void } | null;
   },
 ) {
   const gt = useGT();
@@ -70,6 +76,14 @@ export function MirrorSystemBar(
               disabled={props.displayDisabled || inert}
               onPress={props.onOpenDisplay}
             />
+            {props.match ? (
+              <Toolbar.Button
+                icon="iphone"
+                accessibilityLabel={gt`Match this device`}
+                disabled={inert}
+                onPress={props.match.onPress}
+              />
+            ) : null}
             {keyboard ? (
               <Toolbar.Button
                 icon={keyboard.checked ? "keyboard.chevron.compact.down" : "keyboard"}

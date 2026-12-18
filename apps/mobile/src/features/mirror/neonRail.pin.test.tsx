@@ -309,6 +309,42 @@ test("the rail keeps its exact item set and order per device grammar", async () 
   }
 });
 
+test("the Match offer joins the system bar only when the stage offers it", async () => {
+  const onMatch = vi.fn();
+  const withMatch = await render(
+    <MirrorSystemBar
+      {...railActions}
+      shown
+      keyboard={fullKeyboard}
+      inputMode={fullInputMode}
+      match={{ onPress: onMatch }}
+    />,
+  );
+  try {
+    // Right after Display: the offer shares that display, it is not a mode.
+    expect(withMatch.labels()).toEqual([
+      "Disconnect",
+      "Open display options",
+      "Match this device",
+      "Show keyboard",
+      "Switch to Trackpad",
+      "More options",
+    ]);
+    await act(async () => withMatch.button("Match this device")!.click());
+    expect(onMatch).toHaveBeenCalledOnce();
+  } finally {
+    await withMatch.dispose();
+  }
+  const without = await render(
+    <MirrorSystemBar {...railActions} shown keyboard={fullKeyboard} inputMode={fullInputMode} />,
+  );
+  try {
+    expect(without.button("Match this device")).toBeNull();
+  } finally {
+    await without.dispose();
+  }
+});
+
 test("the system side bar is one trailing group with no spacer items", async () => {
   const view = await render(
     <MirrorSystemBar {...railActions} shown keyboard={fullKeyboard} inputMode={fullInputMode} />,
