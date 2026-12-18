@@ -149,11 +149,11 @@ const COMPACT_CHROME_GAP = 2;
 /** The display pill's fixed parts: padding, avatar, gaps and chevron. */
 export const MIRROR_BAR_PILL_FIXED = 2 * 8 + 28 + 2 * 6 + 12;
 /**
- * The name-less compact pill as drawn: px-1.5 padding, the 24 pt avatar, the
- * two gap-1 slots and the 12 pt chevron. It is wider than the 44 pt target, so
- * the row must measure this, not the hit target.
+ * The name-less compact pill as drawn: px-1.5 padding, the 24 pt avatar, one
+ * gap-1 slot (the name is not mounted) and the 12 pt chevron. It is wider than
+ * the 44 pt target, so the row must measure this, not the hit target.
  */
-export const MIRROR_BAR_COMPACT_PILL = 2 * 6 + 24 + 2 * 4 + 12;
+export const MIRROR_BAR_COMPACT_PILL = 2 * 6 + 24 + 4 + 12;
 /** The narrowest display name worth drawing. */
 export const MIRROR_BAR_NAME_MIN = 64;
 
@@ -280,7 +280,7 @@ export type MirrorTopBarRow = {
 /**
  * The row the top bar draws. The regular metrics keep the name; when it no
  * longer fits, the compact row tightens the gap and drops the name, but its
- * pill is still the drawn 56 pt. If that row is wider than the bar, Input
+ * pill is still the drawn 52 pt. If that row is wider than the bar, Input
  * folds into More before Keyboard gives up its slot.
  */
 export function mirrorTopBarRow(options: {

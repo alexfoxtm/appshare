@@ -813,23 +813,23 @@ describe("windowed iPad session chrome (window buttons on the leading edge only)
     });
     expect(row.compact).toBe(true);
     expect(row.input).toBe(false);
-    // Four round targets after Input folds, the 56 pt drawn pill and five gaps.
-    expect(row.width).toBe(4 * 44 + 56 + 5 * 2);
+    // Four round targets after Input folds, the 52 pt drawn pill and five gaps.
+    expect(row.width).toBe(4 * 44 + 52 + 5 * 2);
     expect(row.width).toBeLessThanOrEqual(chrome.topBar!.width);
     expect(chrome.topBar!.x + chrome.topBar!.width).toBe(window.width - 12);
   });
 
-  test("a 356 pt window folds Input: the drawn row is 288 pt in a 280 pt bar", () => {
+  test("a 356 pt window folds Input: the drawn row is 284 pt in a 280 pt bar", () => {
     const window = { width: 356, height: 430 };
     const chrome = ipad(window, { top: 0, bottom: 8, left: 0, right: 0 }, true, true);
     expect(chrome.topBar!.width).toBe(280);
     expect(chrome.keyboardInTopBar).toBe(true);
     expect(chrome.topBarHelp).toBe(false);
-    // Disconnect, the 56 pt pill, the microphone, Input, Keyboard and More:
-    // five round targets and six 2 pt gaps. This is 8 pt past the bar, so
+    // Disconnect, the 52 pt pill, the microphone, Input, Keyboard and More:
+    // five round targets and six 2 pt gaps. This is 4 pt past the bar, so
     // keeping Input (which fits if the pill is estimated at 44) is wrong.
-    const withInput = 5 * 44 + 56 + 6 * 2;
-    expect(withInput).toBe(288);
+    const withInput = 5 * 44 + 52 + 6 * 2;
+    expect(withInput).toBe(284);
     expect(withInput).toBeGreaterThan(chrome.topBar!.width);
     expect(chrome.topBarInput).toBe(false);
     const row = mirrorTopBarRow({
@@ -846,8 +846,20 @@ describe("windowed iPad session chrome (window buttons on the leading edge only)
     });
     expect(row.compact).toBe(true);
     expect(row.input).toBe(false);
-    expect(row.width).toBe(4 * 44 + 56 + 5 * 2);
+    expect(row.width).toBe(4 * 44 + 52 + 5 * 2);
     expect(row.width).toBeLessThanOrEqual(chrome.topBar!.width);
+  });
+
+  test("Input keeps its slot exactly when the compact row fits the bar", () => {
+    const at = (width: number, microphone = false) =>
+      ipad({ width, height: 430 }, { top: 0, bottom: 8, left: 0, right: 0 }, true, microphone);
+    // No microphone: Help is in the bar from 360, where the row with Input is
+    // exactly 284 pt. The old 56 pt pill measured 288 and wrongly folded it.
+    expect(at(360).topBarInput).toBe(true);
+    expect(at(363).topBarInput).toBe(true);
+    // With a microphone the row is 330 pt: the 330 pt bar at 406 keeps Input.
+    expect(at(406, true).topBarInput).toBe(true);
+    expect(at(405, true).topBarInput).toBe(false);
   });
 });
 
