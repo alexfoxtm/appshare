@@ -1473,13 +1473,13 @@ do {
           && labels.contains("Settings") && menu.contains(".tourTarget(.sessionControls)")
           && menu.contains("settings: settings") && stream.contains("settings: { setSettings(true) }")
           && stream.contains("takeTour: takeTour, whatsNew: showWhatsNew, tourAvailable: !tourUnavailable")
-          && about.contains("settingsHeading(\"About\")\n        tour\n            .disabled(!tourAvailable)")
+          && about.contains("settingsHeading(\"About\")\n        tour\n        versionLine")
           && settings.contains("action: takeTour") && settings.contains("action: whatsNew"),
           "shipping Session controls opens Settings with both active tour rows under About")
     check(pictureGate.contains("pairedMacIsCurrent") && pictureGate.contains("connection.state == .ready")
           && pictureGate.contains("grantedScope: scopedWindowSwitch") && pictureGate.contains("pictureScope: scopedPictureScope")
           && stream.contains("guard client.connection === connection, sameSession(session), client.active == source")
-          && stream.contains("scopedTourPicture == owner, !settingsOpen, !tourUnavailable, !sessionModalOpen")
+          && stream.contains("scopedTourPicture == owner, !settingsOpen, !stepUnavailable(step), !sessionModalOpen")
           && stream.contains("tourKeyboardAfter = !usesScopedViewer && keyboard"),
           "the live tour is tied to the paired frame and Settings replay cannot cross into a different share")
     check(!stream.contains("tourTargets[.sessionControls] == nil")
@@ -1528,9 +1528,12 @@ do {
           && replay.contains("overlay.update(takers: keyboardTakers)\n        overlay.setKeyboard(shown: false)\n        client.inputPaused = true\n        closeSettings(.tour)")
           && client.contains("guard !inputPaused, fileReceiver.export == nil else { return }"),
           "live replay claims the keyboard and disables stream input before Settings closes")
-    check(stream.contains("if fileReceiver.state != .idle || fileReceiver.export != nil { return true }\n        if usesScopedViewer")
+    check(stream.contains("if fileReceiver.state != .idle || fileReceiver.export != nil { return .fileTransfer }\n        if usesScopedViewer")
           && stream.contains("if fileReceiver.state != .idle, !sessionModalOpen, scenePhase == .active, !settingsOpen, client.lockWhy == nil")
-          && stream.contains("if unavailable {\n                cancelTourHandoff()\n                if tour != nil { endTour() }")
+          && stream.contains("if tourHandoffStep != .whatsNew { cancelTourHandoff() }")
+          && stream.contains("if let tour, tour.steps != [.whatsNew] { endTour() }")
+          && stream.contains("if tourHandoffStep == .whatsNew { cancelTourHandoff() }")
+          && stream.contains("if let tour, tour.steps == [.whatsNew] { endTour() }")
           && stream.contains("keyboardBeforeSettings && fileReceiver.state == .idle")
           && stream.contains("let canRestoreKeyboard = !usesScopedViewer && tourOwner == nil && !tourUnavailable"),
           "an incoming file interrupts a pending or visible tour in either viewer and suppresses software-keyboard restoration")

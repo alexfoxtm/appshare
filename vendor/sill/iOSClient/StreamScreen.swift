@@ -314,6 +314,8 @@ struct StreamScreen: View {
     /// The tour on screen, if any. While it shows the layouts take no touch and the keyboard is down.
     @State private var tour: TourRun? = nil
     @State private var tourHandoff: Task<Void, Never>?
+    /// Which Settings row started the handoff, so What's New survives a lock that blocks the tour.
+    @State private var tourHandoffStep: TourTopic?
     @State private var tourFileConsentID: UUID?
     @State private var tourOwner: ScopedTourPicture?
     /// Where the tour's targets are, as the layout on screen reports them.
@@ -802,6 +804,8 @@ struct StreamScreen: View {
                     HostSettingsPanel(client: client, close: { setSettings(false) }, disconnect: requestDisconnect,
                                       pairThisDevice: openPairingOverlay,
                                       takeTour: takeTour, whatsNew: showWhatsNew, tourAvailable: !tourUnavailable,
+                                      tourReason: tourUnavailableBlock?.sentence,
+                                      whatsNewAvailable: !whatsNewUnavailable,
                                       fullScreen: fullScreenRow, bottomInset: insets.bottom)
                         .transition(settingsTransition)
                         .zIndex(1)
@@ -1102,8 +1106,14 @@ struct StreamScreen: View {
         .onChange(of: client.connection.map(ObjectIdentifier.init)) { _, _ in cancelTourHandoff() }
         .onChange(of: tourUnavailable) { _, unavailable in
             if unavailable {
-                cancelTourHandoff()
-                if tour != nil { endTour() }
+                if tourHandoffStep != .whatsNew { cancelTourHandoff() }
+                if let tour, tour.steps != [.whatsNew] { endTour() }
+            }
+        }
+        .onChange(of: whatsNewUnavailable) { _, unavailable in
+            if unavailable {
+                if tourHandoffStep == .whatsNew { cancelTourHandoff() }
+                if let tour, tour.steps == [.whatsNew] { endTour() }
             }
         }
         .onChange(of: offeredFileID) { _, offer in
@@ -2166,14 +2176,35 @@ struct StreamScreen: View {
         tourPictureStart?.availableAt(scoped: usesScopedViewer, current: scopedTourPicture)
     }
 
-    private var tourUnavailable: Bool {
-        if fileReceiver.state != .idle || fileReceiver.export != nil { return true }
+    private var tourUnavailable: Bool { tourUnavailableBlock != nil }
+
+    /// Why the Settings tour rows are unavailable now. What's New only needs Settings, so the Mac's
+    /// lock blocks Take the Tour but leaves What's New available.
+    private var tourUnavailableBlock: TourBlock? {
+        if fileReceiver.state != .idle || fileReceiver.export != nil { return .fileTransfer }
         if usesScopedViewer {
-            return scopedTourPicture == nil || sessionModalOpen || client.macTerminal != nil
+            if scopedTourPicture == nil || sessionModalOpen || client.macTerminal != nil
                 || client.scopedSecureFocused || client.quitSharedAppConfirmationID != nil
-                || chrome != .shown
+                || chrome != .shown { return .other }
+            return nil
         }
-        return client.macLocked || client.lockShade != nil || client.lockView
+        return client.macLocked || client.lockShade != nil || client.lockView ? .locked : nil
+    }
+
+    /// A file from the Mac takes priority over every tour row, and the scoped viewer keeps its own
+    /// blocks. The Mac's lock does not block What's New, which only explains Settings.
+    private var whatsNewUnavailable: Bool {
+        if fileReceiver.state != .idle || fileReceiver.export != nil { return true }
+        if usesScopedViewer { return tourUnavailable }
+        return false
+    }
+
+    private func stepUnavailable(_ step: TourTopic?) -> Bool {
+        step == .whatsNew ? whatsNewUnavailable : tourUnavailable
+    }
+
+    private func runUnavailable(_ run: TourRun) -> Bool {
+        run.steps == [.whatsNew] ? whatsNewUnavailable : tourUnavailable
     }
 
     private var offeredFileID: UUID? {
@@ -2191,7 +2222,8 @@ struct StreamScreen: View {
 
     /// The tour gives way to pairing and lock UI.
     private var tourOnScreen: Bool {
-        tour != nil && tourOwner == scopedTourPicture && !overlayShown && !tourUnavailable
+        guard let tour else { return false }
+        return tourOwner == scopedTourPicture && !overlayShown && !runUnavailable(tour)
     }
 
     /// Whether the session a piece of the tour's delayed work began in (`client.connectedAt` then) is
@@ -2412,7 +2444,7 @@ struct StreamScreen: View {
     /// down, and so hardware keys stop reaching the Mac. `keyboardAfter` is whether it comes back at
     /// the end (Take the Tour: whether it was up before Settings opened).
     private func startTour(_ run: TourRun?, keyboardAfter: Bool? = nil) {
-        guard let run, !tourUnavailable, !overlayShown else { return }
+        guard let run, !runUnavailable(run), !overlayShown else { return }
         tourWait?.cancel()
         tourWait = nil
         if let layout = tourLayout { client.tourSession.offered.insert(layout) }
@@ -2482,7 +2514,7 @@ struct StreamScreen: View {
     }
 
     private func replayTour(from step: TourTopic? = nil) {
-        guard settingsOpen, !tourOwnsInput, !tourUnavailable, !sessionModalOpen else { return }
+        guard settingsOpen, !tourOwnsInput, !stepUnavailable(step), !sessionModalOpen else { return }
         let connection = client.connection
         let session = client.connectedAt
         let source = client.active
@@ -2494,15 +2526,17 @@ struct StreamScreen: View {
             scopedFieldKeyboard = false
         }
         tourLog(step == .whatsNew ? "What’s New" : "Take the Tour")
+        tourHandoffStep = step
         tourHandoff = Task { @MainActor in
             try? await Task.sleep(for: .seconds(reduceMotion ? 0.2 : SettingsPane.closeSeconds))
             guard !Task.isCancelled else { return }
             defer {
                 tourFileConsentID = tourFileClaim
                 tourHandoff = nil
+                tourHandoffStep = nil
             }
             guard client.connection === connection, sameSession(session), client.active == source,
-                  scopedTourPicture == owner, !settingsOpen, !tourUnavailable, !sessionModalOpen else { return }
+                  scopedTourPicture == owner, !settingsOpen, !stepUnavailable(step), !sessionModalOpen else { return }
             startTour(TourPolicy.replay(tourLayout ?? .landscape, voiceOver: tourVoiceOver,
                                         from: step, scoped: usesScopedViewer), keyboardAfter: keyboard)
         }
@@ -2518,6 +2552,7 @@ struct StreamScreen: View {
         tourFileConsentID = tourFileClaim
         tourHandoff?.cancel()
         tourHandoff = nil
+        tourHandoffStep = nil
     }
 
     /// What's New's Open Settings: its card is passed, as by Done, and Settings opens, the keyboard put back
