@@ -559,6 +559,15 @@ func run() async throws {
     require(cancelledSave, "a cancelled claim reported a save")
     require(cancelledKept == newcomer, "a cancelled claim removed a name that was no longer its own")
     print("PASS a volume without RENAME_EXCL saves, numbers a second file, keeps an incumbent, and never replaces or removes a name swapped in after the claim")
+    // AppShare makes its own default folder again when it is gone, but never a folder the person chose.
+    let defaultParent = root.appendingPathComponent("Downloads")
+    try fm.createDirectory(at: defaultParent, withIntermediateDirectories: true)
+    let madeDefault = defaultParent.appendingPathComponent("AppShare").path
+    require(HostFileStore.validate(madeDefault, defaultPath: madeDefault), "the default folder was not made")
+    require(fm.fileExists(atPath: madeDefault), "the default folder is missing after the look")
+    let chosenGone = root.appendingPathComponent("chosen-gone").path
+    require(!HostFileStore.validate(chosenGone, defaultPath: madeDefault) && !fm.fileExists(atPath: chosenGone),
+            "a chosen folder that is gone was accepted or made")
     let saveWords = FileTransfer.CancelReason.pathFailureSentence("cantSave")
     let roomWords = FileTransfer.CancelReason.pathFailureSentence("noRoom")
     require(saveWords != nil && roomWords != nil && FileTransfer.CancelReason.pathFailureSentence("hashMismatch") == nil,

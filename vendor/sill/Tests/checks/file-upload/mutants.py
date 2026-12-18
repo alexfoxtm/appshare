@@ -48,6 +48,12 @@ MUTANTS = [
     ("a cancelled claim removes a swapped name", HS,
      "current.st_dev == mine.st_dev, current.st_ino == mine.st_ino else { return }\n        unlinkat(directory.fileDescriptor, name, 0)",
      "current.st_dev == mine.st_dev, current.st_ino == mine.st_ino else { unlinkat(directory.fileDescriptor, name, 0); return }\n        unlinkat(directory.fileDescriptor, name, 0)"),
+    ("the default folder is never made", HS,
+     "if path == defaultPath, index == parts.count - 1 {",
+     "if false, index == parts.count - 1 {"),
+    ("a chosen folder is made", HS,
+     "if path == defaultPath, index == parts.count - 1 {",
+     "if index == parts.count - 1 {"),
     # HostFileReceiver: rows, admission, folder changes, verification and lock holds.
     ("a saved row is cleared by a disconnect", HR,
      "if case .receiving = status, (connection == nil || statusOwner == connection),",

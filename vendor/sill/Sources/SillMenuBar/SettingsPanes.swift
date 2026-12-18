@@ -943,7 +943,7 @@ struct PermissionsPane: View {
                 Text("2. Screen Recording · Access verified")
             } else {
                 Text("2. Screen Recording · \(readiness.title)")
-                if case .ready(0) = readiness {
+                if case .ready(.some(0)) = readiness {
                     Text("Access verified. Open a window to share and check again.")
                 } else if let detail = (preview == nil ? permissions.screenSetupDetail : nil) ?? readiness.detail {
                     Text(detail)
@@ -1193,7 +1193,9 @@ private struct ReceivedFilesSection: View {
                     panel.resolvesAliases = false
                     if panel.runModal() == .OK, let url = panel.url { choose(url.path) }
                 }
-                if folder != remote.defaultFileFolder { Button("Reset to Default") { choose(remote.defaultFileFolder) } }
+                // Available whenever it would change something, and whenever the folder cannot be
+                // used: then it is the button that tries to make the default folder again.
+                if folder != remote.defaultFileFolder || !usable { Button("Reset to Default") { choose(remote.defaultFileFolder) } }
                 if !folder.isEmpty {
                     Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
                 }
