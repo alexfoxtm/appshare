@@ -47,6 +47,9 @@ precondition(fence.subscription(for: a) == arm2 && fence.subscription(for: a) !=
 let keyArm1 = AudioKey.scopedApp(pid: 501, display: 1, name: "Fixture", grant: a, subscription: arm1)
 let keyArm2 = AudioKey.scopedApp(pid: 501, display: 1, name: "Fixture", grant: a, subscription: arm2)
 precondition(keyArm1 != keyArm2 && keyArm1 == AudioKey.scopedApp(pid: 501, display: 1, name: "Renamed", grant: a, subscription: arm1))
+precondition(keyArm1 != AudioKey.scopedApp(pid: 501, display: 1, name: "Fixture", grant: UUID(), subscription: arm1))
+precondition(keyArm1 != AudioKey.scopedApp(pid: 502, display: 1, name: "Fixture", grant: a, subscription: arm1))
+precondition(keyArm1 != AudioKey.scopedApp(pid: 501, display: 2, name: "Fixture", grant: a, subscription: arm1))
 precondition(keyArm1 != AudioKey.app(pid: 501, display: 1, name: "Fixture") && keyArm1 != .desktop)
 precondition(AudioSourceRule.decide(current: keyArm1, phase: .running, lastStartAt: 0, wanted: keyArm2, now: 1) == .start)
 precondition(AudioSourceRule.decide(current: keyArm1, phase: .running, lastStartAt: 0, wanted: keyArm1, now: 1) == .keep)
@@ -82,7 +85,11 @@ var format = AudioFormat(codec: AudioCodec.aacELD, sampleRate: 48_000, channels:
                          source: AudioFormat.sourceApp, app: "Fixture")
 format.grant = c.uuidString.lowercased()
 format.subscription = armC.uuidString.lowercased()
-let back = try! JSONDecoder().decode(AudioFormat.self, from: try! JSONEncoder().encode(format))
+let formatJSON = try! JSONEncoder().encode(format)
+let formatText = String(decoding: formatJSON, as: UTF8.self)
+precondition(formatText.contains("\"grant\":\"\(format.grant!)\"") &&
+             formatText.contains("\"subscription\":\"\(format.subscription!)\""))
+let back = try! JSONDecoder().decode(AudioFormat.self, from: formatJSON)
 precondition(back.grant == format.grant && back.subscription == format.subscription && back.epoch == 7)
 let old = try! JSONDecoder().decode(AudioFormat.self, from: Data("{}".utf8))
 precondition(old.grant == nil && old.subscription == nil)
@@ -100,11 +107,16 @@ print("Scoped app sound holds: capability, consent, listen per grant and arm, re
 // Primary Mirror audio approval belongs to one capture, independently of its control scope.
 let mirror = UUID(), epoch = UUID(), request = arm1.uuidString.lowercased()
 fence.prepare(.init(generation: mirror, recipient: recipient, clipboard: false, microphone: false, mirrorDisplay: 2))
-precondition(fence.bindCapture(epoch, generation: mirror) && fence.activateCapture(epoch, generation: mirror))
+precondition(fence.bindCapture(epoch, generation: mirror))
+precondition(!fence.setMirrorAudio(mic: true, request: request, generation: mirror, epoch: epoch)) // not live yet
+precondition(fence.activateCapture(epoch, generation: mirror))
+precondition(!fence.grant!.permits(.scopedAudioListen, from: recipient))  // no sound approved yet
 precondition(!fence.setListening(true, generation: mirror, subscription: arm1))
 precondition(!fence.setMirrorAudio(mic: true, request: request, generation: mirror, epoch: UUID()))
 precondition(fence.grant?.permits(.microphone, from: recipient) == false)
 precondition(fence.setMirrorAudio(mic: false, request: request, generation: mirror, epoch: epoch))
+precondition(fence.grant?.permits(.scopedAudioListen, from: recipient) == true)
+precondition(!fence.allows(.audio, to: recipient, generation: mirror))    // approved sound, not listening
 precondition(!fence.setListening(true, generation: mirror, subscription: arm2))
 precondition(fence.setListening(true, generation: mirror, subscription: arm1))
 precondition(fence.setMirrorAudio(mic: true, request: arm2.uuidString.lowercased(), generation: mirror, epoch: epoch))
@@ -112,9 +124,28 @@ precondition(fence.grant?.permits(.microphone, from: recipient) == true && fence
 precondition(fence.setMirrorAudio(mic: true, request: nil, generation: mirror, epoch: epoch))
 precondition(fence.grant?.permits(.microphone, from: recipient) == false && fence.allows(.audio, to: recipient, generation: mirror))
 precondition(fence.setMirrorAudio(mic: false, request: nil, generation: mirror, epoch: epoch))
-precondition(fence.listeningNow == nil && !fence.allows(.audio, to: recipient, generation: mirror))
+precondition(fence.listeningNow == nil && fence.grant?.appAudio == false && !fence.allows(.audio, to: recipient, generation: mirror))
 precondition(fence.allowsMirror(display: 2, generation: mirror, epoch: epoch, to: recipient))
 print("Mirror sound and microphone grants stay independent and end without ending the picture.")
+
+// A Mirror audio answer touches only its own approved capture, never an ordinary grant or an unapproved arm.
+let ordinary = ScopedPublication(), ordinaryGrant = UUID(), ordinaryEpoch = UUID()
+ordinary.prepare(.init(generation: ordinaryGrant, recipient: recipient, clipboard: false, microphone: false))
+precondition(ordinary.bindCapture(ordinaryEpoch, generation: ordinaryGrant) &&
+             ordinary.activateCapture(ordinaryEpoch, generation: ordinaryGrant))
+precondition(!ordinary.setMirrorAudio(mic: true, request: request, generation: ordinaryGrant, epoch: ordinaryEpoch))
+
+let soundless = ScopedPublication(), soundlessGrant = UUID(), soundlessEpoch = UUID()
+soundless.prepare(.init(generation: soundlessGrant, recipient: recipient, clipboard: false, microphone: false, appAudio: true, mirrorDisplay: 2))
+precondition(soundless.bindCapture(soundlessEpoch, generation: soundlessGrant) &&
+             soundless.activateCapture(soundlessEpoch, generation: soundlessGrant))
+precondition(!soundless.setListening(true, generation: soundlessGrant, subscription: arm1))
+
+let armless = ScopedPublication(), armlessGrant = UUID(), armlessEpoch = UUID()
+armless.prepare(.init(generation: armlessGrant, recipient: recipient, clipboard: false, microphone: true, mirrorDisplay: 2))
+precondition(armless.bindCapture(armlessEpoch, generation: armlessGrant) &&
+             armless.activateCapture(armlessEpoch, generation: armlessGrant))
+precondition(!armless.grant!.permits(.microphone, from: recipient))
 
 // Full Stop is different from Stop Control. The AX restore may block or submit an asynchronous move.
 let coordinator = try String(contentsOfFile: "Sources/SillHost/StreamCoordinator.swift", encoding: .utf8)
@@ -132,6 +163,7 @@ guard stop.contains("defer { restoreDesktop(for: id, retiring: matched) }"),
     exit(1)
 }
 precondition(fence.setMirrorInput(true, generation: mirror, epoch: epoch))
+precondition(fence.mirrorInputScope(for: recipient, generation: mirror) != nil)
 precondition(fence.setMirrorAudio(mic: false, request: request, generation: mirror, epoch: epoch))
 precondition(fence.setListening(true, generation: mirror, subscription: arm1))
 precondition(fence.setMirrorAudio(mic: true, request: request, generation: mirror, epoch: epoch))
@@ -148,6 +180,7 @@ precondition(fence.bindCapture(replacementEpoch, generation: replacement) &&
 for mic in [false, true] {
     precondition(!fence.setMirrorAudio(mic: mic, request: request, generation: mirror, epoch: epoch))
 }
+precondition(!fence.setMirrorAudio(mic: true, request: request, generation: mirror, epoch: replacementEpoch)) // old grant, current capture
 precondition(!fence.revoke(mirror) && fence.grant?.microphone == false && fence.grant?.appAudio == false)
 precondition(fence.allowsMirror(display: 2, generation: replacement, epoch: replacementEpoch, to: recipient))
 print("Full Mirror Stop fences picture, input, audio and mic. Late answers leave the replacement alone.")
