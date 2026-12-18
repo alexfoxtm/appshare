@@ -3429,14 +3429,14 @@ it("draws one keyboard control and keeps it reachable while the IME is open", as
     expect(keyboardButtons(duo)).toHaveLength(1);
     expect(keyboardButtons(duo)[0]!.getAttribute("aria-label")).toBe("Hide keyboard");
     if (!isAndroid) {
-      // Upright, the Duo draws the horizontal strip: the key strip owns the one
-      // Hide action, and the bar has no second Keyboard item.
+      // Upright, the Duo draws the horizontal strip: the bar keeps the one
+      // Keyboard toggle, and the strip beside the fold holds keys only.
       const bar = duo.controls()!;
       const labels = [...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
       expect(labels).toContain("Switch to Trackpad");
-      expect(labels).not.toContain("Hide keyboard");
+      expect(labels).toContain("Hide keyboard");
       const strip = duo.container.querySelector('[aria-label="Key row"]')!;
-      expect(strip.querySelector('button[aria-label="Hide keyboard"]')).not.toBeNull();
+      expect(strip.querySelector('button[aria-label="Hide keyboard"]')).toBeNull();
     }
   } finally {
     keyboard.visible = false;

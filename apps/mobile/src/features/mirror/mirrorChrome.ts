@@ -549,6 +549,9 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   /** The keyboard button is drawn, and whether the top bar owns it. */
   let keyboardDrawn = true;
   let keyboardInTopBar = false;
+  // The Duo keeps the keyboard toggle in its bar: the accessory row beside the
+  // fold holds keys only, so no round button floats at its end.
+  const barKeepsKeyboard = device === "duo";
   if (keyboard > 0) {
     // The single-row accessory strip docks immediately above the IME; the
     // resting corner button moves into it (never duplicates). When the IME
@@ -564,8 +567,10 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
         height: keyStripHeight,
       };
       bottomCeiling = stripY - CHROME_GAP;
-      // The strip's pinned hide button is the one Hide action.
-      keyboardDrawn = false;
+      // The strip's pinned hide button is the one Hide action, except on the
+      // Duo where the bar keeps the toggle and the strip stays keys-only.
+      if (barKeepsKeyboard) keyboardInTopBar = true;
+      else keyboardDrawn = false;
     } else {
       bottomCeiling = Math.max(topFloor, keyboardTop);
       keyboardInTopBar = true;
@@ -585,8 +590,10 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
           };
     keysStrip = keysBand;
     bottomCeiling = keysBand.y - CHROME_GAP;
-    // The strip's pinned close button owns the action.
-    keyboardDrawn = false;
+    // The strip's pinned close button owns the action, except on the Duo
+    // where the bar's toggle closes the row.
+    if (barKeepsKeyboard) keyboardInTopBar = true;
+    else keyboardDrawn = false;
   } else {
     bottomCeiling = cornerBand === 0 ? h - safe.bottom : bottomBand.y - CHROME_GAP;
     // Short landscape folds the button into the top bar's right group.
