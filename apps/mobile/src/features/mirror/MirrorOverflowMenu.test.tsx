@@ -45,6 +45,7 @@ vi.mock("react-native", () => ({
   ),
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ActivityIndicator: () => null,
+  useWindowDimensions: () => ({ width: 400, height: 800, fontScale: 1, scale: 2 }),
   Animated: { createAnimatedComponent: <T,>(component: T) => component },
   Pressable: ({
     children,
@@ -103,6 +104,13 @@ vi.mock("../../components/ui/AppSymbol", () => ({
 }));
 vi.mock("../../components/ui/GlassSurface", () => ({
   GlassSurface: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("uniwind", () => ({
+  useResolveClassNames: () => ({ backgroundColor: "#000000" }),
+}));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ isFocused: () => true, navigate: vi.fn() }),
+  useRoute: () => ({ name: "Mirror" }),
 }));
 vi.mock("../../components/ui/RowPressable", () => ({
   RowPressable: ({
@@ -324,6 +332,34 @@ it("draws every root row once, with Input, Scaling and Frame rate set in place",
       expect(ui.row(label)!.querySelector('[data-icon="chevron.right"]')).not.toBeNull();
     }
     expect(new Set(ui.labels()).size).toBe(ui.labels().length);
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("puts Send File to Mac in its own Files group as a full settings row", async () => {
+  const onSendFiles = vi.fn();
+  const ui = setup();
+  try {
+    await ui.render({ sendFiles: { onPress: onSendFiles } });
+    expect(ui.text()).toContain("Files");
+    expect(ui.text()).toContain("Sending files closes Mirror on this iPad.");
+    const row = ui.row("Send File to Mac…");
+    expect(row).not.toBeNull();
+    expect(row!.getAttribute("aria-disabled")).not.toBe("true");
+    await act(async () => row!.click());
+    expect(onSendFiles).toHaveBeenCalledOnce();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("leaves the Send File row out where the build cannot send", async () => {
+  const ui = setup();
+  try {
+    await ui.render();
+    expect(ui.row("Send File to Mac…")).toBeNull();
+    expect(ui.text()).not.toContain("Sending files closes Mirror on this iPad.");
   } finally {
     await ui.dispose();
   }

@@ -29,7 +29,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import type { ElementRef, RefObject } from "react";
-import { useNavigation } from "@react-navigation/native";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import Constants from "expo-constants";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -49,6 +49,8 @@ import {
 } from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { ViewIntent } from "../connection/savedMacs";
+import { isSendFilesAvailable } from "../send-files/sendFilesNative";
+import { beginSend } from "../send-files/sendFilesSelection";
 import { readLocalNetworkAccess } from "../../connection/homePairing";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { isConnectionActionable, isDisplayOpeningBlocked } from "./mirrorGuards.ts";
@@ -1192,6 +1194,18 @@ export function MirrorStage(props: {
     props.isRouteActive,
     session,
   );
+  // Files and Mirror share one Home route, so sending leaves Mirror first:
+  // replacing this route releases the mirror token before the send run opens.
+  const openSendFiles = () => {
+    if (macName === null || !isSendFilesAvailable()) return;
+    const selection = beginSend({
+      macId: props.macId,
+      revision: props.revision,
+      name: macName.name,
+    });
+    setOverflowOpen(false);
+    navigation.dispatch(StackActions.replace("SendFiles", { selection }));
+  };
   const closedReasonText = describeCloseReason(closedReason);
   const shareEndedReason = describeShareEndReason(
     session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null,
@@ -2129,6 +2143,9 @@ export function MirrorStage(props: {
                       },
                     }
                   : undefined
+              }
+              sendFiles={
+                macName !== null && isSendFilesAvailable() ? { onPress: openSendFiles } : null
               }
               keys={
                 textSelecting
