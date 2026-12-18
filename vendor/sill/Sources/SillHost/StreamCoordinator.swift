@@ -12208,7 +12208,7 @@ extension StreamCoordinator {
             // input path nor the capture monitor may silently rebind it.
             let id = share.publication.recipient
             if scopedShare === share, viewerModes[id]?.selected?.id == share.publication.generation {
-                resetViewerMode(id)
+                retireMovedSingleWindow(share, presence: share.windowPresence())
             }
             return
         }
@@ -13922,7 +13922,11 @@ extension StreamCoordinator {
                     }
                     let presence = session.windowClosed(for: selection.id) ? .closed : share.windowPresence()
                     guard CatalogWindows.windowStillChosen(presence, bound: share.frame) else {
-                        self.resetViewerMode(id, presence: presence)
+                        if presence == .closed {
+                            self.resetViewerMode(id, presence: presence)
+                        } else {
+                            self.retireMovedSingleWindow(share, presence: presence)
+                        }
                         return
                     }
                     if !self.resumeSingleWindowCapture(share, presence: presence) {
@@ -14045,7 +14049,11 @@ extension StreamCoordinator {
                     }
                     let presence = session.windowClosed(for: selection.id) ? .closed : share.windowPresence()
                     guard CatalogWindows.windowStillChosen(presence, bound: share.frame) else {
-                        self.resetViewerMode(id, presence: presence)
+                        if presence == .closed {
+                            self.resetViewerMode(id, presence: presence)
+                        } else {
+                            self.retireMovedSingleWindow(share, presence: presence)
+                        }
                         return
                     }
                     if !self.resumeSingleWindowCapture(share, presence: presence) {
@@ -14486,7 +14494,9 @@ extension StreamCoordinator {
         let windowID = choice.id, frame = share.frame
         let sourceCurrent: @Sendable () -> HostViewerModeSession.SourceState = {
             switch ScopedWindowShare.presence(windowID: windowID, pid: pid, launch: launch) {
-            case .live(let bounds): return bounds == frame ? .live : .ended
+            // A live window at another frame is not an end: the choice is retired by the watch,
+            // which keeps the device, so no queued picture may cancel its connection here.
+            case .live(let bounds): return bounds == frame ? .live : .waiting
             case .offscreen, .unknown: return .waiting
             case .closed: return .windowClosed
             }
