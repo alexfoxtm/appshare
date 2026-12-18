@@ -34,6 +34,7 @@ import {
 } from "../../../modules/appshare-mirror/src/index.ts";
 import type { ViewIntent } from "../connection/savedMacs";
 import { isConnectionActionable, shouldInvalidatePending } from "./mirrorGuards.ts";
+import { clearMacBusy, markMacBusy } from "./macBusy.ts";
 import { describeCloseReason, describeMirrorError, macRecoveryReason } from "./mirrorCopy.ts";
 import {
   admitsMirrorCommandKey,
@@ -1279,6 +1280,14 @@ export function useMirrorSession(
     const listeners = [
       api.addListener("onConnectionStateChanged", (connection) => {
         if (!alive || !mayObserve()) return;
+        // A busy goodbye is the Mac refusing a second device. Home's saved-Mac
+        // card reads it as In use until this device gets in or the claim goes.
+        if (connection.phase === "closed") {
+          if (connection.reason === "busy") markMacBusy(connection.macId);
+          else clearMacBusy(connection.macId);
+        } else if (connection.phase === "connected") {
+          clearMacBusy(connection.macId);
+        }
         // A retry already fenced the owner it replaced: its late connection
         // events may not displace the fresh attempt. Closes stay observable,
         // because they are how the released link is seen.

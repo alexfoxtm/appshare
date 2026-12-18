@@ -699,6 +699,24 @@ it("survives one rejected getter: the others load and listeners stay live", asyn
   await harness.dispose();
 });
 
+it("marks a Mac busy on its busy goodbye and clears it when this device connects", async () => {
+  const harness = setup();
+  await harness.ready();
+  // The same fresh module instance the hook imported.
+  const busy = await import("./macBusy");
+  await harness.render();
+  await resolveSnapshot({ api: harness.api, connection: idle });
+  await act(async () =>
+    harness.api.emit("onConnectionStateChanged", { ...closedA, reason: "busy" }),
+  );
+  expect(busy.isMacBusy(MAC_A)).toBe(true);
+  await act(async () =>
+    harness.api.emit("onConnectionStateChanged", { ...connectedA, owner: "attempt-a" }),
+  );
+  expect(busy.isMacBusy(MAC_A)).toBe(false);
+  await harness.dispose();
+});
+
 const idle: ConnectionState = { phase: "idle" };
 
 it("connects once after the mount snapshot while active", async () => {
@@ -2243,7 +2261,10 @@ it("releases every listener, subscription, focus and attempt across twenty sessi
       // A retired session's events reach nothing: its listeners are gone.
       const calls = [...harness.api.calls];
       harness.api.emit("onConnectionStateChanged", connectedA);
-      harness.api.emit("onShareStateChanged", { phase: "starting", target: "screen" } as ShareState);
+      harness.api.emit("onShareStateChanged", {
+        phase: "starting",
+        target: "screen",
+      } as ShareState);
       expect(harness.api.calls).toEqual(calls);
     }
   } finally {
@@ -2856,8 +2877,9 @@ it("keeps the accepted window start when a choice is rejected and retries", asyn
   await harness.dispose();
 });
 
-for (const order of ["share read first", "teardown read first"] as const) {
-  it(`fences a pending share in both ownership read orders: ${order}`, async () => {
+it.each(["share read first", "teardown read first"] as const)(
+  "fences a pending share in both ownership read orders: %s",
+  async (order) => {
     const harness = setup();
     const { api } = harness;
     await harness.ready();
@@ -2902,8 +2924,8 @@ for (const order of ["share read first", "teardown read first"] as const) {
     expect(shareResult).toBeNull();
     expect(api.calls).toEqual(["connect", "stopSharing", "disconnect"]);
     await harness.dispose();
-  });
-}
+  },
+);
 
 it("joins a same-owner concurrent teardown into one native stop and disconnect", async () => {
   const harness = setup();

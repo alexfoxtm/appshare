@@ -29,6 +29,7 @@ import type { AndroidSymbol, SFSymbol } from "expo-symbols";
 import { AsyncResult } from "effect/reactivity";
 
 import { isHomeMirrorAvailable } from "../../../modules/appshare-mirror/src/index.ts";
+import { isMacBusy, useMacBusy } from "../mirror/macBusy";
 import { isSendFilesAvailable } from "../send-files/sendFilesNative";
 import { beginSend } from "../send-files/sendFilesSelection";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -188,6 +189,8 @@ function SavedMacActionButton(props: {
   readonly name: QuickActionName;
   readonly tint: string;
   readonly selected?: boolean;
+  /** The Mac is held by another device; the action still retries if pressed. */
+  readonly busy?: boolean;
   readonly token: string;
   readonly onPress: (fromTouch: boolean) => void;
 }) {
@@ -195,12 +198,18 @@ function SavedMacActionButton(props: {
   const press = usePressIntent(props.token, props.onPress);
   const isStar = props.selected !== undefined;
   const size = isStar ? STAR_TARGET : actionTargetSize();
+  const accessibilityState = {
+    ...(isStar ? { selected: props.selected } : {}),
+    ...(props.busy ? { busy: true } : {}),
+  };
   return (
     <Pressable
       accessible
       accessibilityRole="button"
       accessibilityLabel={props.label + " · " + props.spokenLabel}
-      accessibilityState={isStar ? { selected: props.selected } : undefined}
+      accessibilityState={
+        Object.keys(accessibilityState).length > 0 ? accessibilityState : undefined
+      }
       android_ripple={{ color: "rgba(127, 127, 127, 0.24)", borderless: false }}
       focusable
       onBlur={() => setFocused(false)}
@@ -428,11 +437,14 @@ function SavedMacRow(props: {
   const rowPress = usePressIntent(actionToken("row"), pressRow);
 
   const saved = props.row.state === "saved";
+  const busy = useMacBusy(props.row.macId);
   const onlineNow = isOnlineNow(props.row, props.onlinePeers);
   const status = saved
-    ? onlineNow
-      ? gt`Saved on this device · Online now`
-      : gt`Saved on this device`
+    ? busy
+      ? gt`Saved on this device · In use`
+      : onlineNow
+        ? gt`Saved on this device · Online now`
+        : gt`Saved on this device`
     : props.row.source === "network"
       ? gt`Pair again to view.`
       : gt`Forget the old pairing on this device before pairing again.`;
@@ -441,7 +453,11 @@ function SavedMacRow(props: {
   const unavailableNotice =
     saved && props.viewable === false ? gt`Viewing is unavailable in this build.` : null;
   const rowEnabled = props.canView || props.anyOpen;
-  const primaryAction = props.tab === "windows" ? gt`Choose a window` : gt`Start screen mirror`;
+  const primaryAction = busy
+    ? gt`In use`
+    : props.tab === "windows"
+      ? gt`Choose a window`
+      : gt`Start screen mirror`;
   const accessibleName = [
     props.canView ? primaryAction + " · " + spokenLabel : spokenLabel,
     networkNotice,
@@ -463,7 +479,10 @@ function SavedMacRow(props: {
     accessibilityLabel: accessibleName,
     accessibilityValue: { text: status },
     accessibilityRole: props.canView ? "button" : "text",
-    accessibilityState: { disabled: !rowEnabled && !props.canRemove && !props.showActions },
+    accessibilityState: {
+      busy,
+      disabled: !rowEnabled && !props.canRemove && !props.showActions,
+    },
     onAccessibilityAction: (event) => {
       if (props.canSendFiles && props.canView && event.nativeEvent.actionName === "send-files")
         props.onSendFiles(props.row);
@@ -492,14 +511,17 @@ function SavedMacRow(props: {
     <SavedMacActionButton
       variant={props.variant}
       token={actionToken(props.tab === "windows" ? "display-screen" : "display-window")}
-      label={props.tab === "windows" ? gt`Mirror whole screen` : gt`Choose a window`}
+      label={
+        busy ? gt`In use` : props.tab === "windows" ? gt`Mirror whole screen` : gt`Choose a window`
+      }
       spokenLabel={spokenLabel}
+      busy={busy}
       name={
         props.tab === "windows"
           ? { ios: "desktopcomputer", android: "desktop_windows" }
           : { ios: "macwindow", android: "window" }
       }
-      tint={actionTint}
+      tint={busy ? props.palette.muted : actionTint}
       onPress={guarded(props.tab === "windows" ? props.onViewScreen : props.onViewWindow)}
     />
   ) : null;
@@ -1185,7 +1207,11 @@ function SavedMacsContent(props: {
     if (canView) {
       actions.push({
         id: "primary",
-        label: props.tab === "windows" ? gt`Choose a window` : gt`Start screen mirror`,
+        label: isMacBusy(row.macId)
+          ? gt`In use`
+          : props.tab === "windows"
+            ? gt`Choose a window`
+            : gt`Start screen mirror`,
         run: () => (props.tab === "windows" ? props.onViewWindow(row) : props.onViewScreen(row)),
       });
       // The alternate display action is the row's other visible button, so it
