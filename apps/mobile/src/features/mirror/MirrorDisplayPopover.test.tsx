@@ -13,6 +13,7 @@ import type {
   WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { MirrorStage } from "./MirrorStage";
+import type { MirrorRouteInactive } from "./mirrorPresence";
 import { MIRROR_KEEP_AWAKE_IDLE_MS, MIRROR_KEEP_AWAKE_TAG } from "./mirrorKeepAwake";
 import { helpPanelMinimums } from "./MirrorChromeSurface";
 import { deriveMirrorLayout, derivePopoverSlot, type MirrorRect } from "./mirrorLayout.ts";
@@ -902,11 +903,11 @@ async function openPopover(options: PopoverEnvironment = {}) {
   // The stage, the session and the zoom handle subscribe independently: track
   // each registration, so one unsubscribe cannot hide two leaked ones.
   const routeInactive = {
-    retires: new Set<() => void>(),
+    retires: new Set<(reason: MirrorRouteInactive) => void>(),
     mounted: 0,
     unmounted: 0,
   };
-  const subscribeToRouteInactive = (retire: () => void) => {
+  const subscribeToRouteInactive = (retire: (reason: MirrorRouteInactive) => void) => {
     routeInactive.retires.add(retire);
     routeInactive.mounted += 1;
     return () => {
@@ -977,7 +978,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
      * single-slot harness did: the docking policy under test is the stage's.
      */
     async blur() {
-      await act(async () => [...routeInactive.retires].at(-1)?.());
+      await act(async () => [...routeInactive.retires].at(-1)?.("blur"));
     },
     controls: () => container.querySelector<HTMLElement>('[data-testid="mirror-chrome"]'),
     card: () => container.querySelector<HTMLElement>('[aria-label="Display options"]'),

@@ -18,6 +18,7 @@ import type {
 } from "../../../modules/appshare-mirror/src/index.ts";
 import type { Hinge } from "../../native/AndroidHingeObserver";
 import { useMirrorPosture } from "./useMirrorPosture";
+import type { MirrorRouteInactive } from "./mirrorPresence";
 
 vi.mock("react-native", () => ({
   Platform: { OS: "android", isPad: false },
@@ -158,7 +159,7 @@ function makeApi() {
   };
   let connectionCalls = 0;
   let focusSequence = 0;
-  let onRouteInactive: (() => void) | undefined;
+  let onRouteInactive: ((reason: MirrorRouteInactive) => void) | undefined;
   const api = {
     prepareHomeRoute: vi.fn(async (_macId: string, _revision: string) => {
       const attempt = nextAttempt ?? "attempt-a";
@@ -205,7 +206,7 @@ function makeApi() {
       focus.ends.push(ended);
       if (focus.current === ended) focus.current = undefined;
     },
-    subscribeToRouteInactive: (retire: () => void) => {
+    subscribeToRouteInactive: (retire: (reason: MirrorRouteInactive) => void) => {
       onRouteInactive = retire;
       routeInactive.active = true;
       return () => {
@@ -213,7 +214,7 @@ function makeApi() {
         routeInactive.active = false;
       };
     },
-    blur: () => onRouteInactive?.(),
+    blur: () => onRouteInactive?.("blur"),
     shareRoute: async (
       owner: string,
       focusId: string,
@@ -330,7 +331,7 @@ function makeApi() {
   return api;
 }
 
-function setup(options: { posture?: boolean; resume?: boolean } = {}) {
+function setup(options: { posture?: boolean; resume?: boolean; manualResume?: boolean } = {}) {
   const api = makeApi();
   let useMirrorSession!: UseMirrorSession;
   const document = { nodeType: 9, addEventListener() {}, removeEventListener() {} };
@@ -358,7 +359,7 @@ function setup(options: { posture?: boolean; resume?: boolean } = {}) {
       api.subscribeToRouteInactive,
       false,
       undefined,
-      options.resume ? "window" : undefined,
+      options.resume && options.manualResume !== true ? "window" : undefined,
       // Undefined keeps the hook's own default (foreground follows active).
       api.flags.foreground,
       { maxFrameRate: 0, maxStreamLongEdge: 0 },
@@ -2887,7 +2888,7 @@ it("says the share ended when a returning press no longer has its window", async
     await Promise.resolve();
   });
   expect(harness.api.choiceCalls).toEqual([]);
-  expect(harness.latest().windowResumeNote).toBe("The share ended. Choose a window.");
+  expect(harness.latest().windowResumeNote).toBe("The window share ended. Choose a window.");
   // A fresh pick clears the spent resume line.
   await act(async () => {
     await harness.latest().chooseWindow("w1");
@@ -2945,7 +2946,7 @@ it("ends a pending resume when the Mac denies the window list", async () => {
     await Promise.resolve();
   });
   expect(harness.latest().windowResuming).toBe(false);
-  expect(harness.latest().windowResumeNote).toBe("The share ended. Choose a window.");
+  expect(harness.latest().windowResumeNote).toBe("The window share ended. Choose a window.");
   await harness.dispose();
 });
 
@@ -2976,6 +2977,28 @@ it("keeps a pending resume through a rotated window list and attaches the next o
   expect(harness.latest().windowResuming).toBe(true);
   expect(harness.latest().windowResumeNote).toBeNull();
 
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer));
+    await Promise.resolve();
+  });
+  expect(harness.api.choiceCalls).toEqual([{ offerId: "offer-1", choiceId: "w1" }]);
+  expect(harness.latest().windowResuming).toBe(false);
+  await harness.dispose();
+});
+
+it("resumes a remembered window after a manual opening, not only a window intent", async () => {
+  // The person opened Mirror from the Mac row and picked a window there:
+  // the return still reattaches it instead of opening the chooser in silence.
+  const harness = setup({ resume: true, manualResume: true });
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "w1", app: "Notes", title: "Note" });
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+
+  expect(harness.api.windowRequests).toHaveLength(1);
   await act(async () => {
     harness.api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer));
     await Promise.resolve();

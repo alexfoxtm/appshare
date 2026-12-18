@@ -9,6 +9,7 @@ import {
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { describeMirrorError } from "./mirrorCopy";
+import type { MirrorRouteInactive } from "./mirrorPresence.ts";
 import { useReduceMotion, zoomAnimated } from "./mirrorReduceMotion.ts";
 import { sameToken } from "./popoverDismiss.ts";
 import {
@@ -75,7 +76,7 @@ export function useMirrorZoomAccess({
   galaxy?: boolean;
   captureToken: () => MirrorActionToken;
   isRouteActive: () => boolean;
-  subscribeToRouteInactive: (retire: () => void) => () => void;
+  subscribeToRouteInactive: (retire: (reason: MirrorRouteInactive) => void) => () => void;
   setNotice: (message: string) => void;
 }) {
   const resolve = useMessages();
