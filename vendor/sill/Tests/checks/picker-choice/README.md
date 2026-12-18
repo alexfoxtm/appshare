@@ -10,7 +10,8 @@ catalog order reverses, and their size when known. The failure case also reads t
 confirm they use these rules. While a share, Mirror or Virtual Desktop is live, Share Window is
 disabled and the chooser says a share is already running and how to stop it, whether it was live
 when the chooser opened or started while it was open; a refusal never shows an earlier share's
-note, and the button returns when the share ends.
+note, and the button returns when the share ends. Refresh clears the failure warning the chooser
+kept, and a later failed Share sets it again.
 
 **Compiles:** `PickerRetention`, `ScopedShareGrants`, `WindowChoiceLabels` and
 `ScopedShareAvailability`, extracted verbatim from `Sources/SillMenuBar/ScopedShareWindow.swift`

@@ -357,6 +357,9 @@ private struct ScopedSharePicker: View {
 
     private func refresh() async {
         working = true
+        // Refresh is the answer to the failure warning: a new look replaces the old reason, and a
+        // later failed Share sets it again.
+        failure = nil
         // A live ScreenCaptureKit check, so a false preflight alone does not hide windows macOS serves.
         let checked = await coordinator.scopedWindowsCheckingAccess()
         readiness = checked.readiness
