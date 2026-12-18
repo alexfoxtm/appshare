@@ -6,6 +6,7 @@
  */
 
 import { MOBILE_MIRROR_DECK } from "../../lib/designTokens";
+import { deriveWindowSizeClass } from "../../lib/window-size-class";
 
 export type MirrorRect = {
   readonly x: number;
@@ -331,7 +332,8 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
   const w = input.window.width;
   const h = input.window.height;
   const { top, bottom, left, right } = input.safeArea;
-  const labels = w >= 600;
+  // Labels need medium width, the Android breakpoint, not a device class.
+  const labels = deriveWindowSizeClass({ width: w, height: h }).width !== "compact";
   const maxWidth = clampNonNegative(Math.min(w - 32, 560));
 
   const safeRect: MirrorRect = {
