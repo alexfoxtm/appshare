@@ -175,7 +175,17 @@ object Json {
                             't' -> sb.append('\t')
                             'u' -> {
                                 if (i + 4 > s.length) throw ParseError("bad \\u escape")
-                                sb.append(s.substring(i, i + 4).toInt(16).toChar())
+                                var code = 0
+                                for (k in 0 until 4) {
+                                    val digit = when (val h = s[i + k]) {
+                                        in '0'..'9' -> h - '0'
+                                        in 'a'..'f' -> h - 'a' + 10
+                                        in 'A'..'F' -> h - 'A' + 10
+                                        else -> throw ParseError("bad \\u escape")
+                                    }
+                                    code = (code shl 4) or digit
+                                }
+                                sb.append(code.toChar())
                                 i += 4
                             }
                             else -> throw ParseError("bad escape \\$e")
