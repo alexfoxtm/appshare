@@ -177,11 +177,13 @@ test("the picture stays capped for the whole keyboard hide", () => {
   const picture = { x: 0, y: 92, width: 390, height: 600 };
   const base = {
     picture,
+    windowWidth: 390,
     windowHeight: 844,
     hinge: null,
     posture: "flat" as const,
     fill: true,
     barsAway: true,
+    topStrip: false,
   };
   // keyboardWillHide zeroes the accepted height while the IME is still drawn;
   // the reserved slot holds the cap until keyboardDidHide.
@@ -205,12 +207,14 @@ test("only Fill takes the glass extension; Fit keeps its planned slot", () => {
   const picture = { x: 0, y: 92, width: 390, height: 600 };
   const base = {
     picture,
+    windowWidth: 390,
     windowHeight: 844,
     keyboardHeight: 0,
     keyboardReservedHeight: 0,
     hinge: null,
     posture: "flat" as const,
     barsAway: true,
+    topStrip: false,
   };
   expect(mirrorPictureRect({ ...base, fill: true })).toEqual({ ...picture, height: 844 - 92 });
   expect(mirrorPictureRect({ ...base, fill: false })).toBe(picture);
@@ -221,11 +225,13 @@ test("a laptop hinge caps the extended picture; a book hinge does not", () => {
   const picture = { x: 0, y: 0, width: 844, height: 200 };
   const base = {
     picture,
+    windowWidth: 844,
     windowHeight: 390,
     keyboardHeight: 0,
     keyboardReservedHeight: 0,
     fill: true,
     barsAway: true,
+    topStrip: false,
   };
   const laptopHinge: MirrorHinge = {
     orientation: "horizontal",
@@ -245,6 +251,31 @@ test("a laptop hinge caps the extended picture; a book hinge does not", () => {
     ...picture,
     height: 390,
   });
+});
+
+test("beside the top strip Fill takes the side glass; a vertical bar keeps its rail", () => {
+  // A landscape phone: the strip spans the window, the picture slot sits
+  // inside the horizontal safe area.
+  const picture = { x: 47, y: 60, width: 750, height: 253 };
+  const base = {
+    picture,
+    windowWidth: 844,
+    windowHeight: 390,
+    keyboardHeight: 0,
+    keyboardReservedHeight: 0,
+    hinge: null,
+    posture: "flat" as const,
+    fill: true,
+    barsAway: true,
+  };
+  expect(mirrorPictureRect({ ...base, topStrip: true })).toEqual({
+    x: 0,
+    y: 60,
+    width: 844,
+    height: 330,
+  });
+  // The Duo's vertical bar is a real column: the picture stops at the rail.
+  expect(mirrorPictureRect({ ...base, topStrip: false })).toEqual({ ...picture, height: 330 });
 });
 
 test("the hold names the bar away only while it keeps room the window lost", () => {

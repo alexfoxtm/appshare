@@ -866,11 +866,9 @@ export function MirrorStage(props: {
           hinge: pictureHinge,
         })
       : undefined;
-  // The Duo menu is planned inward of its rail and inside that free area, so
-  // its height is the room on the side it actually uses. Every other grammar
-  // keeps the anchored top-bar card below.
-  // `deriveMirrorMenuRect` plans inward of a right rail. A left rail keeps the
-  // general anchored card, which is clamped between the rail and the safe edge.
+  // The Duo menu plans inward of its rail and inside that free area. A left
+  // rail keeps the general anchored card, clamped between rail and safe edge;
+  // every other grammar keeps the anchored top-bar card below.
   const duoMenu =
     railChrome.duoRail !== null && railSide === "right"
       ? deriveMirrorMenuRect({
@@ -1094,6 +1092,7 @@ export function MirrorStage(props: {
         ? { x: 0, y: 0, width, height }
         : mirrorPictureRect({
             picture: pictureRect,
+            windowWidth: width,
             windowHeight: height,
             keyboardHeight,
             keyboardReservedHeight,
@@ -1101,6 +1100,7 @@ export function MirrorStage(props: {
             posture: layout.posture,
             fill: zoom.mode === "fill",
             barsAway: insetHold.barsAway,
+            topStrip: !railChrome.vertical,
           })
       : inactiveSlot;
   // The window chooser may use the free lower page under a laptop fold, which
@@ -1124,6 +1124,7 @@ export function MirrorStage(props: {
           overlay: overlayGalaxyAt({ ime: false, keyboard: 0, keys: false }),
         },
       ),
+      windowWidth: width,
       windowHeight: height,
       keyboardHeight: 0,
       keyboardReservedHeight: 0,
@@ -1131,6 +1132,7 @@ export function MirrorStage(props: {
       posture: layout.posture,
       fill: zoom.mode === "fill",
       barsAway: insetHold.barsAway,
+      topStrip: !railChrome.vertical,
     }),
   );
   // Any open dropdown owns the screen: the mirrored view must not see a touch
