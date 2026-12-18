@@ -113,18 +113,32 @@ it("hides a saved nonfavorite from a favorites search miss", () => {
 });
 
 it("pairs cards in an even, adaptive grid and gives a lone card the row", () => {
-  const grid = (availableWidth: number, cardCount: number) =>
-    savedMacsGridColumns({ availableWidth, cardCount, layout: "grid" });
+  const grid = (availableWidth: number, cardCount: number, maxColumns?: number) =>
+    savedMacsGridColumns({
+      availableWidth,
+      cardCount,
+      layout: "grid",
+      ...(maxColumns === undefined ? {} : { maxColumns }),
+    });
   // The wide inner display: two cards share it, one card owns it.
   expect(grid(835, 2)).toBe(2);
   expect(grid(835, 1)).toBe(1);
-  // Wider rows add columns two at a time, never an odd one.
+  // The split's list pane on the Duo inner display and on a 1024-class iPad
+  // still pairs two cards.
+  expect(grid(407, 2)).toBe(2);
+  expect(grid(450, 2)).toBe(2);
+  expect(grid(486, 2)).toBe(2);
+  // Wider rows add columns two at a time, never an odd one, and never more
+  // columns than there are cards to fill.
   expect(grid(1400, 4)).toBe(4);
-  expect(grid(1400, 3)).toBe(4);
-  expect(grid(1120, 3)).toBe(4);
+  expect(grid(1400, 3)).toBe(2);
+  expect(grid(1120, 4)).toBe(4);
   // A narrow column keeps one.
-  expect(grid(420, 3)).toBe(1);
+  expect(grid(375, 3)).toBe(1);
   expect(grid(520, 3)).toBe(2);
+  // A compact window caps the row at one even when its width would fit two.
+  expect(grid(430, 3)).toBe(2);
+  expect(grid(430, 3, 1)).toBe(1);
   // Unmeasured pairs instead of stacking.
   expect(grid(0, 3)).toBe(2);
   // The list is always one column.

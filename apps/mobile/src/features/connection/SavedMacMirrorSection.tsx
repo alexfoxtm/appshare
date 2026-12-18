@@ -54,6 +54,7 @@ import {
   filterSavedMacRows,
   isOnlineNow,
   isSavedMacsSplitWidth,
+  SAVED_MACS_COMPACT_MAX_WIDTH,
   SAVED_MACS_GRID_GAP,
   savedMacsCardWidth,
   savedMacsGridColumns,
@@ -1075,6 +1076,7 @@ function SavedMacsContent(props: {
     availableWidth: measuredWidth,
     cardCount: props.filtered.length,
     layout: props.layout,
+    maxColumns: windowWidth < SAVED_MACS_COMPACT_MAX_WIDTH ? 1 : undefined,
   });
   const cardWidth = savedMacsCardWidth(measuredWidth, columns);
   // Regular width keeps the Mac list and the selected Mac's detail side by
