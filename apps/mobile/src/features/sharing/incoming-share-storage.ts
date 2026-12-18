@@ -1,7 +1,12 @@
 import * as Schema from "effect/Schema";
 import type { File } from "expo-file-system";
 
-import { decodeIncomingShareDraft, type IncomingShareDraft } from "./incoming-share-model";
+import {
+  classifyIncomingShare,
+  decodeIncomingShareDraft,
+  type IncomingShareDraft,
+  type IncomingShareOutcome,
+} from "./incoming-share-model";
 
 const INCOMING_SHARE_DIRECTORY = "incoming-shares";
 
@@ -116,4 +121,16 @@ export async function removeIncomingShareDraft(shareId: string): Promise<void> {
   } catch (cause) {
     throw new IncomingShareStorageError({ operation: "remove", shareId, cause });
   }
+}
+
+/**
+ * Stores an accepted share. A refused share is returned with its reason and writes or removes
+ * nothing, so shares and sessions that were already stored stay as they were.
+ */
+export async function saveIncomingShare(draft: IncomingShareDraft): Promise<IncomingShareOutcome> {
+  const outcome = classifyIncomingShare(draft);
+  if (outcome.status === "accepted") {
+    await writeIncomingShareDraft(draft);
+  }
+  return outcome;
 }

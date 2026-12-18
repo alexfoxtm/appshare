@@ -16,6 +16,7 @@ import {
   useAppearancePreferences,
 } from "./features/settings/appearance/AppearancePreferencesProvider";
 import { AdaptiveWorkspaceProvider } from "./features/layout/AdaptiveWorkspaceLayout";
+import { useIncomingShareIntake } from "./features/sharing/useIncomingShareIntake";
 import { HomeTerminalHost } from "./features/terminal/HomeTerminalHost";
 import { I18nProvider } from "./i18n/I18nProvider";
 import {
@@ -51,6 +52,7 @@ export default function App() {
 
 function AppContent() {
   const { themeAppearance } = useAppearancePreferences();
+  useIncomingShareIntake();
   const navigationTheme = useMobileNavigationTheme();
   const navigation = useNavigationContainerRef<RootStackParamList>();
   const [orientation, setOrientation] = useState(INITIAL_ORIENTATION_STATE);
