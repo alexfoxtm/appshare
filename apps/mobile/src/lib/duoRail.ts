@@ -8,7 +8,6 @@
 /** The Duo's design column: 56 iOS points. */
 export const DUO_RAIL_COLUMN_WIDTH = 56;
 export const DUO_RAIL_BUTTON_SIZE = 44;
-export const DUO_RAIL_TERMINAL_BUTTON_SIZE = 48;
 export const DUO_RAIL_GAP = 4;
 export const DUO_RAIL_DIVIDER_WIDTH = 24;
 export const DUO_RAIL_DIVIDER_HEIGHT = 1;
