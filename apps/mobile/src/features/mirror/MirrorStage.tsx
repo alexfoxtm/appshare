@@ -158,8 +158,10 @@ import { useMirrorPosture } from "./useMirrorPosture";
 import { useMirrorZoomAccess } from "./mirrorZoomAccess.ts";
 import { MirrorSystemBar } from "./MirrorSystemBar";
 import { MirrorZoomChip } from "./MirrorZoomChip";
+import { MirrorCropMap } from "./MirrorCropMap";
 import { MirrorUpdate, useMirrorUpdate } from "./MirrorUpdate";
 import { deriveZoomChipRect } from "./mirrorZoomChipLayout.ts";
+import { cropMapSize, deriveCropMapRect, isPictureCropped } from "./mirrorCropGeometry.ts";
 import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
 import { useMirrorKeepAwake } from "./mirrorKeepAwake";
@@ -1209,6 +1211,22 @@ export function MirrorStage(props: {
           avoid: trackpadDeck !== null ? [trackpadDeck] : [],
         })
       : null;
+  // A crop with no way to see the rest is the defect this hint answers:
+  // the map names what is off screen and the drag that reaches it.
+  const cropMapRect =
+    showPicture &&
+    !chromeTucked &&
+    !waitingForWindow &&
+    !dropdownOpen &&
+    zoom.visible !== null &&
+    isPictureCropped(zoom.visible)
+      ? deriveCropMapRect({
+          picture: pictureRect,
+          size: cropMapSize(zoom.picture ?? { width: 16, height: 10 }),
+          hinge,
+          avoid: zoomChipRect !== null ? [zoomChipRect] : [],
+        })
+      : null;
 
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
   // A Galaxy fold page holds the controls: tucking would hand the crease to the picture.
@@ -2179,6 +2197,10 @@ export function MirrorStage(props: {
               scale={zoom.scale}
               onFit={() => selectZoomMode("fit")}
             />
+          ) : null}
+
+          {cropMapRect !== null && zoom.visible !== null ? (
+            <MirrorCropMap rect={cropMapRect} visible={zoom.visible} />
           ) : null}
 
           {railChrome.keysStrip !== null && !textSelecting ? (
