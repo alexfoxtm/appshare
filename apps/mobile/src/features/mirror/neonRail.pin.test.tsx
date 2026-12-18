@@ -471,7 +471,7 @@ test("the overflow menu keeps its rows, order and current values per platform", 
         "Gestures & help",
         "Input",
         "Mac audio",
-        "Phone mic for Codex",
+        "Use phone mic on the Mac",
         "Gather windows on Match",
         "Scaling",
         "Reset zoom",
@@ -482,7 +482,7 @@ test("the overflow menu keeps its rows, order and current values per platform", 
       ],
       values: {
         "Mac audio": "On",
-        "Phone mic for Codex": "Off",
+        "Use phone mic on the Mac": "Off",
       },
       picks: { Resolution: ["1080p"], "Frame rate": ["60 fps"] },
     },
@@ -782,6 +782,20 @@ test("an outside tap closes the menu and sends no native input", async () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(sendNativeInput).not.toHaveBeenCalled();
     expect(view.button("native-picture")).not.toBeNull();
+  } finally {
+    await view.dispose();
+  }
+});
+
+test("the menu's scrim dims the picture it covers", async () => {
+  // On a wide inner screen the More panel can cover most of the picture: the
+  // dim is what says the picture behind it is not interactive.
+  const view = await render(<MirrorDismissLayer testID="mirror-menu-scrim" dim onDismiss={noop} />);
+  try {
+    const layer = view.container.querySelector('[data-testid="mirror-menu-scrim"]')!;
+    expect(JSON.parse(layer.getAttribute("data-style") ?? "{}")).toMatchObject({
+      backgroundColor: "rgba(0,0,0,0.45)",
+    });
   } finally {
     await view.dispose();
   }

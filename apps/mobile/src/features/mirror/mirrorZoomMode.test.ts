@@ -134,3 +134,31 @@ test("a large cover crop starts at Fit, a sliver at Fill", () => {
   // A shared window always fits, whatever its shape.
   expect(autoStartMode({ coverZoom: 1.01 }, true)).toBe("fit");
 });
+
+test("the Galaxy fills its near-square inner screen past the sliver", () => {
+  // 752×800 pane, 1440×900 Mac picture: cover 1.70, a side-only crop. The
+  // Android view starts filled, so its re-choice must agree.
+  const inner = {
+    coverZoom: 1.7021,
+    pane: { width: 752, height: 800 },
+    picture: { width: 1440, height: 900 },
+  };
+  expect(autoStartMode(inner, false, true)).toBe("fill");
+  // iOS keeps its own sliver rule: no galaxy, no fill.
+  expect(autoStartMode(inner, false)).toBe("fit");
+  // The cover display would lose most of the Mac's width: it fits.
+  const cover = {
+    coverZoom: 2.8889,
+    pane: { width: 360, height: 650 },
+    picture: { width: 1440, height: 900 },
+  };
+  expect(autoStartMode(cover, false, true)).toBe("fit");
+  // A pane wider than the picture crops the menu bar and Dock: the
+  // conservative limit still holds.
+  const wide = {
+    coverZoom: 1.25,
+    pane: { width: 1600, height: 800 },
+    picture: { width: 1440, height: 900 },
+  };
+  expect(autoStartMode(wide, false, true)).toBe("fit");
+});

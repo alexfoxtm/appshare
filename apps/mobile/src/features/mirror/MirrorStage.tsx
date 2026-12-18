@@ -82,6 +82,7 @@ import {
   deriveMirrorMenuRect,
   derivePopoverSlot,
   deriveRailPickerBounds,
+  galaxyPictureSpansWindow,
   isDeckPanelReachable,
   MIRROR_HINGE_CLEARANCE,
   MIRROR_MENU_MIN_HEIGHT,
@@ -120,6 +121,7 @@ import {
 } from "./MicrophoneControl.ts";
 import { MirrorOverflowMenu, type MirrorMenuPage } from "./MirrorOverflowMenu";
 import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
+import { mirrorKeysShown } from "./mirrorKeys.ts";
 import { MirrorSpacesRow } from "./MirrorSpacesRow";
 import {
   spacesMenuModel,
@@ -664,6 +666,7 @@ export function MirrorStage(props: {
     busy: session.acting || session.disconnecting,
     windowShare: windowShareLive,
     display: `${metrics?.horizontalSizeClass ?? "unknown"} ${hinge === null ? "none" : "crease"}`,
+    galaxy: Platform.OS === "android",
     captureToken: session.captureToken,
     isRouteActive: props.isRouteActive,
     subscribeToRouteInactive: props.subscribeToRouteInactive,
@@ -708,6 +711,9 @@ export function MirrorStage(props: {
   // free and is disabled - never removed - while no live grant can act.
   // Hiding is local, so a drawn IME stays dismissible after the grant ends.
   const keyboardDrawn = session.control.keyboardVisible || keyboardVisible;
+  // The key row's one drawn state: the menu's Keys row and the bar's toggle
+  // read this same value, so they never disagree with the strip.
+  const keysShown = mirrorKeysShown({ keysOpen, keyboardReservedHeight });
   const keyboardControl = capsuleSlotFree
     ? {
         checked: keyboardDrawn,
@@ -806,7 +812,7 @@ export function MirrorStage(props: {
     // oxlint-disable-next-line react/refs -- the refs are read when the rail's Keyboard button is pressed, not here
     keyboardControl === undefined || keyboardControl === null
       ? null
-      : keyboardVisible || keysOpen
+      : keysShown
         ? {
             // The same act the strip's Hide button had: drop the IME if it
             // is up, and close the key row either way.
@@ -1131,26 +1137,15 @@ export function MirrorStage(props: {
     inputDeck: trackpadDeck,
     rail: inactiveRail,
   });
-  // The live view keeps its planned frame through a transient interruption;
-  // only the inactive page takes the recovered slot.
-  // Fit and Fill need the same viewport. Matching the displayed aspect can
-  // make them identical, so resizing on zoom mode would toggle the layout.
-  const overlayGalaxyAt = (moment: {
-    readonly ime: boolean;
-    readonly keyboard: number;
-    readonly keys: boolean;
-  }) =>
-    Platform.OS === "android" &&
-    pictureHinge === null &&
-    trackpadDeck === null &&
-    !moment.ime &&
-    moment.keyboard === 0 &&
-    !moment.keys &&
-    !screenReader;
-  const overlayGalaxy = overlayGalaxyAt({
-    ime: keyboardVisible,
-    keyboard: keyboardReservedHeight,
-    keys: keysOpen,
+  // The picture keeps one frame through an interruption; only the inactive
+  // page takes the recovered slot. Fit and Fill share it (a matching aspect
+  // makes them identical). The Galaxy overlay spans the window - bar, key
+  // strip and IME float over it - unless a screen reader needs the slot.
+  const overlayGalaxy = galaxyPictureSpansWindow({
+    platform: Platform.OS === "android" ? "android" : "ios",
+    hinge: pictureHinge,
+    inputDeck: trackpadDeck,
+    screenReader,
   });
   // While the bars are away Fill reaches the glass, cleared only by the IME
   // or a laptop hinge; Fit keeps its planned slot. The Duo's system bar floats
@@ -1206,7 +1201,7 @@ export function MirrorStage(props: {
     restChrome,
     { width, height },
     {
-      overlay: overlayGalaxyAt({ ime: false, keyboard: 0, keys: false }),
+      overlay: overlayGalaxy,
       // The Duo's bar floats over the picture, so Match takes the whole window
       // and its display takes the Duo's aspect with no bands and no crop.
       floating: restChrome.vertical,
@@ -2424,10 +2419,10 @@ export function MirrorStage(props: {
                 textSelecting || windowShareLive
                   ? null
                   : {
-                      open: keysOpen || keyboardVisible,
+                      open: keysShown,
                       available: keyControl !== null,
                       onToggle: () => {
-                        if (keysOpen || keyboardVisible) {
+                        if (keysShown) {
                           closeKeys();
                         } else {
                           setKeysOpen(true);

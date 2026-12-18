@@ -5250,7 +5250,7 @@ it("routes audio through More without opening Display and offers no control requ
   );
   await ui.press("More options");
   await ui.press("Mac audio");
-  await ui.press("Phone mic for Codex");
+  await ui.press("Use phone mic on the Mac");
   expect(native.setMirrorAudio.mock.calls).toEqual([
     [owner, "fixture-focus", revision, "sound", true],
     [owner, "fixture-focus", revision, "mic", true],
