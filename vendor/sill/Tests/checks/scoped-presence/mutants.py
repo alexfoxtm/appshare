@@ -13,7 +13,8 @@ import module
 WT = sys.argv[1]
 CHECK = "scoped-presence"
 # The files the check reads as text at run time; the compiled module is CatalogWindows.swift.
-READ = ["Sources/SillHost/ScopedShare.swift", "Sources/SillHost/StreamCoordinator.swift",
+READ = ["Sources/SillHost/ScopedShare.swift", "Sources/SillHost/ScopedPublication.swift",
+        "Sources/SillHost/StreamCoordinator.swift",
         "Sources/SillHost/StreamServer.swift", "Sources/SillHost/HostViewerModeSession.swift"]
 MUTANTS = [
     ("lookup timeout leaks a permission diagnosis", "Sources/SillHost/StreamCoordinator.swift",
@@ -50,6 +51,17 @@ MUTANTS = [
     ("input stops the share while waiting", "Sources/SillHost/StreamCoordinator.swift",
      "if !CatalogWindows.keepsSelectedWindow(presence), !share.switchingSibling,",
      "if !share.switchingSibling,"),
+    ("a recoverable single-window loss drops its grant", "Sources/SillHost/ScopedPublication.swift",
+     "if !recoverable { value = nil; listening = nil }",
+     "if !recoverable || value?.singleWindowID != nil { value = nil; listening = nil }"),
+    ("a single window cannot bind again after a loss", "Sources/SillHost/ScopedPublication.swift",
+     "if value?.singleWindowID != nil, captureEpoch != nil { return false }",
+     "if value?.singleWindowID != nil, captureEpoch != nil || captureInterrupted { return false }"),
+    ("a single-window loss retries a moved window", "Sources/SillHost/StreamCoordinator.swift",
+     "if presence.liveBounds == share.frame {", "if presence.liveBounds != nil {"),
+    ("the in-place restart refuses a single window", "Sources/SillHost/StreamCoordinator.swift",
+     "guard current(), !share.backgroundPaused,\n              virtualDesktopGrant == nil, virtualDesktopAttempt == nil else { return false }",
+     "guard current(), !share.backgroundPaused, share.publication.singleWindowID == nil,\n              virtualDesktopGrant == nil, virtualDesktopAttempt == nil else { return false }"),
     ("a dropped keyframe is counted as sent", "Sources/SillHost/StreamServer.swift",
      """            guard send(frame.bytes, to: client, isKeyframe: frame.format != nil,
                        frameAt: frame.encodedAt, indivisible: keyframeAllowance) else {

@@ -67,12 +67,20 @@ func watchOutcome(_ p: Presence, frame: CGRect, pending: Bool, switching: Bool) 
     return CatalogWindows.keepsSelectedWindow(p) ? .keep : .end
 }
 
-/// The capture-loss callback of a scoped share (path B; a single window cannot recover and ends at
-/// once): a recoverable loss keeps a window that is off screen or unknown, and restarts only on
-/// screen; a loss that cannot restart follows the existing end policy.
+/// The capture-loss callback of a scoped share: a recoverable loss keeps a window that is off
+/// screen or unknown, and restarts only on screen; a loss that cannot restart follows the existing
+/// end policy. A single window retries the same way while its exact window is still chosen.
 func lossOutcome(_ p: Presence, canRestart: Bool) -> Outcome {
     guard canRestart, CatalogWindows.keepsSelectedWindow(p) else { return .end }
     return p.liveBounds == nil ? .wait : .resume
+}
+
+/// A single window's loss: retry or wait while its exact window is still the bound one, but a move,
+/// a close or a refusal ends the frozen choice instead of following another window.
+func singleLossOutcome(_ p: Presence, frame: CGRect, canRestart: Bool) -> Outcome {
+    guard canRestart, CatalogWindows.keepsSelectedWindow(p) else { return .reset }
+    guard let b = p.liveBounds else { return .wait }
+    return b == frame ? .resume : .reset
 }
 
 /// A background return: a closed window ends it; any other look keeps the grant, and only a live one
@@ -147,6 +155,17 @@ check(refitOutcome(.offscreen(nil), frame: frame, fitFailed: true) == .keep
       "a failed refit off screen or unknown keeps the share")
 check(lossOutcome(.live(frame), canRestart: false) == .end && lossOutcome(.offscreen(nil), canRestart: false) == .end,
       "a loss that cannot restart follows the existing end policy")
+for (name, p) in [("live at its frame", Presence.live(frame)),
+                  ("minimized", .offscreen(nil)), ("a failed enumeration", .unknown)] {
+    check(singleLossOutcome(p, frame: frame, canRestart: true) == lossOutcome(p, canRestart: true),
+          "a single window retries like any share, \(name)")
+}
+check(singleLossOutcome(.live(moved), frame: frame, canRestart: true) == .reset,
+      "a moved single window ends its frozen choice")
+check(singleLossOutcome(.live(frame), frame: frame, canRestart: false) == .reset,
+      "a refusal or a spent start ends a single window")
+check(singleLossOutcome(.closed, frame: frame, canRestart: true) == .reset,
+      "a confirmed close ends a single window")
 
 // MARK: Main and failure paths, one after another
 
@@ -326,11 +345,27 @@ let lossSource = body(coordinator, from: "let onUnavailable: ((WindowCapture.Sco
 check(lossSource?.contains("CatalogWindows.keepsSelectedWindow(presence)") == true
         && lossSource?.contains("share.captureResumePending = .init(lostEpoch: captureEpoch)") == true,
       "the capture loss keeps an off-screen or unknown window and resumes it later")
-check(lossSource?.contains("resetViewerMode(share.publication.recipient, presence: presence)") == true,
-      "a single-window capture loss still ends the frozen choice at once")
 let singleLoss = section(lossSource, from: "if share.publication.singleWindowID != nil {", to: "// The active retry loop")
-check(singleLoss?.contains("keepsSelectedWindow") == false,
-      "the single-window loss branch cannot recover even while waiting")
+check(singleLoss?.contains("CatalogWindows.keepsSelectedWindow(presence)") == true
+        && singleLoss?.contains("restartInterruptedScopedCapture(share)") == true
+        && singleLoss?.contains("share.captureResumePending = .init(lostEpoch: captureEpoch)") == true,
+      "the single-window loss retries a still-open window and waits for an off-screen one")
+check(singleLoss?.contains("presence.liveBounds == share.frame") == true
+        && singleLoss?.contains("resetViewerMode(share.publication.recipient, presence: presence)") == true,
+      "a moved, closed or refused single window still ends the frozen choice")
+
+let publication = try! String(contentsOfFile: "Sources/SillHost/ScopedPublication.swift", encoding: .utf8)
+let endCapture = body(publication, from: "func endCapture(", to: "/// Stop delivery for a reserved generation")
+check(endCapture?.contains("if !recoverable { value = nil; listening = nil }") == true
+        && endCapture?.contains("singleWindowID") == false,
+      "a recoverable loss keeps the grant, a single window's too; a refusal or close drops it")
+let bindCapture = body(publication, from: "func bindCapture(", to: "/// Suspend only this capture")
+check(bindCapture?.contains("if value?.singleWindowID != nil, captureEpoch != nil { return false }") == true,
+      "a single window refuses only a second capture at once, and binds again after a loss")
+let restartCapture = body(coordinator, from: "private func restartScopedCapture(for share: ScopedWindowShare",
+                          to: "private func handleScoped(")
+check(restartCapture?.contains("share.publication.singleWindowID == nil") == false,
+      "the in-place restart is not refused to a single window")
 
 let returnSource = body(coordinator, from: "private func resumeScopedShareFromBackground(",
                         to: "private func cancelBackgroundHold(")

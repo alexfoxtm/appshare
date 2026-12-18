@@ -315,6 +315,14 @@ extension FileUploadTransportTests {
         XCTAssertFalse(grant.permits(.sessionThumbnailPreference, from: ObjectIdentifier(owner)))
         XCTAssertFalse(publication.allows(.macMenu, to: ObjectIdentifier(owner), generation: selected.id))
         XCTAssertTrue(publication.endCapture(epoch, generation: selected.id, recoverable: true))
+        // A recoverable loss keeps the exact window's grant for one retry of the same window.
+        XCTAssertFalse(publication.allows(.frame, to: ObjectIdentifier(owner), generation: selected.id))
+        let retry = UUID()
+        XCTAssertTrue(publication.bindCapture(retry, generation: selected.id))
+        XCTAssertTrue(publication.activateCapture(retry, generation: selected.id))
+        XCTAssertTrue(publication.allows(.frame, to: ObjectIdentifier(owner), generation: selected.id))
+        // A confirmed close or refusal drops it for good.
+        XCTAssertTrue(publication.endCapture(retry, generation: selected.id, recoverable: false))
         XCTAssertFalse(publication.bindCapture(UUID(), generation: selected.id))
         XCTAssertFalse(publication.allows(.frame, to: ObjectIdentifier(owner), generation: selected.id))
         withExtendedLifetime((owner, other)) {}

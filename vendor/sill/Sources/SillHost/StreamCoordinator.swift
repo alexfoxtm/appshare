@@ -4965,8 +4965,27 @@ package final class StreamCoordinator {
                               share.publication.generation == generation, self.scopedStarting != generation else { return }
                         let presence = share.windowPresence()
                         if share.publication.singleWindowID != nil {
-                            // Capture can stop before the watch sees a close. Loss alone is not a close.
-                            self.resetViewerMode(share.publication.recipient, presence: presence)
+                            // Capture can stop before the watch sees a close. Loss alone is not a close:
+                            // a recoverable stop of the still-open exact window retries like any other
+                            // share. A close, a refusal, a moved window or a spent budget ends the choice.
+                            if loss.canRestart, self.scopedCaptureRecovery == generation { return }
+                            guard share.captureEpoch == captureEpoch else { return }
+                            if loss.canRestart, !share.refitting, !share.switchingSibling,
+                               CatalogWindows.keepsSelectedWindow(presence) {
+                                if presence.liveBounds == share.frame {
+                                    self.restartInterruptedScopedCapture(share)
+                                } else if presence.liveBounds == nil {
+                                    // No input, no media and no restart against stale bounds: the watch
+                                    // resumes the exact window when it is back.
+                                    share.captureResumePending = .init(lostEpoch: captureEpoch)
+                                    self.sessionLog.notice("share.windowWaiting win=\(share.window.windowID, privacy: .public)")
+                                } else {
+                                    // The exact window moved: its frozen choice ends, as the watch does.
+                                    self.resetViewerMode(share.publication.recipient, presence: presence)
+                                }
+                            } else {
+                                self.resetViewerMode(share.publication.recipient, presence: presence)
+                            }
                             return
                         }
                         // The active retry loop handles recoverable loss near the activation boundary.
@@ -12549,9 +12568,12 @@ extension StreamCoordinator {
                                                            keepsWaitingSession: true)
                 self.stopScopedShare(reason: recovery.reason, windowSwitch: false,
                                      keepConnection: recovery.keepConnection,
+                                     keepingRecipient: recovery.keepConnection,
                                      preserveOnScreenLock: recovery.preserveOnScreenLock)
                 if recovery.keepConnection {
-                    self.note("The Mac couldn’t restart screen capture. Choose the app again to retry.", owner: .picker(id))
+                    let again = share.publication.singleWindowID != nil ? "window" : "app"
+                    self.note("The Mac couldn’t restart screen capture. Choose the \(again) again to retry.",
+                              owner: .picker(id))
                     self.publishPicker(id)
                 }
             } else if self.scopedShare == nil, !self.switching {
@@ -12564,7 +12586,9 @@ extension StreamCoordinator {
                                       recovering: Bool = false, captureWindow: SCWindow? = nil,
                                       provedAt: Int? = nil,
                                       current: @escaping () -> Bool, epochInstalled: ((UUID) -> Void)? = nil) async -> Bool {
-        guard current(), !share.backgroundPaused, share.publication.singleWindowID == nil,
+        // A single window recovers in place too: the caller proves the exact window and the grant is
+        // immutable, so this path never reselects or replaces it.
+        guard current(), !share.backgroundPaused,
               virtualDesktopGrant == nil, virtualDesktopAttempt == nil else { return false }
         let ownedEpoch = streamCallbackEpoch
         let ownedStream = capture.currentStream
