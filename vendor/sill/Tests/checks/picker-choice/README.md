@@ -7,8 +7,11 @@ multi-device chooser starts unselected. Losing or deliberately changing a destin
 optional grants. Window menu text stays compact for unique windows; same-app windows that share a
 title (including untitled ones) carry their own window number, which stays with the ID when the
 catalog order reverses, and their size when known. The failure case also reads the two views to
-confirm they use these rules.
+confirm they use these rules. While a share, Mirror or Virtual Desktop is live, Share Window is
+disabled and the chooser says a share is already running and how to stop it, whether it was live
+when the chooser opened or started while it was open; a refusal never shows an earlier share's
+note, and the button returns when the share ends.
 
-**Compiles:** `PickerRetention`, `ScopedShareGrants` and `WindowChoiceLabels`, extracted verbatim from
-`Sources/SillMenuBar/ScopedShareWindow.swift` (Foundation only, no views), with this check's
-`main.swift`.
+**Compiles:** `PickerRetention`, `ScopedShareGrants`, `WindowChoiceLabels` and
+`ScopedShareAvailability`, extracted verbatim from `Sources/SillMenuBar/ScopedShareWindow.swift`
+(Foundation only, no views), with this check's `main.swift`.
