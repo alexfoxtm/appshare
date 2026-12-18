@@ -54,20 +54,30 @@ enum CaptureGeometryPolicy {
     struct BufferGate: Sendable {
         private(set) var generation: UInt32 = 0
         private var pending: (pixelWidth: Int, pixelHeight: Int, source: UInt32)?
+        /// The display time of the cut taken before the filter was changed: a frame displayed at or
+        /// before it is the old picture, even at the new size (a window move keeps the size).
+        private var cut: UInt64 = 0
         private var proven = false
 
-        mutating func begin(generation: UInt32, pixelWidth: Int, pixelHeight: Int, source: UInt32) {
+        mutating func begin(generation: UInt32, pixelWidth: Int, pixelHeight: Int, source: UInt32,
+                            cut: UInt64 = 0) {
             self.generation = generation
             pending = (pixelWidth, pixelHeight, source)
+            self.cut = cut
             proven = false
         }
 
         /// Whether this buffer is the new picture's. Before `begin`, everything is, as it always was.
-        mutating func admits(pixelWidth: Int, pixelHeight: Int, source: UInt32) -> Bool {
+        /// While waiting, a buffer must have the new size and source *and* have been displayed after
+        /// the cut: the old picture at the same size is never labelled with the new mapping.
+        mutating func admits(pixelWidth: Int, pixelHeight: Int, source: UInt32,
+                             displayTime: UInt64? = nil) -> Bool {
             guard let pending else { return true }
             guard pixelWidth == pending.pixelWidth, pixelHeight == pending.pixelHeight, source == pending.source else {
                 return false
             }
+            guard !proven else { return true }
+            guard let displayTime, displayTime > cut else { return false }
             proven = true
             return true
         }

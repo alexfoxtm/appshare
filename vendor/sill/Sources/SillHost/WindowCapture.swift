@@ -358,6 +358,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             mirror = mirrorState
             self.exactWindowList = exactWindowList
             self.configuration = config
+            geometryGate = CaptureGeometryPolicy.BufferGate()
             captureMode = mode
             if let frameHandler { self.onFrame = frameHandler }
             self.onAttachedFrame = attachedHandler
@@ -738,13 +739,16 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     ///
     /// `sourceRect` is display-local points (nil for the window alone), `exactWindowList` says the
     /// filter names its windows, and `generation` gates the buffers that follow.
+    @discardableResult
     func applyGroup(filter: SCContentFilter, sourceRect: CGRect?, width: Int, height: Int,
-                    exactWindowList: Bool, generation: UInt32) async throws {
+                    exactWindowList: Bool, generation: UInt32) async throws -> Bool {
         let (stream, config) = stateLock.withLock { () -> (SCStream?, SCStreamConfiguration?) in
             guard let stream = self.stream, let config = self.configuration else { return (nil, nil) }
             return (stream, config)
         }
-        guard let stream, let config, width > 1, height > 1 else { return }
+        guard let stream, let config, width > 1, height > 1 else { return false }
+        // Before the request: any frame displayed up to here is the old picture.
+        let cut = mach_absolute_time()
         let deadline = ContinuousClock.now + .seconds(2)
         try await stream.boundedUpdate(until: deadline) { completion in
             stream.updateContentFilter(filter, completionHandler: completion)
@@ -756,10 +760,12 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         try await stream.boundedUpdate(until: deadline) { completion in
             stream.updateConfiguration(config, completionHandler: completion)
         }
-        stateLock.withLock {
-            guard self.stream === stream else { return }
+        return stateLock.withLock {
+            guard self.stream === stream else { return false }
             self.exactWindowList = exactWindowList
-            geometryGate.begin(generation: generation, pixelWidth: width, pixelHeight: height, source: 0)
+            geometryGate.begin(generation: generation, pixelWidth: width, pixelHeight: height, source: 0,
+                               cut: cut)
+            return true
         }
     }
 
@@ -967,9 +973,13 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
               let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { Stats.shared.bump("cap.noPixels"); return }
         // A frame queued before a group change is not the new picture: drop it until one of the new
         // size arrives, so it is never encoded under the new geometry.
+        let displayTime = (attachments.first?[.displayTime] as? NSNumber).flatMap {
+            CFGetTypeID($0) == CFNumberGetTypeID() && !CFNumberIsFloatType($0) ? $0.uint64Value : nil
+        }
         let geometryAdmits = stateLock.withLock {
             geometryGate.admits(pixelWidth: CVPixelBufferGetWidth(pixelBuffer),
-                                pixelHeight: CVPixelBufferGetHeight(pixelBuffer), source: 0)
+                                pixelHeight: CVPixelBufferGetHeight(pixelBuffer), source: 0,
+                                displayTime: displayTime)
         }
         guard geometryAdmits else { Stats.shared.bump("cap.geometryHold"); return }
         switch gateMirror(stream, info: attachments.first, pixels: pixelBuffer, pts: CMSampleBufferGetPresentationTimeStamp(sampleBuffer)) {

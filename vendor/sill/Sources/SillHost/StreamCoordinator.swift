@@ -4787,10 +4787,12 @@ package final class StreamCoordinator {
             Task { @MainActor in
                 guard self.groupSessionToken == token else { return }
                 do {
-                    try await capture.applyGroup(filter: plan.filter, sourceRect: plan.sourceRect,
-                                                 width: plan.width, height: plan.height,
-                                                 exactWindowList: plan.isGroup,
-                                                 generation: plan.stamp.generation)
+                    let applied = try await capture.applyGroup(filter: plan.filter, sourceRect: plan.sourceRect,
+                                                               width: plan.width, height: plan.height,
+                                                               exactWindowList: plan.isGroup,
+                                                               generation: plan.stamp.generation)
+                    // Never publish a generation the capture did not take.
+                    guard applied else { return }
                     self.groupGeneration = plan.stamp.generation
                     self.groupCanvas = plan.isGroup ? plan.stamp.canvas : nil
                     let message = StreamMessage(kind: .captureGeometry,

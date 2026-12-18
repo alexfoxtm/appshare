@@ -32,6 +32,8 @@ final class WindowGroupSession {
     private var hold: WindowGroup.CanvasHold
     private var lifeline = CaptureGeometryPolicy.Lifeline()
     private var refreshTask: Task<Void, Never>?
+    /// One look when the canvas hold runs out, so the group goes back to the window after the menus close.
+    private var shrinkTask: Task<Void, Never>?
     private var lastGeneration: UInt32 = 0
     private var wasGroup = false
     private var refreshSerial = 0
@@ -60,11 +62,16 @@ final class WindowGroupSession {
         stopped = true
         refreshTask?.cancel()
         refreshTask = nil
+        shrinkTask?.cancel()
+        shrinkTask = nil
         observer?.stop()
         observer = nil
     }
 
-    deinit { refreshTask?.cancel() }
+    deinit {
+        refreshTask?.cancel()
+        shrinkTask?.cancel()
+    }
 
     private func schedule() {
         guard !stopped else { return }
@@ -93,6 +100,19 @@ final class WindowGroupSession {
             ?? content.displays.first.map(\.frame)
         let canvas = hold.update(shared: window.frame, members: resolution.members, display: display,
                                  now: ProcessInfo.processInfo.systemUptime)
+        // A held canvas is let go on time even when no AX notification comes again.
+        if let shrinksAt = hold.shrinksAt {
+            shrinkTask?.cancel()
+            let wait = max(0, shrinksAt - ProcessInfo.processInfo.systemUptime)
+            shrinkTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(Int(wait * 1000) + 20))
+                guard !Task.isCancelled else { return }
+                self?.tick()
+            }
+        } else {
+            shrinkTask?.cancel()
+            shrinkTask = nil
+        }
         let isGroup = !resolution.members.isEmpty || canvas != window.frame
         let listed = content.windows.filter { window in resolution.members.contains { $0.id == window.windowID } }
         let companions = resolution.members.compactMap { member -> CaptureGeometry.Companion? in

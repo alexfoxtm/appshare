@@ -46,14 +46,23 @@ check(life.current?.message.generation == 4 && life.current?.message.companions 
 
 var gate = P.BufferGate()
 check(gate.admits(pixelWidth: 400, pixelHeight: 300, source: 7), "before a change every buffer is admitted")
-gate.begin(generation: 9, pixelWidth: 960, pixelHeight: 720, source: 10)
+gate.begin(generation: 9, pixelWidth: 960, pixelHeight: 720, source: 10, cut: 100)
 check(gate.awaitsFirstBuffer, "a new mapping waits for its first buffer")
-check(!gate.admits(pixelWidth: 800, pixelHeight: 600, source: 7), "an old buffer is never labelled with the new mapping")
-check(!gate.admits(pixelWidth: 960, pixelHeight: 720, source: 7), "another source's buffer is dropped too")
-check(!gate.admits(pixelWidth: 800, pixelHeight: 600, source: 10), "the old size is still dropped")
-check(gate.admits(pixelWidth: 960, pixelHeight: 720, source: 10), "the first buffer of the new picture is admitted")
+check(!gate.admits(pixelWidth: 800, pixelHeight: 600, source: 7, displayTime: 90), "an old buffer is never labelled with the new mapping")
+check(!gate.admits(pixelWidth: 960, pixelHeight: 720, source: 7, displayTime: 101), "another source's buffer is dropped too")
+check(!gate.admits(pixelWidth: 800, pixelHeight: 600, source: 10, displayTime: 101), "the old size is still dropped")
+check(!gate.admits(pixelWidth: 960, pixelHeight: 720, source: 10, displayTime: 100), "a buffer displayed at the cut is the old picture")
+check(!gate.admits(pixelWidth: 960, pixelHeight: 720, source: 10), "a buffer with no display time proves nothing")
+check(gate.admits(pixelWidth: 960, pixelHeight: 720, source: 10, displayTime: 101), "the first buffer after the cut is admitted")
 check(!gate.awaitsFirstBuffer, "and the wait ends")
-check(gate.admits(pixelWidth: 960, pixelHeight: 720, source: 10), "later buffers of it are admitted")
+check(gate.admits(pixelWidth: 960, pixelHeight: 720, source: 10, displayTime: 102), "later buffers of it are admitted")
+
+var remap = P.BufferGate()
+remap.begin(generation: 3, pixelWidth: 960, pixelHeight: 720, source: 0, cut: 200)
+check(!remap.admits(pixelWidth: 960, pixelHeight: 720, source: 0, displayTime: 150),
+      "a same-size remap drops a buffer from before the cut")
+check(remap.admits(pixelWidth: 960, pixelHeight: 720, source: 0, displayTime: 201),
+      "and admits the first one after it")
 
 // MARK: Input
 
