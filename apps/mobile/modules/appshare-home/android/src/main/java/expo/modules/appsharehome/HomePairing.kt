@@ -187,7 +187,7 @@ internal class HomePairing(
           else -> "declined"
         })
         val macMessage = canonicalBytes(first["pake"] as String, 32)
-        val fin = try { PairingPAKE.deviceFinish(start, macMessage) } finally { macMessage.fill(0) }
+        val fin = (try { PairingPAKE.deviceFinish(start, macMessage) } finally { macMessage.fill(0) })
           ?: throw HomeFailure("wrong-code")
         expected = fin.macProof
         val record = coroutineScope {
