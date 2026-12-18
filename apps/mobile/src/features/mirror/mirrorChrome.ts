@@ -95,7 +95,7 @@ export type MirrorChrome = {
   readonly topBar: MirrorRect | null;
   /** Reserved strip for the bottom-corner round buttons (zero when collapsed). */
   readonly bottomBand: MirrorRect;
-  /** The round keyboard button: bottom-right, in the top bar when short, or the Duo rail's own bottom item (null: the rail owns it). */
+  /** The round keyboard button: bottom-right, in the top bar when short, or the vertical side bar's own bottom item (null: the rail owns it). */
   readonly keyboardButton: MirrorRect | null;
   /** True when the top bar owns the keyboard button (never beside a key strip). */
   readonly keyboardInTopBar: boolean;
@@ -776,7 +776,7 @@ export function deriveChooserPage(input: {
   readonly slot: MirrorRect;
   readonly hinge: MirrorHinge | null;
   readonly keyboardHeight?: number;
-  /** The Duo rail, so a book page on its side never wins on width alone. */
+  /** The vertical side bar, so a book page on its side never wins on width alone. */
   readonly rail?: MirrorRect | null;
 }): MirrorRect {
   const { slot, hinge } = input;

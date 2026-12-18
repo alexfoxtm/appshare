@@ -416,7 +416,7 @@ export function MirrorStage(props: {
   const barsHidden = Platform.OS === "ios" && mountPicture && props.active && props.foreground;
 
   // The status bar's room is held across its hide (mirrorImmersive.ts), so
-  // the picture, the toolbar and the Duo rail lay out exactly as they did
+  // the picture, the toolbar and the vertical side bar lay out exactly as they did
   // with the bar; a new window geometry starts the hold over, keeping the
   // hidden fact.
   const insetHold = useMirrorInsetHold({
@@ -1584,7 +1584,7 @@ export function MirrorStage(props: {
   // becomes a safe-area sheet, never a zero-height modal with a scrim. The
   // layout's own popover area keeps a book card on its side of the crease.
   const pickerAnchor = picker === "windows" ? overflowAnchor : displayAnchor;
-  // The Duo rail is a full-height column: across a horizontal fold the card may
+  // The vertical side bar is a full-height column: across a horizontal fold the card may
   // use either clear pane, the trigger's own side first, so a keyboard over the
   // lower pane no longer hides Display and Window from the upper one.
   const pickerBounds =
@@ -1609,7 +1609,7 @@ export function MirrorStage(props: {
     keyboardHeight,
   });
   // One reachability gate for every real Display action, not only the docked dock.
-  // The Duo rail owns its card: it never docks into the tabletop deck.
+  // The vertical side bar owns its card: it never docks into the tabletop deck.
   const deckDocked = !controlsColumn && layout.capsule.mode === "docked";
   const panelReachable = deckDocked ? isDeckPanelReachable(layout.deck) : popoverSlot !== null;
   // The exact reasons the opening guard below refuses: a pending window share

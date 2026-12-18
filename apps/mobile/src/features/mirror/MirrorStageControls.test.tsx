@@ -537,7 +537,7 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   await ui.press("Microphone");
   expect(setMirrorAudio).toHaveBeenLastCalledWith("microphone.arm", true);
 
-  // The same control in the Duo rail: a hinged, wide phone keeps it too.
+  // The same control in the vertical side bar: a hinged, wide phone keeps it too.
   harness.width = 844;
   harness.height = 390;
   harness.metrics = {

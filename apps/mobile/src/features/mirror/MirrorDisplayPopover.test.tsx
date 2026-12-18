@@ -3745,7 +3745,7 @@ it("keeps one control surface through the Duo posture changes", async () => {
       expect(surfaces()).toHaveLength(1);
       const controls = ui.controls()!;
       const rect = chromeRect(controls);
-      // Upright, every posture stays in the top strip: the Duo rail is for a
+      // Upright, every posture stays in the top strip: the vertical side bar is for a
       // sideways surface with the system's side bar, not for the fold alone.
       // The Galaxy's bar keeps to the controls' page while the fold is bent.
       const width = isAndroid && posture !== null ? 328 : 673;
@@ -4109,7 +4109,7 @@ it("repositions the overflow above its trigger when below is cramped", async () 
     await ui.press("More options");
     const menu = ui.container.querySelector<HTMLElement>('[role="menu"]')!;
     const top = Number.parseFloat(menu.style.top || "0");
-    // The trigger is the third item of the 56 pt Duo rail column.
+    // The trigger is the third item of the 56 pt vertical side bar column.
     expect(top).toBeLessThan(72 + 44 * 2 + 12);
     expect(Number.parseFloat(menu.style.maxHeight || "0")).toBeGreaterThan(0);
   } finally {

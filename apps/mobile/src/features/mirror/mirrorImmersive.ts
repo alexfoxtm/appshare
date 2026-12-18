@@ -176,7 +176,7 @@ export function mirrorFillBounds(input: {
 }
 
 /** Fill's glass extension: only Fill takes it, only while the bars are away, never past
- * the IME or a laptop hinge. `bounds` excludes chrome (the Duo rail); without it only
+ * the IME or a laptop hinge. `bounds` excludes chrome (the vertical side bar); without it only
  * the bottom room is taken, as on an iPhone or iPad. */
 export function mirrorPictureRect(input: {
   readonly picture: MirrorRect;

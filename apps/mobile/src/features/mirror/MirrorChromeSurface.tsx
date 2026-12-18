@@ -837,7 +837,7 @@ export function helpPanelMinimums(fontScale: number) {
   return { readable: HELP_PANEL_PADDING * 2 + header + HELP_GAP + row };
 }
 
-/** The anchored gesture cheat sheet, opened by `?` (left of the Duo rail). */
+/** The anchored gesture cheat sheet, opened by `?` (left of the vertical side bar). */
 export function MirrorHelpPopover(props: {
   readonly anchor: MirrorRect;
   readonly mode: "directTouch" | "touchpad";
