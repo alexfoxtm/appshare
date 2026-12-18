@@ -31,6 +31,21 @@ final class HomeExchange: @unchecked Sendable {
     private var current: Bool { lifetime.isCurrent && lease.isCurrent && bound?.isCurrent == true }
 
     func start(qr: Data) {
+        start { owner, ports, accepted in
+            LANPairing(owner: owner, qr: qr, ports: ports, start: accepted)
+        }
+    }
+
+    /// The typed 6-digit code: same Mac, then the code, then the six-digit
+    /// comparison, then Trust on the Mac. The Mac's key is learned from TLS
+    /// and bound by the PAKE, so there is no pin to dial with.
+    func start(code: String) {
+        start { owner, ports, accepted in
+            LANPairing(owner: owner, code: code, ports: ports, start: accepted)
+        }
+    }
+
+    private func start(make: @escaping (LANPairing.Owner, LANPairing.Ports, UInt64) -> LANPairing?) {
         let accepted = PairingClock.now()
         queue.async { [self] in
             guard lifetime.isCurrent, lease.isCurrent, lease.interface.type == .wifi,
@@ -42,6 +57,10 @@ final class HomeExchange: @unchecked Sendable {
                 self?.owner == source && self?.current == true
             }, preflight: { [weak self] _, id, deadline in
                 self?.prepare(id, deadline: deadline)
+            }, preflightCode: { [weak self] _, deadline in
+                self?.prepareCode(deadline: deadline)
+            }, admitCode: { [weak self] _, id, pin, deadline in
+                self?.admitCode(id, pin: pin, deadline: deadline) ?? false
             }, channel: { [weak self] _, command in
                 self?.channel(command)
             }, prompt: { [weak self] _, event in
@@ -54,8 +73,7 @@ final class HomeExchange: @unchecked Sendable {
                     self.current && PairingClock.now() < deadline
                 }
             }, release: { [weak self] _, result in self?.finish(result) })
-            guard let exchange = LANPairing(owner: owner, qr: qr, ports: ports, start: accepted)
-            else { return finish(.failed) }
+            guard let exchange = make(owner, ports, accepted) else { return finish(.failed) }
             transaction = exchange
             exchange.start()
         }
@@ -87,6 +105,32 @@ final class HomeExchange: @unchecked Sendable {
         catch HomePairingStore.Fault.locked { failure = "locked" }
         catch { failure = "unavailable" }
         enqueue(.failed)
+    }
+
+    /// The typed code's first step: this phone's key, before the Mac is known.
+    private func prepareCode(deadline: UInt64) {
+        do {
+            let identity = try HomePairingStore.shared.identityForPairing {
+                self.current && PairingClock.now() < deadline
+            }
+            enqueue(.prepared(deviceDigest: identity.fingerprint))
+        } catch HomePairingStore.Fault.locked { failure = "locked"; enqueue(.failed) }
+        catch { failure = "unavailable"; enqueue(.failed) }
+    }
+
+    /// After TLS proved the Mac: run the store's admission for this exact pin.
+    private func admitCode(_ id: String, pin: Data, deadline: UInt64) -> Bool {
+        do {
+            let (snapshot, _) = try HomePairingStore.shared.prepare(id) {
+                self.current && PairingClock.now() < deadline
+            }
+            before = snapshot
+            return true
+        } catch HomePairingStore.Fault.duplicate { failure = "duplicate" }
+        catch HomePairingStore.Fault.continuity { failure = "re-pair-required" }
+        catch HomePairingStore.Fault.locked { failure = "locked" }
+        catch { failure = "unavailable" }
+        return false
     }
 
     private func channel(_ command: LANPairing.Channel) {

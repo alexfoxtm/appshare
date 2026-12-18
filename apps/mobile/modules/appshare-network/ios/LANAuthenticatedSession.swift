@@ -103,9 +103,9 @@ enum LANSessionOpener {
                                isCurrent: isCurrent, identityIfPresent: identityIfPresent)
     }
 
-    static func pair(lease: LANEnrollmentLease, pin: Data, digest: Data, until: UInt64,
+    static func pair(lease: LANEnrollmentLease, pin: Data?, digest: Data, until: UInt64,
                      isCurrent: @escaping @Sendable () -> Bool) async throws -> LANAuthenticatedSession {
-        guard lease.interface.type == .wifi, pin.count == 32 else { throw LANSessionOpenError.stale }
+        guard lease.interface.type == .wifi, pin == nil || pin?.count == 32 else { throw LANSessionOpenError.stale }
         return try await bound(lease: lease, pin: pin, alpn: PairingWire.pairingALPN,
                                deadline: DispatchTime(uptimeNanoseconds: until), isCurrent: isCurrent) {
             guard let identity = DeviceIdentity.existing(), identity.fingerprint == digest else { return nil }
@@ -113,7 +113,7 @@ enum LANSessionOpener {
         }
     }
 
-    private static func bound(lease: any LANLease, pin: Data, alpn: String, deadline: DispatchTime,
+    private static func bound(lease: any LANLease, pin: Data?, alpn: String, deadline: DispatchTime,
                               isCurrent: @escaping @Sendable () -> Bool,
                               identityIfPresent: @escaping @Sendable () -> RemoteIdentity?) async throws -> LANAuthenticatedSession {
         let ownerIsCurrent: @Sendable () -> Bool = {
@@ -160,7 +160,7 @@ enum LANSessionOpener {
         return session
     }
 
-    private static func start(route: LANBoundRoute, lease: any LANLease, pin: Data, alpn: String, identity: RemoteIdentity,
+    private static func start(route: LANBoundRoute, lease: any LANLease, pin: Data?, alpn: String, identity: RemoteIdentity,
                               ownerIsCurrent: @escaping @Sendable () -> Bool, pending: LANPendingOpen) {
         let eventQueue = DispatchQueue(label: "dev.appshare.lan-session.events")
         let verification = Verification()

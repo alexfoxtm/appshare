@@ -15,6 +15,8 @@ import Foundation
 //     apps/mobile/modules/appshare-network/ios/RemoteIdentity.swift \
 //     apps/mobile/modules/appshare-network/ios/PairedMacs.swift \
 //     apps/mobile/modules/appshare-network/ios/LANDiscoverySeam.swift \
+//     apps/mobile/modules/appshare-network/ios/PairingProof.swift \
+//     apps/mobile/modules/appshare-network/ios/PairingPAKE.swift \
 //     apps/mobile/modules/appshare-network/ios/LANProof/main.swift \
 //   && /tmp/lan-proof
 //
@@ -180,6 +182,43 @@ let mixed = LANDiscoverySeam.select(
     advertisements: Array(repeating: advert(host: "192.168.1.9"), count: 10)
         + (1...5).map { advert(host: "192.168.2.\($0)", name: "Other \($0)") }, saved: [macA])
 check("repeats-do-not-crowd-cap", mixed.count == 6)
+
+// The typed code's PAKE. Vectors shared with the Android PairingPAKETest.
+func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
+let codeFPDev = Data(SHA256.hash(data: Data("device".utf8)))
+let codeFPMac = Data(SHA256.hash(data: Data("mac".utf8)))
+let codeContext = PairingPAKE.Context(deviceFingerprint: codeFPDev, macFingerprint: codeFPMac)
+check("pake-generator-vector",
+      PairingPAKE.generator(code: "482913", context: codeContext).map(hex)
+        == "b507ddfd96518a6664f74fc586016ed6893df2782a4d76090ce600b18df7c74b")
+let pakeTranscript = PairingPAKE.transcript(
+    context: codeContext, deviceMessage: Data(repeating: 0x11, count: 32),
+    macMessage: Data(repeating: 0x22, count: 32))
+let pakeKeys = PairingPAKE.keys(shared: Data((0..<32).map(UInt8.init)), transcript: pakeTranscript)!
+check("pake-device-key-vector",
+      hex(pakeKeys.device) == "59c19b73d581b49276315897ddf4becfb8e036bf3d887eac99082480c897a4e7")
+check("pake-mac-key-vector",
+      hex(pakeKeys.mac) == "836a58afa80f1b6e939fb1360cc60022f74c10d47329e39a31ce141ce259e979")
+check("pake-compare-vector", PairingCompareCode.code(macProof: pakeKeys.mac) == "590484")
+if let start = PairingPAKE.deviceStart(code: "482913", context: codeContext),
+   let challenge = PairingPAKE.macAnswer(code: "482913", context: codeContext, deviceMessage: start.message),
+   let finish = PairingPAKE.deviceFinish(start, macMessage: challenge.message) {
+    check("pake-both-sides-agree", finish.macProof == challenge.macProof)
+    check("pake-compare-agrees", finish.compareCode == challenge.compareCode)
+    check("pake-device-proof-checks",
+          PairingPAKE.isValidDeviceProof(finish.deviceProof, expected: challenge.expectedDeviceProof))
+} else {
+    check("pake-exchange-runs", false)
+}
+if let start = PairingPAKE.deviceStart(code: "482913", context: codeContext),
+   let wrong = PairingPAKE.macAnswer(code: "482914", context: codeContext, deviceMessage: start.message),
+   let finish = PairingPAKE.deviceFinish(start, macMessage: wrong.message) {
+    check("pake-wrong-code-never-checks",
+          finish.macProof != wrong.macProof &&
+            !PairingPAKE.isValidDeviceProof(finish.deviceProof, expected: wrong.expectedDeviceProof))
+} else {
+    check("pake-wrong-code-refused", false)
+}
 
 if failures == 0 {
     print("LAN proof: all checks passed")

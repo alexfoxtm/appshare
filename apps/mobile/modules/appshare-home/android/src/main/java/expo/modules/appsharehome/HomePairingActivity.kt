@@ -188,13 +188,18 @@ class HomePairingActivity : ComponentActivity() {
             panel.addView(button(names[index] + " · " + copy("unverified")) {
               if (selected == null && current() && service.isCurrent && service in browser.services()) {
                 selected = service
-                heading("scan")
-                text(copy("permission"))
-                panel.addView(button(copy("scan")) {
-                  if (current() && awaiting == null && camera == null && transaction == null) {
-                    if (allowed(Manifest.permission.CAMERA)) capture() else ask(Manifest.permission.CAMERA)
-                  }
-                })
+                val code = presentation?.code
+                if (code != null) {
+                  startCode(code)
+                } else {
+                  heading("scan")
+                  text(copy("permission"))
+                  panel.addView(button(copy("scan")) {
+                    if (current() && awaiting == null && camera == null && transaction == null) {
+                      if (allowed(Manifest.permission.CAMERA)) capture() else ask(Manifest.permission.CAMERA)
+                    }
+                  })
+                }
               }
             })
           }
@@ -250,6 +255,36 @@ class HomePairingActivity : ComponentActivity() {
       } catch (error: Exception) {
         fail((error as? HomeFailure)?.code ?: if (!service.isCurrent) "route-lost" else "unavailable")
       } finally { link.secret.fill(0) }
+    }
+  }
+
+  private fun startCode(code: String) {
+    val request = presentation ?: return
+    val service = selected ?: return
+    if (!current() || !service.isCurrent || transaction != null) return fail("route-lost")
+    val store = AppShareHomePackage.installed.get() ?: return fail("unavailable")
+    deadline = System.nanoTime() + 120_000_000_000L
+    val attempt = HomePairing(store, service, deadline) { request.owned() && resumed }
+    transaction = attempt
+    heading("waiting")
+    scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+      try {
+        val id = attempt.redeemCode(code, { digits ->
+          check(current())
+          heading("compare")
+          text(digits.chunked(3).joinToString(" "), 36f).apply {
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            contentDescription = digits.toList().joinToString(" ")
+          }
+          panel.addView(button(copy("accept")) { if (current()) attempt.vote(true) })
+          panel.addView(button(copy("decline")) { if (current()) attempt.vote(false) })
+        }, { check(current()); heading("waiting") })
+        if (current()) request.finish(mapOf("status" to "saved", "macId" to id))
+        else fail("unconfirmed")
+      } catch (error: Exception) {
+        fail((error as? HomeFailure)?.code ?: if (!service.isCurrent) "route-lost" else "unavailable")
+      }
     }
   }
 

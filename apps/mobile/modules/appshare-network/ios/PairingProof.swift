@@ -2,11 +2,11 @@ import CryptoKit
 import Foundation
 
 // Ported from AppShare's Apache-2.0 sources at 612a9efd5acbb0de3a5f366f1fd5fa4bd4728e02:
-//   vendor/sill/Sources/StreamProtocol/Pairing.swift (`PairingProof`, QR path only)
-// See this module's README for the notice. The typed code path runs PairingPAKE
-// (a CPace-style exchange over X25519) and is not in this round: six digits
-// are too few to be a key, and the old offline-grindable `codeKey` is refused
-// by the host. Only the QR path is kept here.
+//   vendor/sill/Sources/StreamProtocol/Pairing.swift (`PairingProof`, QR path)
+// See this module's README for the notice. The typed code path runs
+// PairingPAKE (a CPace-style exchange over X25519): six digits are too few to
+// be a key, and the old offline-grindable `codeKey` is refused by the host.
+// Only the QR path's HMAC lives here; the typed path is in LANPairing.
 //
 // proof_D = HMAC-SHA256(key, "appshare-pair-v1 device" 0x00 fp_device fp_mac)
 // proof_M = HMAC-SHA256(key, "appshare-pair-v1 mac" 0x00 fp_mac fp_device)

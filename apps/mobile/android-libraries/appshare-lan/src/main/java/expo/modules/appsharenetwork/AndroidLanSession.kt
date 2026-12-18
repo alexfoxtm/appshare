@@ -52,7 +52,7 @@ internal object AndroidLanSession {
       identityIfPresent, observeRevocation = lease::observeRevocation)
   }
 
-  fun pair(service: LanEnrollment.Service, pin: ByteArray, identity: DeviceIdentity, deadline: Long,
+  fun pair(service: LanEnrollment.Service, pin: ByteArray?, identity: DeviceIdentity, deadline: Long,
            current: () -> Boolean): LanSessionAttempt {
     val hit = service.hit
     check(service.isCurrent && hit.interfaceKind == "wifi" && hit.door != LanDoor.PLAIN)
@@ -63,7 +63,8 @@ internal object AndroidLanSession {
     val route = BoundRoute(service.connectivity, service.network, hit.interfaceName, service.index,
       InetSocketAddress(address, hit.port), true)
     return LanSessionAttempt(route, null, { service.isCurrent && current() }, { identity },
-      observeRevocation = service::watch, pairingPin = pin.copyOf(), pairingDeadline = deadline)
+      observeRevocation = service::watch, pairingPin = pin?.copyOf(), pairingUnpinned = pin == null,
+      pairingDeadline = deadline)
   }
 
   private class BoundRoute(

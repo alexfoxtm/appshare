@@ -7,10 +7,14 @@ struct HomeRequest {
     let tag: Int
     let id, mount: String
     let copy: [String: String]
+    /// The 6 digits typed instead of scanning the Mac's QR code.
+    let code: String?
     let lifetime = LANRouteLifetime()
 
     static var available: Bool {
-        guard HomePolicy.enabled, HomePolicy.eligible, PairingAvailability.cameraConfigured(),
+        // The typed code needs no camera, so a device whose camera cannot see the
+        // Mac's screen can still pair. Scan asks for the camera when it starts.
+        guard HomePolicy.enabled, HomePolicy.eligible,
               let local = Bundle.main.object(forInfoDictionaryKey: "NSLocalNetworkUsageDescription") as? String,
               !local.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let services = Bundle.main.object(forInfoDictionaryKey: "NSBonjourServices") as? [String]
@@ -24,7 +28,7 @@ struct HomeRequest {
                 (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
             }
         }
-        guard Set(raw.keys) == ["anchorTag", "mountToken", "requestId", "copy"],
+        guard Set(raw.keys).isSubset(of: ["anchorTag", "mountToken", "requestId", "copy", "code"]),
               let tag = AppSharePairingOptions.parse(raw)?.anchorTag,
               let id = raw["requestId"] as? String, token(id),
               let mount = raw["mountToken"] as? String, token(mount),
@@ -35,10 +39,14 @@ struct HomeRequest {
                   !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                   $0.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil })
         else { return nil }
+        let code = raw["code"] as? String
+        guard code == nil || (code!.count == 6 && code!.allSatisfy { $0.isASCII && $0.isNumber })
+        else { return nil }
         self.tag = tag
         self.id = id
         self.mount = mount
         self.copy = copy
+        self.code = code
     }
 }
 
@@ -189,6 +197,24 @@ final class HomePresentation: NSObject, ObservableObject {
             }
         }
         if unwatchLease == nil { fail("route-lost") }
+        if let code = request.code { startCode(code) }
+    }
+
+    /// The typed code: the chosen Mac, then the code, then the comparison.
+    private func startCode(_ code: String) {
+        guard case .choosing = phase, active, let selected else { return }
+        phase = .checking
+        scanningStarted = true
+        let exchange = HomeExchange(lifetime: request.lifetime, lease: selected, prompt: { [weak self] event in
+            guard let self, self.active else { self?.cancel(); return }
+            switch event {
+            case let .compare(id, digits): self.phase = .comparing(id, digits)
+            case .waiting: self.phase = .waiting
+            case .clear: self.phase = .checking
+            }
+        }, completion: { [weak self] reply in self?.finish(reply) })
+        self.exchange = exchange
+        exchange.start(code: code)
     }
 
     func scan() {

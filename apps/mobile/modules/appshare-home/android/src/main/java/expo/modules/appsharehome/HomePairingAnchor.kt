@@ -53,7 +53,8 @@ internal fun homeOutcome(result: Map<String, String>, affirmative: Boolean, lost
 internal class HomePresentation private constructor(
   private val owner: AppShareHomeModule, private val caller: Activity,
   private val anchor: HomePairingAnchor, private val tag: Int, private val mount: String,
-  private val requestId: String, val copy: Map<String, String>, private val promise: Promise,
+  private val requestId: String, val copy: Map<String, String>, val code: String?,
+  private val promise: Promise,
 ) : DefaultLifecycleObserver {
   private val handle = UUID.randomUUID().toString()
   private val lifecycle = (caller as LifecycleOwner).lifecycle
@@ -160,7 +161,9 @@ internal class HomePresentation private constructor(
       if (active != null) return promise.resolve(failed("busy"))
       val request = try {
         val data = raw as Map<*, *>
-        require(data.keys == setOf("anchorTag","mountToken","requestId","copy"))
+        require(data.keys.all { it in setOf("anchorTag","mountToken","requestId","copy","code") } &&
+          "anchorTag" in data && "mountToken" in data && "requestId" in data && "copy" in data)
+        val code = (data["code"] as String?)?.also { require(it.matches(Regex("\\d{6}"))) }
         val number = data["anchorTag"] as Number
         val tag = number.toInt()
         require(tag > 0 && tag.toDouble() == number.toDouble())
@@ -179,7 +182,7 @@ internal class HomePresentation private constructor(
         check((caller as LifecycleOwner).lifecycle.currentState == Lifecycle.State.RESUMED &&
           anchor.hasWindowFocus() && !caller.isFinishing && !caller.isDestroyed &&
           anchor.matches(caller, tag, mount) && owns(owner))
-        HomePresentation(owner, caller, anchor, tag, mount, id, copy, promise)
+        HomePresentation(owner, caller, anchor, tag, mount, id, copy, code, promise)
       } catch (_: Exception) {
         return promise.resolve(failed("unavailable"))
       }

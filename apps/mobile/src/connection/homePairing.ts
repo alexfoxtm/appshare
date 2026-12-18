@@ -12,7 +12,9 @@ export type Snapshot = { status: "ready"; rows: Row[] } |
   { status: "locked" | "unreadable" | "unavailable" };
 export type Copy = Readonly<Record<"choose" | "unverified" | "scan" | "cancel" |
   "permission" | "compare" | "accept" | "decline" | "waiting" | "discovering" | "unconfirmed", string>>;
-type Request = { anchorTag: number; mountToken: string; requestId: string; copy: Copy };
+type Request = { anchorTag: number; mountToken: string; requestId: string; copy: Copy;
+  /** The 6 digits from Pair Device, instead of scanning its Wi-Fi QR code. */
+  code?: string };
 const failures = ["local-denied", "no-wifi", "none", "ambiguous", "camera-denied",
   "camera-restricted", "camera-unavailable", "wrong-code", "expired", "declined", "busy", "locked",
   "unavailable", "unconfirmed", "duplicate", "re-pair-required", "route-lost"] as const;
@@ -112,7 +114,13 @@ function available() {
 export const home: Home = {
     isHomePairingAvailable: available,
     async presentHomePairing(input) {
-      if (!raw || !available() || !shape(input, "anchorTag mountToken requestId copy") ||
+      const keys = input && typeof input === "object" ? Object.keys(input) : [];
+      if (!raw || !available() ||
+          !keys.every(k => k === "anchorTag" || k === "mountToken" || k === "requestId" ||
+            k === "copy" || k === "code") ||
+          !keys.includes("anchorTag") || !keys.includes("mountToken") ||
+          !keys.includes("requestId") || !keys.includes("copy") ||
+          (input.code !== undefined && !/^\d{6}$/.test(input.code)) ||
           !isPairingAnchorTag(input.anchorTag) || !token(input.mountToken) || !token(input.requestId) ||
           !shape(input.copy, "choose unverified scan cancel permission compare accept decline waiting discovering unconfirmed") ||
           !Object.values(input.copy).every(v => clean(v, 256))) {
