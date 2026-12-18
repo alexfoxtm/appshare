@@ -165,12 +165,10 @@ class AppShareMirrorModule : Module() {
     }
     OnActivityEntersBackground {
       if (lifetime.isModule(owner)) {
-        // Fence unopened admissions, then let an opened Terminal suspend its exact owner.
-        HomeTerminalAdmission.setForeground(owner, false)
-        lifetime.pause(owner)
-        HomeTerminalRegistry.onBackground()
-        // The shade or split screen only pauses; a send ends when the activity
-        // really stops (home, app switch, screen lock), never on a rotation.
+        // A pause is not a leave. The shade, split screen and pop-up view all
+        // keep the app on screen, and Android calls onPause for every one of
+        // them. Only the Activity's stop ends the session, the Terminal and
+        // Files; watchForRealStop reports it.
         watchForRealStop()
       }
     }
@@ -845,7 +843,8 @@ class AppShareMirrorModule : Module() {
      */
     internal val HOME_EVENTS = listOf(
       "onConnectionStateChanged", "onSourcesChanged", "onShareStateChanged",
-      "onHostSettingsChanged", "onSlowLinkChanged", "onWindowArtwork", "homeFiles",
+      "onHostSettingsChanged", "onSlowLinkChanged", "onWindowArtwork", "onActivityStopped",
+      "homeFiles",
     )
   }
 
@@ -857,9 +856,10 @@ class AppShareMirrorModule : Module() {
   }
 
   /**
-   * A Files send ends when the activity really stops, not when it pauses: the
-   * shade and split screen only pause. A rotation stops and rebuilds it, and
-   * is not a background either.
+   * The Activity stopped: the app is really gone (home, another full app,
+   * screen lock), never just paused. A rotation stops and rebuilds it, and is
+   * not a background either. This is where the session, the Terminal and a
+   * Files send end, and the JS route is told to retire.
    */
   private fun watchForRealStop() {
     clearStopWatch()
@@ -869,7 +869,12 @@ class AppShareMirrorModule : Module() {
       val changing = (source as? Activity)?.isChangingConfigurations == true
       if (endsFilesSendOnStop(event, changing) && lifetime.isModule(owner)) {
         clearStopWatch()
+        // Fence unopened admissions, then let an opened Terminal suspend its exact owner.
+        HomeTerminalAdmission.setForeground(owner, false)
+        lifetime.pause(owner)
+        HomeTerminalRegistry.onBackground()
         HomeFileRegistry.onBackground()
+        sendEvent("onActivityStopped", emptyMap<String, Any?>())
       }
     }
     lifecycle.addObserver(observer)

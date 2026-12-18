@@ -258,13 +258,13 @@ function topBar(extra: Record<string, unknown> = {}) {
   );
 }
 
-test("the Galaxy rail reads as one toolbar with every item named and roled", async () => {
+test("the landscape bar reads as one Toolbar region with every item named", async () => {
   const view = await render(topBar());
   try {
-    // The rail is one toolbar stop owning its items, so TalkBack reaches
-    // every control in rail order instead of loose buttons on the picture.
+    // The bar is one named region owning its items, so VoiceOver and TalkBack
+    // reach every control in bar order instead of loose buttons on the picture.
     const toolbar = view.toolbar();
-    expect(toolbar.getAttribute("aria-label")).toBe("Mirror controls");
+    expect(toolbar.getAttribute("aria-label")).toBe("Toolbar");
     expect(view.labels()).toEqual([
       "Disconnect",
       "Open display options",
@@ -279,6 +279,31 @@ test("the Galaxy rail reads as one toolbar with every item named and roled", asy
       // Every item states disabled explicitly; a missing state is a gap.
       expect(button.hasAttribute("aria-disabled"), name).toBe(true);
     }
+  } finally {
+    await view.dispose();
+  }
+});
+
+test("the bar keeps one Toolbar region and no item is announced twice", async () => {
+  const view = await render(topBar());
+  try {
+    // One region, not one per item: the buttons stay inside it.
+    const toolbars = view.container.querySelectorAll('[role="toolbar"]');
+    expect(toolbars).toHaveLength(1);
+    const toolbar = toolbars[0]!;
+    for (const button of view.buttons()) {
+      expect(toolbar.contains(button)).toBe(true);
+      // Each item keeps its own name; none inherits the region's.
+      expect(button.getAttribute("aria-label")).not.toBe("Toolbar");
+      // No wrapper between the item and the region adds a second label.
+      for (let node = button.parentElement; node && node !== toolbar; node = node.parentElement) {
+        expect(node.getAttribute("aria-label")).toBeNull();
+      }
+    }
+    // The More trigger stands for the Menus button: its own label only.
+    const more = view.button("More options");
+    expect(more.getAttribute("aria-label")).toBe("More options");
+    expect(more.closest("[aria-label]")).toBe(more);
   } finally {
     await view.dispose();
   }

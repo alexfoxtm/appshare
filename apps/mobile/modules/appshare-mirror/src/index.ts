@@ -24,8 +24,6 @@ import type {
   StartAt,
   Viewport,
   WindowArtwork,
-  WindowArtworkKind,
-  WindowOffer,
 } from "./types.ts";
 
 export type {
@@ -100,6 +98,12 @@ export type MirrorNativeEvents = {
    * it, so its listener stays silent and nothing is shown.
    */
   onSlowLinkChanged: (event: NativeSyntheticEvent<{ slow: boolean }>) => void;
+  /**
+   * Android only: the Activity stopped, which is the real leave. A pause
+   * (split screen, pop-up view, the shade) keeps the window visible and never
+   * sends this. iOS ends on the `background` app state instead.
+   */
+  onActivityStopped: (event: NativeSyntheticEvent<Record<string, never>>) => void;
   /**
    * One app icon arrived for a window choice. An older Mac or native build
    * never emits it: nothing waits and no row changes.

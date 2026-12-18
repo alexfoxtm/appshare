@@ -45,6 +45,7 @@ vi.mock("react-native", () => ({
     </div>
   ),
   ActivityIndicator: () => <i data-indicator />,
+  Platform: { OS: "ios" },
   AppState: {
     get currentState() {
       return "active";
@@ -54,6 +55,7 @@ vi.mock("react-native", () => ({
 }));
 
 vi.mock("../../../modules/appshare-mirror/src/index.ts", () => ({
+  getAppShareMirror: () => ({ addListener: () => ({ remove: () => {} }) }),
   isHomeMirrorAvailable: () => state.mirrorAvailable,
 }));
 vi.mock("../connection/savedMacs", () => ({ consumeView: () => state.consumed }));

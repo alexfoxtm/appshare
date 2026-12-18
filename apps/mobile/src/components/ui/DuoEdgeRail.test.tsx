@@ -331,7 +331,7 @@ test("uses one right band and keeps controls above the software keyboard", async
   }
 
   // The native bar's right limit bounds the whole hit target: 1024 - 84 = 940,
-  // so the one 56 pt panel sits against it instead of under the bar.
+  // so the panel starts at the bar's limit and runs to the owner's edge.
   env.metrics = {
     hasHinge: true,
     width: 1024,
@@ -346,7 +346,7 @@ test("uses one right band and keeps controls above the software keyboard", async
   try {
     const rail = limited.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
     expect(rail.style.left).toBe("884px");
-    expect(rail.style.width).toBe("56px");
+    expect(rail.style.width).toBe("140px");
   } finally {
     await limited.dispose();
   }

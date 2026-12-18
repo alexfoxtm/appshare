@@ -11,6 +11,7 @@ import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import {
   heldMirrorInsets,
   heldMirrorMetrics,
+  mirrorBarsAway,
   observeInsetHold,
   type MirrorInsetEdges,
   type MirrorInsetHold,
@@ -41,9 +42,13 @@ export function useMirrorInsetHold(input: {
   readonly geometry: string;
   readonly insets: MirrorInsetEdges;
   readonly metrics: NativeLayoutMetrics | null;
+  /** The same fact that hides the status bar: the extension follows it. */
+  readonly barsHidden: boolean;
 }): {
   readonly insets: MirrorInsetEdges;
   readonly metrics: NativeLayoutMetrics | null;
+  /** The bars are away, so Fill may use their bottom room. */
+  readonly barsAway: boolean;
 } {
   const [hold, setHold] = useState<MirrorInsetHold | null>(null);
   /* oxlint-disable react/set-state-in-effect -- the hold is the native layout's value, applied before paint */
@@ -59,5 +64,6 @@ export function useMirrorInsetHold(input: {
   return {
     insets: heldMirrorInsets(current, input.insets),
     metrics: heldMirrorMetrics(current, input.metrics),
+    barsAway: mirrorBarsAway(current, input.insets),
   };
 }

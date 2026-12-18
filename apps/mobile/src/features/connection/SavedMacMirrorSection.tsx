@@ -684,6 +684,10 @@ function SavedMacRow(props: {
   }
 
   const detail = [networkNotice, unavailableNotice].filter(Boolean).join(" ");
+  // A grid tile is text over the artwork, so an accessibility size has to win
+  // over the fixed aspect ratio: drop the clamps and let the card grow with the
+  // caption. List rows keep their own dense rules.
+  const accessibleGrid = props.dense;
   const captionMinHeight = props.cardWidth
     ? Math.round(((props.cardWidth * 2) / 3) * 0.27)
     : undefined;
@@ -727,10 +731,18 @@ function SavedMacRow(props: {
               importantForAccessibility="no-hide-descendants"
               style={{ minWidth: 0, flex: 1, gap: 3 }}
             >
-              <View style={{ minWidth: 0, flexDirection: "row", alignItems: "baseline", gap: 4 }}>
+              <View
+                style={{
+                  minWidth: 0,
+                  flexDirection: "row",
+                  alignItems: "baseline",
+                  flexWrap: accessibleGrid ? "wrap" : "nowrap",
+                  gap: 4,
+                }}
+              >
                 <Text
-                  numberOfLines={props.dense ? 3 : 2}
-                  ellipsizeMode="middle"
+                  numberOfLines={accessibleGrid ? undefined : props.dense ? 3 : 2}
+                  ellipsizeMode={accessibleGrid ? undefined : "middle"}
                   style={{ flexShrink: 1, fontSize: 15, fontWeight: "600", color: "#ffffff" }}
                 >
                   {props.label}
@@ -745,7 +757,7 @@ function SavedMacRow(props: {
                 ) : null}
               </View>
               <Text
-                numberOfLines={props.dense ? 4 : 2}
+                numberOfLines={accessibleGrid ? undefined : props.dense ? 4 : 2}
                 style={{ fontSize: 13, color: "rgba(255, 255, 255, 0.88)" }}
               >
                 {status}
