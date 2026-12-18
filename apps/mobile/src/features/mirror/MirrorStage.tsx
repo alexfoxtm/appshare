@@ -51,7 +51,7 @@ import {
 } from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { ViewIntent } from "../connection/savedMacs";
-import { isSendFilesAvailable } from "../send-files/sendFilesNative";
+import { closeHomeFiles, isSendFilesAvailable } from "../send-files/sendFilesNative";
 import { beginSend } from "../send-files/sendFilesSelection";
 import { readLocalNetworkAccess } from "../../connection/homePairing";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -1407,6 +1407,62 @@ export function MirrorStage(props: {
       },
     });
   };
+  // A file dropped on the Mirror. Native already copied it into a fresh send
+  // run (its owner arrives with the event); one Home route means Mirror must
+  // leave before that run can open, so the hand-off asks to disconnect exactly
+  // like Send File, and a cancelled or failed one discards the copied files.
+  const sendDroppedFiles = (drop: { owner: number; added: number; refused: number }) => {
+    const discard = () => {
+      try {
+        closeHomeFiles(drop.owner);
+      } catch {
+        // A build without the module has nothing to close.
+      }
+    };
+    if (drop.added === 0 || macName === null || !isSendFilesAvailable()) {
+      discard();
+      if (drop.added === 0 && macName !== null) setNotice(gt`Those files can’t be sent.`);
+      return;
+    }
+    const token = session.captureToken();
+    const owner = ++routeConfirmOwner.current;
+    const hold = (on: boolean) =>
+      dispatchChrome({
+        event: { type: "hold", key: "routeConfirm", on, owner },
+        env: chromeEnvRef.current,
+        now: Date.now(),
+      });
+    hold(true);
+    Dialog.confirm({
+      title: gt`Send files to ${{ name: macName.name }}?`,
+      message: gt`Mirror stops on this device. The files open on the next screen.`,
+      confirmText: gt`Send Files`,
+      cancelText: gt`Cancel`,
+      onCancel: () => {
+        hold(false);
+        discard();
+      },
+      onConfirm: () => {
+        void session
+          .stopAndDisconnect(token)
+          .then((message) => {
+            if (message !== null) {
+              setNotice(message);
+              discard();
+              return;
+            }
+            leavingRef.current = true;
+            const selection = beginSend(
+              { macId: props.macId, revision: props.revision, name: macName.name },
+              drop.owner,
+            );
+            setOverflowOpen(false);
+            navigation.dispatch(StackActions.replace("SendFiles", { selection }));
+          })
+          .finally(() => hold(false));
+      },
+    });
+  };
   const closedReasonText = describeCloseReason(closedReason);
   const shareEndedReason = describeShareEndReason(
     session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null,
@@ -2697,6 +2753,9 @@ export function MirrorStage(props: {
                 }}
                 onNotice={(event) => setNotice(event.nativeEvent.message)}
                 onTextSelectionChange={(event) => setTextSelecting(event.nativeEvent.selecting)}
+                {...(Platform.OS === "ios"
+                  ? { onDropFiles: (event) => sendDroppedFiles(event.nativeEvent) }
+                  : {})}
                 onViewportChange={(event) => zoom.record(event.nativeEvent)}
                 style={{ flex: 1 }}
               />

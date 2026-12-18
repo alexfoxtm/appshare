@@ -43,6 +43,8 @@ With two paired devices open, the one you touched last has control and the other
 
 Press and hold a saved Mac, then choose **Send files…**. A screen reader finds the same action on the row. One screen sends to one Mac.
 
+On iPad you can also drag files straight onto the Mirror picture, from Files, Photos or another app in Split View or Stage Manager. They open on the Send Files screen, ready to send; dragged text is ignored. Mirror stops on this device first, after you confirm.
+
 You can send photos and files, up to 50 at a time. Files land in the folder set under **Received Files** in the Mac's AppShare settings: **Downloads/AppShare** unless you chose another one. The Mac marks them as downloads.
 
 Sending stops when AppShare leaves the screen. Come back and tap **Send Remaining** to continue; files already sent stay on the Mac. A file that may already have arrived is marked unconfirmed, and only its own **Send Again** sends it a second time.

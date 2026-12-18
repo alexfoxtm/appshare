@@ -691,6 +691,14 @@ export type AppShareMirrorViewProps = ViewProps & {
   onNotice?: (event: NativeSyntheticEvent<{ message: string }>) => void;
   /** The Select text still opened or closed: true takes Mac input away. */
   onTextSelectionChange?: (event: NativeSyntheticEvent<{ selecting: boolean }>) => void;
+  /**
+   * Files dropped on the picture. Native already copied them into a fresh send
+   * run: `owner` is that run's owner, `added` and `refused` its counts. Text
+   * drags never arrive. On iPad only: the drop needs a pointer.
+   */
+  onDropFiles?: (
+    event: NativeSyntheticEvent<{ owner: number; added: number; refused: number }>,
+  ) => void;
   /** First frame drawn; `nativeEvent: { picture: Size }`. */
   onPictureReady?: (event: NativeSyntheticEvent<{ picture: Size }>) => void;
 };

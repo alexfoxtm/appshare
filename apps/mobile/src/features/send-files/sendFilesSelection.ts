@@ -19,16 +19,21 @@ let nextOwner = Math.floor(Date.now() / 1000) % 0x7ffffffe;
 let pending: SendSelection | null = null;
 
 /** Allocates this run's owner and binds it to one press. */
-export function beginSend(row: {
-  readonly macId: string;
-  readonly revision: string;
-  readonly name: string;
-}): SendSelection {
-  nextOwner = nextOwner >= 0x7ffffffe ? 1 : nextOwner + 1;
+export function beginSend(
+  row: {
+    readonly macId: string;
+    readonly revision: string;
+    readonly name: string;
+  },
+  owner?: number,
+): SendSelection {
+  // A drop is already copied under a native owner before the screen exists:
+  // the screen adopts that exact run instead of minting a second one.
+  if (owner === undefined) nextOwner = nextOwner >= 0x7ffffffe ? 1 : nextOwner + 1;
   const selection: SendSelection = Object.freeze({
     macId: row.macId,
     revision: row.revision,
-    owner: nextOwner,
+    owner: owner ?? nextOwner,
     name: row.name,
   });
   pending = selection;
