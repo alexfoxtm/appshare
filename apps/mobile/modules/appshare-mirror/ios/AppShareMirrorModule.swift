@@ -30,10 +30,11 @@ public final class AppShareMirrorModule: Module {
   private var pathMonitor: NWPathMonitor?
   @MainActor private var session: MirrorSession { MirrorSessionStore.shared.session }
 
+  /// The live view's own window is the screen being shared; before it mounts,
+  /// the key window is the screen the person acted on. Never the first of
+  /// Stage Manager's unordered foreground-active scenes (#209).
   @MainActor private var displayFPS: Int {
-    if let screen = session.liveViewHost?.window?.screen { return screen.maximumFramesPerSecond }
-    let scene = UIApplication.shared.connectedScenes.first { $0.activationState == .foregroundActive }
-    return (scene as? UIWindowScene)?.screen.maximumFramesPerSecond ?? 60
+    MirrorScreenRate.maximum(of: session.liveViewHost?.window)
   }
 
   @MainActor private var ownsSession: Bool {

@@ -1872,6 +1872,36 @@ struct MirrorOwnedLinkProbe {
     return data as Data
   }
 
+  /// The screen a session runs on can change without a pane resize (Stage
+  /// Manager moves its window to another display): the Mac is re-asked at the
+  /// new screen's rate, never the old one's (#209).
+  private static func screenRateChange() async throws {
+    let (session, _, link) = try await connected()
+    func body() -> NSDictionary {
+      try! JSONSerialization.jsonObject(with: link.writes.last!.1!) as! NSDictionary
+    }
+    _ = try await runShare(session, on: link)
+
+    let slower = Signal()
+    link.didWrite = { kind in if kind == .viewport { slower.fire() } }
+    session.paneDidChange(size, displayFPS: 60, localCursor: true)
+    await slower.wait()
+    check(body()["fps"] as? Int == 60, "A 60 Hz screen asks for 60")
+
+    let faster = Signal()
+    link.didWrite = { kind in if kind == .viewport { faster.fire() } }
+    session.displayFPSDidChange(120)
+    await faster.wait()
+    check(body()["fps"] as? Int == 120, "The same window on a 120 Hz screen re-asks at 120")
+
+    let back = Signal()
+    link.didWrite = { kind in if kind == .viewport { back.fire() } }
+    session.displayFPSDidChange(60)
+    await back.wait()
+    check(body()["fps"] as? Int == 60, "Moving back re-asks at 60")
+    await session.disconnect()
+  }
+
   /// Our own desktop switch: the pending list suspends the lease instead of
   /// ending it, and the Mac's renewed scope waits for a new frame before
   /// input returns.
@@ -1978,6 +2008,7 @@ struct MirrorOwnedLinkProbe {
     try windowArtwork()
     try await windowArtworkFlow()
     try await streamChoices()
+    try await screenRateChange()
     try await spaceSwitch()
     try await pacedText()
     try await keyboardOwnerRule()
