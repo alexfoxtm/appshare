@@ -306,6 +306,40 @@ struct ContentView: View {
     }
     #endif
 
+    /// Whether `app` is showing StreamScreen, which speaks a bad pair link over the stream itself.
+    /// Mirror, a locked Mac, an unavailable terminal and the landing render other views, so a bad
+    /// link needs the connected root's own presentation there.
+    private var streamScreenShown: Bool {
+        guard client.connected else { return false }
+        guard let mode = client.viewerModePicked else {
+            return client.sessionListed && !client.hasNegotiatedViewerModes
+        }
+        if mode == .mirror { return false }
+        if mode == .terminal, client.lockShade != nil || client.lockWhy != nil { return false }
+        if mode == .terminal, client.macTerminal == nil { return false }
+        return true
+    }
+
+    /// A bad outside pair link over every live session that is not StreamScreen (mirror, a locked
+    /// Mac, an unavailable terminal, the landing): the connect screen has its own row, and
+    /// StreamScreen shows it over the stream. It is not the pairing's state, so a pairing in
+    /// progress keeps its own progress line. Shown and spoken, as StreamScreen's is.
+    @ViewBuilder private var connectedPairLinkProblem: some View {
+        if client.connected, !streamScreenShown, let problem = client.pairLinkProblem {
+            HStack(spacing: 12) {
+                Text(problem.text).font(.callout)
+                Button("Dismiss", systemImage: "xmark") { client.pairLinkProblem = nil }
+                    .labelStyle(.iconOnly)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Palette.control, in: RoundedRectangle(cornerRadius: 12))
+            .padding()
+            .onAppear { AccessibilityNotification.Announcement(problem.text).post() }
+            .onChange(of: problem.text) { _, text in AccessibilityNotification.Announcement(text).post() }
+        }
+    }
+
     private var app: some View {
         let screens = ZStack {
             if client.connected {
@@ -357,6 +391,7 @@ struct ContentView: View {
             }
         }
         let sheets = screens
+            .overlay(alignment: .top) { connectedPairLinkProblem }
             .environment(\.openViewerModeChooser) { choosingMode = true }
             .preferredColorScheme(.dark)
         .sheet(isPresented: $choosingMode) {
