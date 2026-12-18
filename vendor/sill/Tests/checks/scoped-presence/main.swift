@@ -167,6 +167,28 @@ check(singleLossOutcome(.live(frame), frame: frame, canRestart: false) == .reset
 check(singleLossOutcome(.closed, frame: frame, canRestart: true) == .reset,
       "a confirmed close ends a single window")
 
+/// The exact-window watch: a published share, or one whose grant is reserved while its capture
+/// is suspended for a retry. A revoked generation ends the watch.
+func singleWatchOutcome(published: Bool, reserved: Bool) -> Outcome {
+    published || reserved ? .keep : .reset
+}
+check(singleWatchOutcome(published: false, reserved: true) == .keep,
+      "a suspended single window stays watched through its retry")
+check(singleWatchOutcome(published: false, reserved: false) == .reset,
+      "a revoked single window ends the watch")
+
+/// A pending resume is taken once the exact window is back with real bounds; off screen it waits.
+func singleResumeOutcome(_ p: Presence, pending: Bool) -> Outcome {
+    guard pending else { return .keep }
+    guard let b = p.liveBounds, b.width >= 1, b.height >= 1 else { return .wait }
+    return .resume
+}
+check(singleResumeOutcome(.live(frame), pending: true) == .resume,
+      "a returning exact window restarts its suspended capture")
+check(singleResumeOutcome(.offscreen(nil), pending: true) == .wait
+        && singleResumeOutcome(.unknown, pending: true) == .wait,
+      "a pending exact-window resume waits while it is off screen or unknown")
+
 // MARK: Main and failure paths, one after another
 
 /// The share as the paths leave it. The exact window never changes; input is on only while that
@@ -364,8 +386,29 @@ check(bindCapture?.contains("if value?.singleWindowID != nil, captureEpoch != ni
       "a single window refuses only a second capture at once, and binds again after a loss")
 let restartCapture = body(coordinator, from: "private func restartScopedCapture(for share: ScopedWindowShare",
                           to: "private func handleScoped(")
-check(restartCapture?.contains("share.publication.singleWindowID == nil") == false,
+let restartGuard = restartCapture.flatMap { section($0, from: "guard current(), !share.backgroundPaused,",
+                                                   to: "let ownedEpoch") }
+check(restartGuard?.contains("singleWindowID") == false,
       "the in-place restart is not refused to a single window")
+check(restartCapture?.contains("guard share.publication.singleWindowID == nil else { return false }") == true
+        && restartCapture?.contains("applyPlacedFrame(bounds, to: share)") == true,
+      "a recovery never rebinds a moved single window")
+
+let watchShare = body(coordinator, from: "private func singleWindowWatchShare(",
+                      to: "/// Consumes a lost exact window")
+check(watchShare?.contains("publishedScopedShare") == true
+        && watchShare?.contains("publication.contains(generation)") == true,
+      "the exact-window watch keeps a share whose grant is reserved for a retry")
+let resumeCapture = body(coordinator, from: "private func resumeSingleWindowCapture(",
+                         to: "private func sendScopedCatalog(")
+check(resumeCapture?.contains("share.captureResumePending = nil") == true
+        && resumeCapture?.contains("restartInterruptedScopedCapture(share)") == true,
+      "a returning exact window restarts its suspended capture")
+let retryEnd = body(coordinator, from: "private func restartInterruptedScopedCapture(",
+                    to: "private func restartScopedCapture(")
+check(retryEnd?.contains("resetViewerMode(id, note:") == true
+        && retryEnd?.contains("keepingConnection: true") == true,
+      "retry exhaustion ends the watch but keeps the connection and its note")
 
 let returnSource = body(coordinator, from: "private func resumeScopedShareFromBackground(",
                         to: "private func cancelBackgroundHold(")
@@ -400,6 +443,10 @@ for (name, source) in [("generation 1", generation1), ("generation 2", generatio
             && source?.contains("} else if sawWaiting {") == true
             && source?.contains("self.capture.recoverKeyframe(using: encoder)") == true,
           "\(name)'s watch asks once for a fresh picture after a waiting look")
+    check(source?.contains("self.singleWindowWatchShare(selection.id)") == true,
+          "\(name)'s watch keeps a recovering exact window")
+    check(source?.contains("self.resumeSingleWindowCapture(share, presence: presence)") == true,
+          "\(name)'s watch restarts capture when the exact window returns")
 }
 
 // MARK: The send queue, the granted list and input, bound to the source

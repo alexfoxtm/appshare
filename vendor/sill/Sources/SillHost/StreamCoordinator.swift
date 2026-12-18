@@ -11198,6 +11198,28 @@ extension StreamCoordinator {
         return share
     }
 
+    /// The exact-window watch's share: the published one, or one whose grant is still reserved
+    /// after a recoverable capture loss. A revoked generation is not.
+    private func singleWindowWatchShare(_ generation: UUID) -> ScopedWindowShare? {
+        if let share = publishedScopedShare { return share }
+        guard let share = scopedShare, share.publication.generation == generation,
+              active == share.source, publication.contains(generation) else { return nil }
+        return share
+    }
+
+    /// Consumes a lost exact window's pending resume once it is back at the bound frame, with a
+    /// fresh retry budget. True when the watch must leave the rest of this look to the retry.
+    private func resumeSingleWindowCapture(_ share: ScopedWindowShare,
+                                           presence: CatalogWindows.ScopedPresence) -> Bool {
+        guard let resume = share.captureResumePending, let bounds = presence.liveBounds,
+              bounds.width >= 1, bounds.height >= 1 else { return false }
+        share.captureResumePending = nil
+        guard share.captureEpoch == resume.lostEpoch else { return true }
+        scopedCaptureRetryPolicy[share.publication.generation] = ScopedCaptureRecovery()
+        _ = restartInterruptedScopedCapture(share)
+        return true
+    }
+
     private func sendScopedCatalog() {
         guard let share = publishedScopedShare else { return }
         // Behind an edit in flight the list waits; the edit's reply publishes it (`publishDeferred`), so a
@@ -12572,8 +12594,10 @@ extension StreamCoordinator {
                                      preserveOnScreenLock: recovery.preserveOnScreenLock)
                 if recovery.keepConnection {
                     let again = share.publication.singleWindowID != nil ? "window" : "app"
-                    self.note("The Mac couldn’t restart screen capture. Choose the \(again) again to retry.",
-                              owner: .picker(id))
+                    // End the watch with the kept connection, not after it: its next tick would
+                    // reset the viewer mode and cancel the connection this note invites a pick on.
+                    self.resetViewerMode(id, note: "The Mac couldn’t restart screen capture. Choose the \(again) again to retry.",
+                                         keepingConnection: true)
                     self.publishPicker(id)
                 }
             } else if self.scopedShare == nil, !self.switching {
@@ -12649,7 +12673,11 @@ extension StreamCoordinator {
                 // only if the live window still matches the exact ScreenCaptureKit lookup after the drain.
                 guard attemptCurrent(),
                       HeadlessWindowPolicy.resumeBounds(live: share.liveBounds(), matching: window.frame) == bounds else { return false }
-                if share.frame != bounds { applyPlacedFrame(bounds, to: share) }
+                if share.frame != bounds {
+                    // A frozen single-window choice ends when its window moves; it never follows it.
+                    guard share.publication.singleWindowID == nil else { return false }
+                    applyPlacedFrame(bounds, to: share)
+                }
             }
         }
         let activateDirectRefit = activateInstalled && !recovering
@@ -13839,7 +13867,7 @@ extension StreamCoordinator {
             while !Task.isCancelled, let self, session.selected == selection {
                 guard current() else { self.resetViewerMode(id); return }
                 if session.activeMode == .windows {
-                    guard let share = self.publishedScopedShare, share.publication.generation == selection.id,
+                    guard let share = self.singleWindowWatchShare(selection.id),
                           self.scopedCaptureStillAllowed() else {
                         self.resetViewerMode(id)
                         return
@@ -13849,13 +13877,15 @@ extension StreamCoordinator {
                         self.resetViewerMode(id, presence: presence)
                         return
                     }
-                    // A keyframe request made while the window was off screen was dropped: on the
-                    // first live look at the same frame, ask for one fresh picture exactly once.
-                    if presence.liveBounds == nil {
-                        sawWaiting = true
-                    } else if sawWaiting {
-                        sawWaiting = false
-                        if let encoder = self.encoder { self.capture.recoverKeyframe(using: encoder) }
+                    if !self.resumeSingleWindowCapture(share, presence: presence) {
+                        // A keyframe request made while the window was off screen was dropped: on the
+                        // first live look at the same frame, ask for one fresh picture exactly once.
+                        if presence.liveBounds == nil {
+                            sawWaiting = true
+                        } else if sawWaiting {
+                            sawWaiting = false
+                            if let encoder = self.encoder { self.capture.recoverKeyframe(using: encoder) }
+                        }
                     }
                 } else if presented, !session.awaitingConsent(selection) {
                     self.resetViewerMode(id)
@@ -13960,7 +13990,7 @@ extension StreamCoordinator {
                     return
                 }
                 if session.activeMode == .windows {
-                    guard let share = self.publishedScopedShare, share.publication.generation == selection.id,
+                    guard let share = self.singleWindowWatchShare(selection.id),
                           self.scopedCaptureStillAllowed() else {
                         self.resetViewerMode(id)
                         return
@@ -13970,13 +14000,15 @@ extension StreamCoordinator {
                         self.resetViewerMode(id, presence: presence)
                         return
                     }
-                    // A keyframe request made while the window was off screen was dropped: on the
-                    // first live look at the same frame, ask for one fresh picture exactly once.
-                    if presence.liveBounds == nil {
-                        sawWaiting = true
-                    } else if sawWaiting {
-                        sawWaiting = false
-                        if let encoder = self.encoder { self.capture.recoverKeyframe(using: encoder) }
+                    if !self.resumeSingleWindowCapture(share, presence: presence) {
+                        // A keyframe request made while the window was off screen was dropped: on the
+                        // first live look at the same frame, ask for one fresh picture exactly once.
+                        if presence.liveBounds == nil {
+                            sawWaiting = true
+                        } else if sawWaiting {
+                            sawWaiting = false
+                            if let encoder = self.encoder { self.capture.recoverKeyframe(using: encoder) }
+                        }
                     }
                 } else if !enumerated, session.singleWindowPendingPublished {
                     enumerated = true
