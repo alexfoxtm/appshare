@@ -7,10 +7,14 @@ enum HomePolicy {
         return CFGetTypeID(value) == CFBooleanGetTypeID() && value.boolValue
     }
 
+    static func accepts(bundleIdentifier: String?, group: String?) -> Bool {
+        bundleIdentifier == "dev.appshare.ipad" &&
+            group?.range(of: "^[A-Z0-9]{10}\\.dev\\.appshare\\.ipad$", options: .regularExpression) != nil
+    }
+
     static var eligible: Bool {
-        guard Bundle.main.bundleIdentifier == "dev.appshare.ipad",
-              let group = Bundle.main.object(forInfoDictionaryKey: "AppShareDefaultKeychainGroup") as? String,
-              group.range(of: "^[A-Z0-9]{10}\\.dev\\.appshare\\.ipad$", options: .regularExpression) != nil
+        guard accepts(bundleIdentifier: Bundle.main.bundleIdentifier,
+                      group: Bundle.main.object(forInfoDictionaryKey: "AppShareDefaultKeychainGroup") as? String)
         else { return false }
         return flag("AppSharePairingEnabled") || flag("AppShareMirrorLiveEnabled") || enabled
     }
