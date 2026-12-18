@@ -169,6 +169,7 @@ describe("a stop is never shown as its code", () => {
     "no-room",
     "cant-save",
     "busy",
+    "rate-limited",
     "background",
   ];
   const MAC_CODES = [

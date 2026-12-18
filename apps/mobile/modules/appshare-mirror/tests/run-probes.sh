@@ -177,8 +177,7 @@ session_sources() {
     MirrorTextSelection.swift \
     MirrorPictureSurface.swift \
     MirrorPictureSuspension.swift \
-    MirrorOpeningHold.swift \
-    MirrorInstalledOpen.swift
+    MirrorOpeningHold.swift
 }
 
 probe_sources() {
