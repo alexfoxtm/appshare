@@ -5,13 +5,12 @@
  */
 
 import type { Rect, Size } from "../../../modules/appshare-mirror/src/types.ts";
-import { deriveOverlayRect } from "./mirrorZoomChipLayout.ts";
-import type { MirrorHinge, MirrorRect } from "./mirrorLayout.ts";
+import { MIRROR_HINGE_CLEARANCE, type MirrorHinge, type MirrorRect } from "./mirrorLayout.ts";
 
 /** The largest box the map may take. A small picture keeps its own shape below it. */
 export const MIRROR_CROP_MAP_MAX = { width: 68, height: 44 } as const;
 
-/** The map keeps the chip's inset from the picture slot's edges. */
+/** The map keeps the notice band's 12 pt inset from the picture slot's edges. */
 const MIRROR_CROP_MAP_INSET = 12;
 
 /** A fraction this close to the whole frame is the whole frame, not a crop. */
@@ -27,15 +26,16 @@ export function isPictureCropped(visible: Rect): boolean {
 export type CropMapHint = "drag" | "twoFingers" | null;
 
 /**
- * The pan the crop map may promise. iOS Direct Touch pans with one finger;
- * Trackpad's first finger belongs to the Mac pointer, so it promises nothing.
- * Android pans a zoomed picture with two fingers.
+ * The pan the crop map may promise. A trackpad lease owns the gesture on both
+ * platforms, so it promises nothing there. Otherwise iOS Direct Touch pans
+ * with one finger, and Android pans a zoomed picture with two.
  */
 export function cropMapHint(input: {
   readonly platform: string;
   readonly inputMode?: "directTouch" | "touchpad";
 }): CropMapHint {
-  if (input.platform === "ios") return input.inputMode === "touchpad" ? null : "drag";
+  if (input.inputMode === "touchpad") return null;
+  if (input.platform === "ios") return "drag";
   return "twoFingers";
 }
 
@@ -49,9 +49,15 @@ export function cropMapSize(picture: Size): Size {
   return { width: picture.width * scale, height: picture.height * scale };
 }
 
+function intersects(a: MirrorRect, b: MirrorRect): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
 /**
  * Where the map sits: the first free corner, starting top right so it stays
- * off the zoom chip's bottom left and the top-left handle.
+ * off the top-left handle and the bottom corners' controls. The slot already
+ * clears the rail, bars and key row; the fold and drawn chrome are avoided
+ * here.
  */
 export function deriveCropMapRect(input: {
   readonly picture: MirrorRect;
@@ -59,15 +65,33 @@ export function deriveCropMapRect(input: {
   readonly hinge?: MirrorHinge | null;
   readonly avoid?: readonly MirrorRect[] | null;
 }): MirrorRect | null {
-  return deriveOverlayRect({
-    picture: input.picture,
-    size: input.size,
-    inset: MIRROR_CROP_MAP_INSET,
-    minTarget: 1,
-    corners: ["top-right", "bottom-right", "top-left", "bottom-left"],
-    ...(input.hinge !== undefined ? { hinge: input.hinge } : {}),
-    ...(input.avoid !== undefined ? { avoid: input.avoid } : {}),
-  });
+  const { picture } = input;
+  const width = Math.min(input.size.width, picture.width - 2 * MIRROR_CROP_MAP_INSET);
+  const height = Math.min(input.size.height, picture.height - 2 * MIRROR_CROP_MAP_INSET);
+  if (!(width > 0) || !(height > 0)) return null;
+  const blocked: MirrorRect[] = [...(input.avoid ?? [])];
+  if (input.hinge) {
+    blocked.push({
+      x: input.hinge.rect.x - MIRROR_HINGE_CLEARANCE,
+      y: input.hinge.rect.y - MIRROR_HINGE_CLEARANCE,
+      width: input.hinge.rect.width + 2 * MIRROR_HINGE_CLEARANCE,
+      height: input.hinge.rect.height + 2 * MIRROR_HINGE_CLEARANCE,
+    });
+  }
+  const left = picture.x + MIRROR_CROP_MAP_INSET;
+  const top = picture.y + MIRROR_CROP_MAP_INSET;
+  const right = picture.x + picture.width - MIRROR_CROP_MAP_INSET - width;
+  const bottom = picture.y + picture.height - MIRROR_CROP_MAP_INSET - height;
+  for (const corner of [
+    { x: right, y: top },
+    { x: right, y: bottom },
+    { x: left, y: top },
+    { x: left, y: bottom },
+  ]) {
+    const rect = { ...corner, width, height };
+    if (!blocked.some((block) => intersects(rect, block))) return rect;
+  }
+  return null;
 }
 
 /** The on-screen part as a rectangle inside the map. */

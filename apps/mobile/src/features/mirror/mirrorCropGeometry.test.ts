@@ -41,7 +41,8 @@ describe("cropMapHint", () => {
     // An unknown mode on iOS still reads as Direct Touch, the default.
     expect(cropMapHint({ platform: "ios" })).toBe("drag");
     expect(cropMapHint({ platform: "android" })).toBe("twoFingers");
-    expect(cropMapHint({ platform: "android", inputMode: "touchpad" })).toBe("twoFingers");
+    // Android Touchpad's two fingers scroll the Mac; panBy is never reached.
+    expect(cropMapHint({ platform: "android", inputMode: "touchpad" })).toBeNull();
   });
 });
 
