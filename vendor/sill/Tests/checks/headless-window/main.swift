@@ -1698,7 +1698,8 @@ check(movedSample == frameBeforeRecoveryActivation
                              "if recoversCapture, case .inPlace = usable", "HeadlessWindowPolicy.withdrawalOverlapped(",
                              "inPlaceBounds = again.bounds", "} else {", "guard attemptCurrent(),",
                              "resumeBounds(live: share.liveBounds(), matching: window.frame) == bounds else { return false }",
-                             "if share.frame != bounds { applyPlacedFrame(bounds, to: share) }",
+                             "if share.frame != bounds {", "guard share.publication.singleWindowID == nil else { return false }",
+                             "applyPlacedFrame(bounds, to: share)",
                              "filter = SCContentFilter(desktopIndependentWindow: window)"]),
       "a window moved before the first loss retry rebinds at its newly listed frame after the drain")
 check(HeadlessWindowPolicy.resumeBounds(live: restoredFrame, matching: frameBeforeRecoveryActivation) == nil
