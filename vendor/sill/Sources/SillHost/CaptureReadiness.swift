@@ -70,6 +70,49 @@ package enum CaptureReadiness: Equatable, Sendable {
         }
     }
 
+    /// One sentence under a chooser's empty window list (Share One Window). The choosers have
+    /// Refresh and no Check Access button, so this never sends anyone to a control they lack.
+    package var chooserNote: String? {
+        switch self {
+        case .unchecked:
+            return "AppShare hasn’t asked macOS yet. Click Refresh."
+        case .checking:
+            return nil
+        case .ready(.some(0)):
+            return "Screen Recording works, but no window can be shared now. Open or show a window, then click Refresh."
+        case .ready:
+            return nil
+        case .denied:
+            return "macOS refused screen capture for AppShare. Turn on AppShare in System Settings › Privacy & Security › Screen & System Audio Recording, then click Refresh."
+        case .unavailable(.emptyCatalog):
+            return "macOS returned no on-screen windows. Bring a Mac window forward and click Refresh."
+        case .unavailable(.timedOut):
+            return "macOS didn’t answer in time. Click Refresh to try again."
+        case .unavailable(.locked):
+            return "Unlock this Mac, then click Refresh."
+        case .unavailable(.failed(let code)):
+            return "macOS couldn’t list windows (error \(code)). Click Refresh to try again."
+        }
+    }
+
+    /// The chooser's note when it has no device, no window, or both. A device hint alone must not
+    /// hide a Screen Recording refusal, so a refusal comes first; another capture reason follows
+    /// the device hint.
+    package func chooserHint(recipientCount: Int, windowCount: Int) -> String? {
+        let device = recipientCount == 0 ? "Open this Mac on a paired device, then click Refresh." : nil
+        let capture = windowCount == 0 ? chooserNote : nil
+        switch (device, capture) {
+        case let (device?, capture?):
+            return self == .denied ? "\(capture) \(device)" : "\(device) \(capture)"
+        case let (device?, nil):
+            return device
+        case let (nil, capture?):
+            return capture
+        case (nil, nil):
+            return nil
+        }
+    }
+
     /// The note a paired device shows when its pick cannot stream. Nil when access is granted.
     package var deviceNote: String? {
         switch self {

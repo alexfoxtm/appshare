@@ -97,7 +97,7 @@ private struct RequestedWindowPicker: View {
                     }
                     .frame(height: 54)
                 } else if !loading && windows.isEmpty {
-                    Text(accessNote ?? "Open a window, check Screen Recording access, then click Refresh.")
+                    Text(accessNote ?? "Open a window, then click Refresh.")
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -129,7 +129,7 @@ private struct RequestedWindowPicker: View {
             let result = await coordinator.scopedWindowsCheckingAccess()
             guard !Task.isCancelled else { return }
             windows = result.windows
-            accessNote = result.readiness.detail
+            accessNote = result.readiness.chooserNote
             loading = false
         }
     }
@@ -287,7 +287,8 @@ private struct ScopedSharePicker: View {
                           canUseTerminal: terminalWindow, canUseMicrophone: coordinator.scopedMicrophoneAvailable,
                           canRouteDefaultInput: coordinator.scopedDefaultInputAvailable,
                           canUseAppAudio: selectedRecipient.map { coordinator.scopedAppAudioAvailable(for: $0) } ?? false,
-                          accessNote: readiness.detail,
+                          accessNote: readiness.chooserHint(recipientCount: recipients.count,
+                                                           windowCount: windows.count),
                           grants: $grants, working: working,
                           failure: ScopedShareAvailability.warning(sharing: sharing, failure: failure),
                           refresh: { Task { await refresh() } },
@@ -387,7 +388,7 @@ private struct ScopedShareLayout<Source: View, Recipient: View>: View {
     let canUseMicrophone: Bool
     var canRouteDefaultInput = false
     var canUseAppAudio = false
-    /// Why no window is listed, from the live capture check; nil keeps the generic hint.
+    /// The note under an empty list, from CaptureReadiness.chooserHint; nil keeps the generic hint.
     var accessNote: String? = nil
     @Binding var grants: ScopedShareGrants
     let working: Bool
@@ -402,9 +403,9 @@ private struct ScopedShareLayout<Source: View, Recipient: View>: View {
         VStack(alignment: .leading, spacing: AppShareDesign.Space.lg) {
             route
             if recipientCount == 0 || windowCount == 0 {
-                Text(recipientCount == 0
+                Text(accessNote ?? (recipientCount == 0
                      ? "Open this Mac on a paired device, then click Refresh."
-                     : accessNote ?? "Open a window and check Screen Recording in AppShare.")
+                     : "Open a window and check Screen Recording in AppShare."))
                     .font(.callout)
                     .foregroundStyle(AppShareAppearance.secondary)
                     .fixedSize(horizontal: false, vertical: true)

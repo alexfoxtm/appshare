@@ -52,6 +52,35 @@ expect(g.admit(preflight: true, now: 1) == .notAllowed, "a fresh refusal wins ov
 expect(g.admit(preflight: true, now: 1 + CaptureAccessGate.lifetime + 1) == .allowed, "preflight admits once the refusal is old")
 expect(CaptureReadiness.denied.deviceNote?.contains("Screen Recording") == true, "device note for a refusal")
 
+// Share One Window's chooser (issue #212): its note names Refresh, which it has, never Check
+// Access, which lives in the menu bar panel and Settings; `detail` keeps that wording for them.
+for readiness: CaptureReadiness in [.unchecked, .denied, .unavailable(.timedOut), .unavailable(.failed(code: -1))] {
+    expect(readiness.chooserNote?.contains("Refresh") == true, "the chooser note names Refresh: \(readiness)")
+    expect(readiness.chooserNote?.contains("Check Access") != true,
+           "the chooser note never names Check Access: \(readiness)")
+}
+expect(CaptureReadiness.unavailable(.timedOut).detail?.contains("Check Access") == true,
+       "the menu bar panel and Settings keep Check Access")
+expect(CaptureReadiness.unavailable(.failed(code: 1)).detail?.contains("Check Access") == true,
+       "a failure keeps Check Access outside the chooser")
+
+// Zero recipients and zero windows: a refusal comes first and the device hint stays; another
+// capture reason follows the device hint.
+let refusedHint = CaptureReadiness.denied.chooserHint(recipientCount: 0, windowCount: 0)
+expect(refusedHint?.hasPrefix("macOS refused screen capture") == true, "a refusal comes first with no device")
+expect(refusedHint?.contains("paired device") == true, "the device hint is not hidden by a refusal")
+let timedOutHint = CaptureReadiness.unavailable(.timedOut).chooserHint(recipientCount: 0, windowCount: 0)
+expect(timedOutHint?.contains("paired device") == true, "a timeout keeps the device hint")
+if let hint = timedOutHint, let device = hint.range(of: "paired device"), let refresh = hint.range(of: "Click Refresh") {
+    expect(device.lowerBound < refresh.lowerBound, "the device hint comes before a non-refusal reason")
+} else {
+    expect(false, "the timeout hint has both the device hint and Refresh")
+}
+expect(CaptureReadiness.unavailable(.failed(code: -2)).chooserHint(recipientCount: 0, windowCount: 0)?.contains("Refresh") == true,
+       "a failure with no device names Refresh")
+expect(CaptureReadiness.ready(eligibleWindows: 3).chooserHint(recipientCount: 0, windowCount: 4)
+       == "Open this Mac on a paired device, then click Refresh.", "no device alone keeps the device hint")
+
 // Timeout, explicit: shown as unavailable, not allowed.
 g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
 g.finishProbe(.timedOut, token: t, explicit: true, now: 0)
