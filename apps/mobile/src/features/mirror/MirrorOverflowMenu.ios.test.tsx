@@ -319,10 +319,10 @@ it("switches Input and Frame rate in one tap and ignores a tap on the current pi
       input: { mode: "touchpad", enabled: true, onChange: onInput },
       frameRate: { value: 60, disabled: false, onChange: onRate },
     });
-    // The selected segment is the darker small-text fill, never the 3.65:1
-    // iOS blue; its 13 pt label is white and the others use the fixed body pair.
+    // The selected segment is a light overlay on the fixed platter: its 13 pt
+    // label is white and the others use the fixed body pair.
     const picked = ui.choice("Frame rate")!.segment("60 fps");
-    expect(picked.getAttribute("data-class")).toContain("bg-[#0064CE]");
+    expect(picked.getAttribute("data-class")).toContain("bg-white/[0.16]");
     expect(
       [...picked.querySelectorAll("span")]
         .find((span) => span.textContent === "60 fps")!

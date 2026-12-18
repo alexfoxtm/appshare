@@ -30,6 +30,7 @@ import {
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { useReduceMotion } from "./mirrorReduceMotion.ts";
 import { MirrorCommandStrip } from "./MirrorCommandStrip";
+import { MirrorSegmentedControl } from "./MirrorSegmentedControl";
 import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
 import { MirrorMicButton } from "./MirrorMicButton";
 import type { MicrophoneNotice, MicrophoneState } from "./MicrophoneControl.ts";
@@ -74,12 +75,6 @@ const CHROME_TITLE_TEXT = "text-[#F5F5F5]";
 const CHROME_BODY_TEXT = "text-[#BFC1C7]";
 const CHROME_TITLE_TINT = "accent-[#F5F5F5]";
 const CHROME_BODY_TINT = "accent-[#BFC1C7]";
-
-/**
- * The selected choice pill: white 13 pt labels need 4.5:1, which the iOS blue
- * (3.65:1) does not hold. The darker fill does (5.65:1) on both platforms.
- */
-const CHOICE_SELECTED_FILL = "bg-[#0064CE]";
 
 /** Neon spec §6.2: disabled icon past the 0.38 wash. */
 const DISABLED_ICON_TINT = Platform.OS === "ios" ? "accent-[#8E8E93]" : "accent-[#818181]";
@@ -732,9 +727,10 @@ export type MirrorMenuChoice<T extends string | number> = {
 };
 
 /**
- * A root menu row that sets its value in place: the title over a pill of
- * choices, so Input or Frame rate is one tap with no submenu. The
- * same pill on Galaxy and iPhone; only the selected fill follows the platform.
+ * A root menu row that sets its value in place: the title over a segmented
+ * control, so Input or Frame rate is one tap with no submenu. iOS draws the
+ * system UISegmentedControl with the app tint; Android keeps the neutral pill
+ * row.
  */
 export function MirrorMenuChoiceRow<T extends string | number>(props: {
   readonly icon: AppSymbolName;
@@ -747,13 +743,8 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
   readonly onSelect: (value: T) => void;
 }) {
   const columns = props.columns ?? props.choices.length;
-  const wraps = columns < props.choices.length;
   return (
-    <View
-      accessibilityRole="radiogroup"
-      accessibilityLabel={props.title}
-      className="gap-2 px-4 py-2"
-    >
+    <View className="gap-2 px-4 py-2">
       {/* The disabled wash dims the control, never the reason it cannot act. */}
       <View className={["gap-2", props.disabled ? "opacity-[0.38]" : ""].join(" ")}>
         <View className="flex-row items-center gap-3">
@@ -768,51 +759,20 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
             {props.title}
           </AppText>
         </View>
-        <View
-          className={
-            wraps
-              ? "flex-row flex-wrap gap-1 rounded-3xl bg-white/[0.06] p-1"
-              : "flex-row gap-1 rounded-full bg-white/[0.06] p-1"
-          }
-        >
-          {props.choices.map((choice) => {
-            const on = choice.value === props.selected;
-            const disabled = props.disabled === true || choice.disabled === true;
-            return (
-              <Pressable
-                key={String(choice.value)}
-                accessibilityRole="radio"
-                accessibilityLabel={choice.label}
-                accessibilityState={{ disabled, checked: on }}
-                disabled={disabled}
-                onPress={() => {
-                  if (!disabled && !on) props.onSelect(choice.value);
-                }}
-                className={[
-                  "min-h-[44px] items-center justify-center rounded-full px-2 py-1 android:min-h-[48px]",
-                  !wraps
-                    ? "flex-1"
-                    : columns === 1
-                      ? "basis-full"
-                      : columns === 2
-                        ? "basis-[45%] grow"
-                        : "basis-[30%] grow",
-                  on ? CHOICE_SELECTED_FILL : disabled ? "" : "active:bg-white/10",
-                  choice.disabled && !props.disabled ? "opacity-[0.38]" : "",
-                ].join(" ")}
-              >
-                <AppText
-                  className={[
-                    "text-center text-[13px] font-t3-medium",
-                    on ? "text-white" : CHROME_BODY_TEXT,
-                  ].join(" ")}
-                >
-                  {choice.label}
-                </AppText>
-              </Pressable>
-            );
-          })}
-        </View>
+        <MirrorSegmentedControl
+          accessibilityLabel={props.title}
+          labels={props.choices.map((choice) => choice.label)}
+          selectedIndex={props.choices.findIndex((choice) => choice.value === props.selected)}
+          disabledIndices={props.choices.flatMap((choice, index) =>
+            choice.disabled === true ? [index] : [],
+          )}
+          disabled={props.disabled}
+          columns={columns}
+          onChange={(index) => {
+            const choice = props.choices[index];
+            if (choice !== undefined && choice.disabled !== true) props.onSelect(choice.value);
+          }}
+        />
       </View>
       {props.note ? (
         <AppText className={`text-xs ${CHROME_BODY_TEXT}`}>{props.note}</AppText>

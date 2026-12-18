@@ -11,10 +11,17 @@ final class T3SegmentedControlView: ExpoView {
       for (index, label) in labels.enumerated() {
         control.insertSegment(withTitle: label, at: index, animated: false)
       }
+      updateEnabled()
       updateSelection()
     }
   }
   var selectedIndex = -1 { didSet { updateSelection() } }
+  var disabledIndices: [Int] = [] {
+    didSet {
+      guard disabledIndices != oldValue else { return }
+      updateEnabled()
+    }
+  }
   var trackColor: UIColor = .secondarySystemBackground { didSet { if trackColor != oldValue { control.backgroundColor = trackColor } } }
   var selectedColor: UIColor = .secondarySystemFill { didSet { if selectedColor != oldValue { control.selectedSegmentTintColor = selectedColor } } }
   var textColor: UIColor = .label { didSet { if textColor != oldValue { updateColors() } } }
@@ -53,6 +60,12 @@ final class T3SegmentedControlView: ExpoView {
   private func updateColors() {
     control.setTitleTextAttributes([.foregroundColor: mutedColor], for: .normal)
     control.setTitleTextAttributes([.foregroundColor: textColor], for: .selected)
+  }
+
+  private func updateEnabled() {
+    for index in labels.indices {
+      control.setEnabled(!disabledIndices.contains(index), forSegmentAt: index)
+    }
   }
 
   @objc private func selectionChanged() {
