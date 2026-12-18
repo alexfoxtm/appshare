@@ -142,10 +142,14 @@ describe("reserved bands and picture slot", () => {
     expect(chrome.device).toBe("duo");
     expect(chrome.vertical).toBe(false);
     expect(chrome.sideBar).toBeNull();
-    // The strip clears the safe top and the picture starts under it.
-    expect(chrome.topBar).toEqual({ x: 0, y: 36, width: 900, height: 52 });
+    // The strip clears the safe top and the picture starts under it. The
+    // strip itself keeps the fold's page, so it never spans the band.
+    expect(chrome.topBar).toEqual({ x: 0, y: 36, width: 438, height: 52 });
     expect(chrome.content.y).toBe(92);
-    expect(chrome.content.width).toBe(900);
+    // The fold is in the way: the picture keeps one page, clear of the band
+    // (the wider side; a tie keeps the leading page).
+    expect(chrome.content.x).toBe(0);
+    expect(chrome.content.width).toBe(438);
   });
 
   test("Duo portrait keeps the Keyboard toggle in the bar, never beside the key strip", () => {
@@ -176,9 +180,8 @@ describe("reserved bands and picture slot", () => {
   test("Duo landscape: the system bar's column is its own safe inset, picture up to it", () => {
     const window = { width: 1350, height: 900 };
     const safeArea = { top: 32, bottom: 20, left: 0, right: 56 };
-    // Flat open, and the crease iOS reports with no bend at all: neither divides the picture.
-    for (const bent of [false, null]) {
-      const chrome = deriveMirrorChrome(
+    const at = (bent: boolean | null) =>
+      deriveMirrorChrome(
         base({
           platform: "ios",
           window,
@@ -193,11 +196,17 @@ describe("reserved bands and picture slot", () => {
           },
         }),
       );
-      // The picture spans the crease up to the bar.
-      expect(chrome.sideBar, `bent ${bent}`).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
-      expect(chrome.sideBarItems).toEqual({ x: 1294, y: 32, width: 56, height: 848 });
-      expect(chrome.content, `bent ${bent}`).toEqual({ x: 0, y: 32, width: 1294, height: 848 });
-      expect(overlap(chrome.content, chrome.sideBar!)).toBe(false);
+    // A flat report is one picture across the crease, up to the bar.
+    const flat = at(false);
+    expect(flat.sideBar).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
+    expect(flat.sideBarItems).toEqual({ x: 1294, y: 32, width: 56, height: 848 });
+    expect(flat.content).toEqual({ x: 0, y: 32, width: 1294, height: 848 });
+    // iOS reports the active band with no angle: it still divides, and the
+    // picture keeps the wider page on the far side of the bar.
+    for (const bent of [true, null]) {
+      const chrome = at(bent);
+      expect(chrome.content, `bent ${bent}`).toEqual({ x: 0, y: 32, width: 663, height: 848 });
+      expect(overlap(chrome.content, chrome.sideBar!), `bent ${bent}`).toBe(false);
     }
   });
 
@@ -225,6 +234,9 @@ describe("reserved bands and picture slot", () => {
     expect(strip.vertical).toBe(false);
     expect(strip.topBar).not.toBeNull();
     expect(strip.sideBar).toBeNull();
+    // Without the bar the picture still keeps one page of the fold.
+    expect(strip.content.x).toBe(0);
+    expect(strip.content.width).toBe(438);
     // With the bar reported, the picture keeps to the wider pane, clear of the fold.
     const bar = at("right");
     expect(bar.vertical).toBe(true);
@@ -1207,10 +1219,10 @@ test("the window chooser stays on one page of an active Duo fold", () => {
     picture,
   );
 
-  // Open flat (an inactive band), a crease iOS reports with no bend, and the
-  // closed cover keep the full width.
-  for (const bent of [false, null]) {
-    const flat = deriveChooserPadding({
+  // An active band divides whether or not iOS reports an angle; only a flat
+  // report (or the closed cover, with no band) keeps the full width.
+  for (const bent of [true, null]) {
+    const confined = deriveChooserPadding({
       window,
       safeArea,
       slot,
@@ -1219,10 +1231,20 @@ test("the window chooser stays on one page of an active Duo fold", () => {
       bottom: 0,
       hinge: { ...book, bent },
     });
-    expect(flat, `bent ${bent}`).toEqual(
-      deriveChooserPadding({ window, safeArea, slot, topBar: null, rail: null, bottom: 0 }),
-    );
+    expect(confined, `bent ${bent}`).toEqual(padding);
   }
+  const flat = deriveChooserPadding({
+    window,
+    safeArea,
+    slot,
+    topBar: null,
+    rail: null,
+    bottom: 0,
+    hinge: { ...book, bent: false },
+  });
+  expect(flat).toEqual(
+    deriveChooserPadding({ window, safeArea, slot, topBar: null, rail: null, bottom: 0 }),
+  );
 });
 
 test("a tucked chrome reserves nothing: the picture takes the whole window", () => {

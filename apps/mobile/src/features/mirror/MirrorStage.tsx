@@ -1198,8 +1198,10 @@ export function MirrorStage(props: {
   const controlsColumn = railChrome.vertical;
 
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
-  // A Galaxy fold page holds the controls: tucking would hand the crease to the picture.
-  const tuckBlocked = layout.posture === "laptop" || foldPosture !== null;
+  // A fold page holds the controls: tucking would hand the crease to the picture.
+  // Book keeps its chrome too, so the stream never spans the active fold.
+  const tuckBlocked =
+    layout.posture === "laptop" || layout.posture === "book" || foldPosture !== null;
   const chromeEnv = useMemo<ChromeEnv>(
     () => ({
       active: showChrome,

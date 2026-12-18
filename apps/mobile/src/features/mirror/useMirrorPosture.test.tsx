@@ -394,8 +394,8 @@ it("reads splitAtFold only while the crease has no angle", async () => {
   await harness.toggleSplitAtFold(false);
   expect(harness.layout().posture).toBe("flat");
 
-  // A vertical crease without an angle is delivered, but never becomes book:
-  // book needs a bent signal, so neither toggle state changes the posture.
+  // A vertical crease without an angle is still an active band: iOS reports
+  // one only while folded, so it is book whatever the toggle says.
   await harness.setMetrics(
     metricsWith({
       reservedRegions: [{ kind: "division", x: 300, y: 0, width: 24, height: 1200 }],
@@ -406,9 +406,14 @@ it("reads splitAtFold only while the crease has no angle", async () => {
     bent: null,
     rect: { x: 300, y: 0, width: 24, height: 1200 },
   });
-  expect(harness.layout().posture).toBe("flat");
+  const book = harness.layout();
+  expect(book.posture).toBe("book");
+  // Hinge centre 312 is left of the 400 window centre, so the capsule lives right.
+  expect(book.capsule.side).toBe("right");
+  expect(book.popoverBounds).toEqual({ x: 332, y: 24, width: 468, height: 1152 });
+  expectOffCrease(book.popoverBounds, harness.hinge());
   await harness.toggleSplitAtFold(true);
-  expect(harness.layout().posture).toBe("flat");
+  expect(harness.layout().posture).toBe("book");
   await harness.dispose();
 });
 
