@@ -328,6 +328,9 @@ struct StreamScreen: View {
     @State private var layoutAt: Double = ProcessInfo.processInfo.systemUptime
     /// The decision waiting out its beat.
     @State private var tourWait: Task<Void, Never>? = nil
+    /// The scoped session pill is being held open so the tour has Session controls to point at
+    /// (issue #156: a pill that tucked itself before the picture is no reason to give up).
+    @State private var tourPillHeld = false
     /// Every touch on the screen, taken by none.
     @State private var touches = TouchWatch()
     @State private var tourStore = TourStore()
@@ -836,6 +839,11 @@ struct StreamScreen: View {
             }
             .coordinateSpace(.named(TourSpace.name))
             .onPreferenceChange(TourTargetsKey.self) { tourTargets = $0 }
+            // The pill held open for a tucked tour reports Session controls a layout later: ask
+            // the rule again (issue #156).
+            .onChange(of: tourTargets[.sessionControls]) { _, controls in
+                if controls != nil { considerTour() }
+            }
             .onPreferenceChange(KeyboardToggleFrameKey.self) { keyboardToggleFrame = $0 }
             .onChange(of: layout, initial: true) { _, now in layoutChanged(to: now) }
             // A thumbnail's lights hang from the strip, which Larger Picture's arrangement has none
@@ -2212,7 +2220,7 @@ struct StreamScreen: View {
         // keyboard attached still gets the tour (HardwareKeyboardPolicy).
         if keyboardShown || inlineFieldKeyboard || scopedFieldKeyboard { return "the keyboard was up" }
         if overlayShown || tourUnavailable { return "another session control or onboarding took priority" }
-        if usesScopedViewer, tourTargets[.sessionControls] == nil || tourTargets[.stream] == nil {
+        if usesScopedViewer, tourTargets[.stream] == nil {
             return "the scoped viewer was still opening"
         }
         if usesScopedViewer, client.terminalInputUnavailable || fieldInsertionMessage != nil || client.sessionInputNotice != nil {
@@ -2351,9 +2359,15 @@ struct StreamScreen: View {
         let moment = TourMoment(now: now, pictureAt: pictureAt, layoutAt: layoutAt, decided: session.decided,
                                 lastActivityAt: activity, touchesDown: touches.down, busy: tourBusy != nil,
                                 offered: session.offered.contains(layout), voiceOver: tourVoiceOver,
-                                enabled: tourStore.automatic)
+                                enabled: tourStore.automatic,
+                                controls: tourTargets[.sessionControls] != nil)
         switch TourPolicy.automatic(moment, layout, tourStore.memory, scoped: usesScopedViewer) {
         case .wait(let until):
+            // A tucked pill reports no Session controls: hold it open and wait for it, rather
+            // than deciding the tour against it (issue #156).
+            if until == nil, usesScopedViewer, pictureAt != nil, !session.decided, !session.offered.contains(layout) {
+                tourPillHeld = true
+            }
             guard let until else { return }
             #if DEBUG
             if tourWaitLogged != until {
@@ -2370,6 +2384,7 @@ struct StreamScreen: View {
                 if !Task.isCancelled, sameSession(mark), owner == scopedTourPicture { considerTour() }
             }
         case .pass(let reason):
+            tourPillHeld = false
             // A pass before the picture (the tour off) or once decided changes nothing.
             guard pictureAt != nil, moment.enabled, !moment.offered else { return }
             let since = session.decided && layoutAt > (pictureAt ?? 0) ? "the turn" : "the picture"
@@ -2384,6 +2399,7 @@ struct StreamScreen: View {
                 tourLog("not this session: \(touches.down > 0 ? "a touch was down" : tourBusy ?? "something was open")")
             }
         case .show(let steps):
+            tourPillHeld = false
             startTour(TourPolicy.run(owed: steps))
         }
     }
@@ -2905,7 +2921,8 @@ struct StreamScreen: View {
             menusOpened: menusOpened, menusClosed: menusClosed,
             settings: { setSettings(true) }, disconnect: requestDisconnect,
             streamTouch: streamTouch,
-            tuckHeld: tourOwnsInput || settingsOpen || overlayShown || client.macTerminal != nil
+            tuckHeld: tourOwnsInput || tourPillHeld || settingsOpen || overlayShown || client.macTerminal != nil,
+            expandForTour: tourPillHeld
         )
         .simultaneousGesture(TapGesture().onEnded(windowTappedOutsideDock), including: windowDock.shown ? .all : .subviews)
     }
@@ -3480,6 +3497,8 @@ struct ScopedWindowHeader: View {
     let streamTouch: Int
     /// Tour, settings, pairing, or the terminal is up: leave the pill as it is.
     let tuckHeld: Bool
+    /// The tour is waiting for Session controls: open the pill and keep it open.
+    let expandForTour: Bool
 
     /// The pill starts open so the session is readable, then rests tucked.
     @State private var collapsed = false
@@ -3558,6 +3577,9 @@ struct ScopedWindowHeader: View {
                 armTuck()
             }
         }
+        .onChange(of: expandForTour) { _, expand in
+            if expand { collapsed = false }
+        }
         .onChange(of: client.showsInlineAppPicker) { _, picking in
             guard picking else { return }
             tuckTask?.cancel()
@@ -3568,7 +3590,7 @@ struct ScopedWindowHeader: View {
 
     /// The app list, an open pill panel, or a screen that is holding the person: the pill stays put.
     private var tuckBlocked: Bool {
-        client.showsInlineAppPicker || switcherOpen || sessionMenuOpen || tuckHeld
+        client.showsInlineAppPicker || switcherOpen || sessionMenuOpen || tuckHeld || expandForTour
     }
 
     /// Starts the few-second wait. An open panel, the app list, or a held screen does not.
@@ -3588,7 +3610,7 @@ struct ScopedWindowHeader: View {
     /// Collapses the pill to the Show Controls handle. A stream touch also closes the pill's panels.
     /// The timer does not, so an open switcher or menu is not taken away at the end of the wait.
     private func tuckNow(fromStream: Bool) {
-        guard !collapsed, !client.showsInlineAppPicker, !tuckHeld else { return }
+        guard !collapsed, !client.showsInlineAppPicker, !tuckHeld, !expandForTour else { return }
         if !fromStream && (switcherOpen || sessionMenuOpen) { return }
         switcherOpen = false
         sessionMenuOpen = false

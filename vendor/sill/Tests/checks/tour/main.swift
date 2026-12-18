@@ -123,9 +123,11 @@ check(TourPolicy.owed(P, voiceOver: false, TourPolicy.skip(TourPolicy.run(owed: 
 // MARK: - The rule
 
 func moment(now: Double, picture: Double? = 10, layoutAt: Double = 5, decided: Bool = false, activity: Double? = nil,
-            down: Int = 0, busy: Bool = false, offered: Bool = false, voiceOver: Bool = false, enabled: Bool = true) -> TourMoment {
+            down: Int = 0, busy: Bool = false, offered: Bool = false, voiceOver: Bool = false, enabled: Bool = true,
+            controls: Bool = true) -> TourMoment {
     TourMoment(now: now, pictureAt: picture, layoutAt: layoutAt, decided: decided, lastActivityAt: activity,
-               touchesDown: down, busy: busy, offered: offered, voiceOver: voiceOver, enabled: enabled)
+               touchesDown: down, busy: busy, offered: offered, voiceOver: voiceOver, enabled: enabled,
+               controls: controls)
 }
 func decide(_ m: TourMoment, _ layout: TourLayout = L, _ memory: TourMemory = fresh) -> TourDecision {
     TourPolicy.automatic(m, layout, memory)
@@ -1417,6 +1419,10 @@ do {
           && TourPolicy.automatic(moment(now: 10.5, picture: at), F, fresh, scoped: true) == .wait(until: 11)
           && TourPolicy.automatic(moment(now: 11, picture: at, busy: true), F, fresh, scoped: true) == .pass(.busy),
           "the scoped prompt uses the admitted picture and the idle beat, after onboarding and other controls")
+    check(TourPolicy.automatic(moment(now: 11, picture: at, controls: false), F, fresh, scoped: true) == .wait(until: nil)
+          && TourPolicy.automatic(moment(now: 10.5, picture: at, controls: false), F, fresh, scoped: true) == .wait(until: 11)
+          && TourPolicy.automatic(moment(now: 11, picture: at, activity: 10, controls: false), F, fresh, scoped: true) == .pass(.used),
+          "a tucked pill: the scoped tour waits for Session controls instead of giving up, and a tap on the picture still skips it")
     check(run.steps == sidewaysSteps && TourPolicy.carry(run, to: P, voiceOver: false, memory: fresh, scoped: true) == run
           && TourPolicy.replay(F, voiceOver: true, from: .whatsNew, scoped: true) == TourPolicy.whatsNewRun
           && TourPolicy.automatic(ready, F, v2Skipped, scoped: true) == .show([.whatsNew]),
@@ -1476,6 +1482,12 @@ do {
           && stream.contains("scopedTourPicture == owner, !settingsOpen, !tourUnavailable, !sessionModalOpen")
           && stream.contains("tourKeyboardAfter = !usesScopedViewer && keyboard"),
           "the live tour is tied to the paired frame and Settings replay cannot cross into a different share")
+    check(!stream.contains("tourTargets[.sessionControls] == nil")
+          && stream.contains("tourPillHeld = true")
+          && stream.contains("tuckHeld: tourOwnsInput || tourPillHeld || settingsOpen")
+          && stream.contains("expandForTour: tourPillHeld")
+          && stream.contains("if expand { collapsed = false }"),
+          "a tucked pill is held open for the scoped tour, not mistaken for a viewer still opening")
 
     // The attached keyboard stays released across both manual handoffs and returns when they end.
     let replay = stream.components(separatedBy: "private func replayTour(from").last!

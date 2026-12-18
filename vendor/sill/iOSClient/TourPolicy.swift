@@ -210,6 +210,9 @@ struct TourMoment: Equatable {
     var voiceOver: Bool
     /// Release: always; Debug: only with `-SillTourState`.
     var enabled: Bool
+    /// The scoped session pill is open, so its Session controls anchor is there to point at.
+    /// A pill that tucked itself reports nothing; that is no reason to decide the tour against it.
+    var controls = true
 }
 
 enum TourReason: String, Equatable {
@@ -438,6 +441,10 @@ enum TourPolicy {
         if m.now < opens + beat { return .wait(until: opens + beat) }
         if m.touchesDown > 0 { return .pass(.busy) }
         if m.busy { return .pass(.busy) }
+        // The pill tucked itself before the picture: its Session controls anchor is not in the
+        // tree, so wait for the pill to be held open rather than marking the session decided
+        // (issue #156). A tap on the picture still counts as activity above and skips the tour.
+        if scoped && !m.controls { return .wait(until: nil) }
         return .show(list)
     }
 
