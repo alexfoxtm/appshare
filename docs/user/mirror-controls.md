@@ -4,7 +4,7 @@ Watch the Mac's shared screen from your phone. The controls sit around the pictu
 
 When the controls sit in the top bar, they tuck away after a few seconds without use and the picture takes the whole screen. A round handle at the top-left brings them back; it stays put so the interface is never out of reach. The side bar on a folding iPhone tucks away the same way, and the handle at its top corner brings it back.
 
-When a share starts, the picture fills the frame if that crops only a sliver of the Mac's screen, and fits it whole otherwise. On the Galaxy's inner screen a fill that cuts only the Mac's sides is preferred, so a near-square screen never sits in black bands top and bottom; on the cover screen, where a fill would lose most of the width, the picture fits. Folding or unfolding the phone, or resizing the window enough to change its layout, makes that choice again for the new frame.
+When a share starts, the picture fills the frame if that crops only a sliver of the Mac's screen, and fits it whole otherwise. On the Galaxy's inner screen a fill that cuts only the Mac's sides is preferred, so a near-square screen never sits in black bands top and bottom; on the cover screen, where a fill would lose most of the width, the picture fits. On the Galaxy, folding or unfolding keeps your Fit or Fill, applied to the new screen, along with the input mode and an open keyboard; on iPhone and iPad, folding or resizing the window enough to change its layout makes the choice again for the new frame.
 
 ## Top bar
 
