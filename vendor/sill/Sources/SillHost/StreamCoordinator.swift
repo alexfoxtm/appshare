@@ -6673,6 +6673,12 @@ package final class StreamCoordinator {
     /// and restart the source; the re-check brings it back. If even the software encoder dies
     /// repeatedly, stop streaming rather than loop.
     private func encoderHung(_ enc: HEVCEncoder, attempt: Int = 0) async {
+        // Before any mode resets its session: a single-window share or a Full Screen Mirror ends
+        // below, and its next pick must start on the software encoder, not again on the stuck
+        // hardware one. A software encoder's own hang still ends the session as it always has.
+        if !enc.software, !useSoftwareEncoder, enc.serial > returnSerial {
+            enterSoftwareFallback(afterHang: true)
+        }
         if let share = scopedShare, share.publication.singleWindowID != nil, enc === encoder {
             resetViewerMode(share.publication.recipient)
             return
@@ -6681,9 +6687,6 @@ package final class StreamCoordinator {
             resetViewerMode(mirror.recipient, note: "The video encoder stopped. Choose Full Screen Mirror to try again.")
             republishPickers()
             return
-        }
-        if !enc.software, !useSoftwareEncoder, enc.serial > returnSerial {
-            enterSoftwareFallback(afterHang: true)
         }
         guard enc === encoder, active != .none || virtualDesktopGrant != nil else { return }
         if switching, virtualDesktopGrant == nil {
