@@ -2,9 +2,12 @@ import { useIsFocused, useNavigation } from "@react-navigation/native";
 import type { RouteProp } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ActivityIndicator, AppState, View } from "react-native";
+import { ActivityIndicator, AppState, Platform, View } from "react-native";
 
-import { isHomeMirrorAvailable } from "../../../modules/appshare-mirror/src/index.ts";
+import {
+  getAppShareMirror,
+  isHomeMirrorAvailable,
+} from "../../../modules/appshare-mirror/src/index.ts";
 import type { RootStackParamList } from "../../Stack";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -44,25 +47,28 @@ export function MirrorRouteScreen(props: {
   const navigation = useNavigation();
   const isFocused = useIsFocused();
   const appState = useSyncExternalStore(subscribeToAppState, readAppState);
-  const presence = mirrorPresence(appState, isFocused);
+  const presence = mirrorPresence(appState, isFocused, Platform.OS);
   const selection = props.route.params?.selection;
   const claimed = useRef<HomeSelection | null>(null);
   const [admitted, admit] = useState<HomeSelection | null | undefined>(undefined);
   const isRouteActive = useCallback(
-    () => mirrorPresence(AppState.currentState, navigation.isFocused()).interactive,
+    () => mirrorPresence(AppState.currentState, navigation.isFocused(), Platform.OS).interactive,
     [navigation],
   );
   const subscribeToRouteInactive = useCallback(
     (retire: () => void) => {
       const unsubscribe = navigation.addListener("blur", retire);
       const subscription = AppState.addEventListener("change", (state) => {
-        // A transient `inactive` keeps the authorized session; only a real
-        // background ends it, exactly as the native admission does.
-        if (retiresMirrorOnAppState(state)) retire();
+        // iOS ends on `background`; `inactive` keeps the authorized session.
+        if (retiresMirrorOnAppState(state, Platform.OS)) retire();
       });
+      // Android's `background` is a pause (split screen, pop-up, the shade).
+      // The Activity stop is the real leave, and the native module reports it.
+      const stopped = getAppShareMirror().addListener("onActivityStopped", retire);
       return () => {
         unsubscribe();
         subscription.remove();
+        stopped?.remove();
       };
     },
     [navigation],
