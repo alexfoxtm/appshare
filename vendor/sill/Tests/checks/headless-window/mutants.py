@@ -1,8 +1,9 @@
-"""Mutants of HeadlessWindowPolicy.swift. Each changes it in one place, is compiled with the
-check and must make the check fail. A mutant that does not compile is not counted as caught.
+"""Mutants of HeadlessWindowPolicy.swift, and of the coordinator wiring the check reads as text:
+each changes one place, is compiled with the check and must make the check fail. A mutant that
+does not compile is not counted as caught.
 usage: mutants.py
 """
-import os, subprocess, sys
+import os, shutil, subprocess, sys
 
 SP = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(SP, "..", "..", ".."))
@@ -11,7 +12,19 @@ os.makedirs(OUT, exist_ok=True)
 POLICY = os.path.join(ROOT, "Sources/SillHost/HeadlessWindowPolicy.swift")
 TOPOLOGY = os.path.join(ROOT, "Sources/SillHost/DisplayTopology.swift")
 DISPLAYS = os.path.join(ROOT, "Sources/StreamProtocol/DesktopDisplays.swift")
-orig = open(POLICY).read().replace("import StreamProtocol\n", "", 1)
+COORDINATOR = os.path.join(ROOT, "Sources/SillHost/StreamCoordinator.swift")
+READ_FILES = [
+    "Sources/SillHost/StreamCoordinator.swift",
+    "Sources/SillHost/VirtualStage.swift",
+    "Sources/SillHost/HeadlessWindowPolicy.swift",
+    "Sources/SillHost/WindowSizer.swift",
+    "Sources/SillMenuBar/StatusItemController.swift",
+    "Sources/SillMenuBar/ScopedShareWindow.swift",
+    "Sources/SillMenuBar/AppShareStatusPanel.swift",
+]
+raw_policy = open(POLICY).read()
+orig = raw_policy.replace("import StreamProtocol\n", "", 1)
+raw_sources = {rel: open(os.path.join(ROOT, rel)).read() for rel in READ_FILES}
 topology = open(TOPOLOGY).read().replace("import StreamProtocol\n", "", 1)
 displays = open(DISPLAYS).read()
 main = open(os.path.join(SP, "main.swift")).read()
@@ -134,7 +147,20 @@ MUTANTS = [
     ("skip settlement when bounds already match",
      "        let skipSettlementWhenBoundsMatch = false\n",
      "        let skipSettlementWhenBoundsMatch = true\n"),
+    ("the headless placement gate trusts the raw preflight",
+     "            screenRecording: captureAllowed(),\n",
+     "            screenRecording: CGPreflightScreenCaptureAccess(),\n",
+     "Sources/SillHost/StreamCoordinator.swift"),
 ]
+
+def write_tree(sources):
+    tree = os.path.join(OUT, "source-root")
+    shutil.rmtree(tree, ignore_errors=True)
+    for rel, text in sources.items():
+        path = os.path.join(tree, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "w").write(text)
+    return tree
 
 def compile_check(policy_text, exe):
     open(os.path.join(OUT, "HeadlessWindowPolicy.swift"), "w").write(policy_text)
@@ -151,13 +177,14 @@ def compile_check(policy_text, exe):
         capture_output=True, text=True)
 
 
+baseline_tree = write_tree(raw_sources)
 baseline_exe = os.path.join(OUT, "baseline")
 built = compile_check(orig, baseline_exe)
 if built.returncode != 0:
     detail = built.stderr.strip().splitlines()
     print("baseline: failed to compile" + (f": {detail[0]}" if detail else ""))
     sys.exit(1)
-baseline = subprocess.run([baseline_exe], capture_output=True, text=True, timeout=600)
+baseline = subprocess.run([baseline_exe], cwd=baseline_tree, capture_output=True, text=True, timeout=600)
 if baseline.returncode != 0:
     print("baseline: failed")
     sys.stdout.write(baseline.stdout)
@@ -166,19 +193,26 @@ if baseline.returncode != 0:
 print("baseline: passed")
 
 run = caught = not_run = 0
-for name, old, new in MUTANTS:
-    if orig.count(old) != 1:
+for mutant in MUTANTS:
+    name, old, new = mutant[:3]
+    target = mutant[3] if len(mutant) > 3 else "Sources/SillHost/HeadlessWindowPolicy.swift"
+    source = raw_sources[target]
+    if source.count(old) != 1:
         not_run += 1
-        print(f"{name}: not run (pattern found {orig.count(old)} times)")
+        print(f"{name}: not run (pattern found {source.count(old)} times)")
         continue
+    changed = dict(raw_sources)
+    changed[target] = source.replace(old, new, 1)
+    policy_text = changed["Sources/SillHost/HeadlessWindowPolicy.swift"].replace("import StreamProtocol\n", "", 1)
+    tree = write_tree(changed)
     exe = os.path.join(OUT, "mutant")
-    compiled = compile_check(orig.replace(old, new, 1), exe)
+    compiled = compile_check(policy_text, exe)
     if compiled.returncode != 0:
         not_run += 1
         detail = compiled.stderr.strip().splitlines()
         print(f"{name}: not run (did not compile{': ' + detail[0] if detail else ''})")
         continue
-    result = subprocess.run([exe], capture_output=True, text=True, timeout=600)
+    result = subprocess.run([exe], cwd=tree, capture_output=True, text=True, timeout=600)
     run += 1
     failed = [line for line in result.stdout.splitlines() if line.startswith("FAIL")]
     if result.returncode != 0:

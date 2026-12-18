@@ -8220,7 +8220,7 @@ extension StreamCoordinator {
             clientConnected: catalog.clientCount > 0 || scopedShare != nil || manualGrantsInFlight > 0,
             onConsole: lockReading != .offConsole,
             unlocked: lockReading == .unlocked,
-            screenRecording: CGPreflightScreenCaptureAccess(),
+            screenRecording: captureAllowed(),
             appKitLoop: appKitLoop,
             apiAvailable: headlessAPIAvailable(),
             synthetic: synthetic,
