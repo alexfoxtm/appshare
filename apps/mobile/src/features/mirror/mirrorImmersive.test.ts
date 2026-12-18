@@ -294,44 +294,6 @@ test("the Duo's Fill bounds keep only the rail column", () => {
   });
 });
 
-test("the Duo centres Fit on the same glass as Fill", () => {
-  const picture = { x: 20, y: 32, width: 597, height: 300 };
-  const window = { width: 673, height: 841 };
-  const rail = { x: 617, y: 0, width: 56, height: 841 };
-  const bounds = mirrorFillBounds({ picture, window, rail });
-  const base = {
-    picture,
-    windowWidth: window.width,
-    windowHeight: window.height,
-    keyboardHeight: 0,
-    keyboardReservedHeight: 0,
-    hinge: null,
-    posture: "flat" as const,
-    fill: false,
-    barsAway: true,
-    topStrip: false,
-  };
-  // Off the Duo Fit keeps its planned slot.
-  expect(mirrorPictureRect(base)).toEqual(picture);
-  // On the Duo the glass is Fit's pane too: the picture centres on the display
-  // instead of an asymmetric safe area, and the rail keeps its column.
-  expect(mirrorPictureRect({ ...base, bounds, fitGlass: true })).toEqual(bounds);
-  // A revealed bar gives the slot back, exactly as it does for Fill.
-  expect(mirrorPictureRect({ ...base, barsAway: false, bounds, fitGlass: true })).toEqual(picture);
-  // The IME and a laptop hinge still cap Fit's glass.
-  const hinge: MirrorHinge = {
-    orientation: "horizontal",
-    bent: true,
-    rect: { x: 0, y: 420, width: 673, height: 12 },
-  };
-  expect(mirrorPictureRect({ ...base, hinge, posture: "laptop", bounds, fitGlass: true })).toEqual({
-    ...bounds,
-    height: 420 - MIRROR_HINGE_CLEARANCE,
-  });
-  // Fill is unchanged: it already took the glass.
-  expect(mirrorPictureRect({ ...base, fill: true, bounds })).toEqual(bounds);
-});
-
 test("Fill takes the Duo glass on every unowned edge of each posture", () => {
   const windowHeight = 841;
   const base = {

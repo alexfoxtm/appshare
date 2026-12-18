@@ -756,6 +756,20 @@ final class AppShareMirrorView: ExpoView {
     zoomAnimationStart = nil
   }
 
+  /// Fill's base is a floor even when a touch stops its animation: the drawing
+  /// lands on the cover instead of resting letterboxed while still reporting
+  /// Fill. Fit is not held, so a Fit animation still stops where it is.
+  private func holdBaseFloor() {
+    guard base == MirrorBaseScale.fill, let picture,
+      MirrorGeometry.isDrawable(pane: pane, picture: picture) else { return }
+    let floor = base.floor(pane: pane, picture: picture)
+    guard zoom < floor else { return }
+    zoom = floor
+    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
+    pan = MirrorGeometry.clampPan(
+      pan, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: floor))
+  }
+
   // MARK: - Layout (§5.5)
 
   override func layoutSubviews() {
@@ -1141,8 +1155,10 @@ final class AppShareMirrorView: ExpoView {
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-    // A touch owns the picture: an animated command stops where it is.
+    // A touch owns the picture: an animated command stops where it is, and a
+    // stopped Fill lands on its cover rather than a letterboxed frame.
     cancelZoomAnimation()
+    holdBaseFloor()
     if activeTouches.isEmpty { takeControlIfHeld() }
     hardware.cancel()
     var touches = touches

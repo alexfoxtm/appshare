@@ -175,10 +175,9 @@ export function mirrorFillBounds(input: {
   };
 }
 
-/** The glass the picture may reach while the bars are away, never past the IME or a
- * laptop hinge. `bounds` excludes chrome (the vertical side bar). Fill always takes it;
- * on the Duo Fit takes it too (`fitGlass`), so the picture centres on the display
- * instead of on an asymmetric safe area. */
+/** Fill's glass extension: only Fill takes it, only while the bars are away, never past
+ * the IME or a laptop hinge. `bounds` excludes chrome (the vertical side bar); without it only
+ * the bottom room is taken, as on an iPhone or iPad. */
 export function mirrorPictureRect(input: {
   readonly picture: MirrorRect;
   readonly windowWidth: number;
@@ -191,12 +190,10 @@ export function mirrorPictureRect(input: {
   readonly barsAway: boolean;
   /** Duo glass, rail excluded. Absent on iPhone and iPad. */
   readonly bounds?: MirrorRect;
-  /** Fit centres on `bounds` too, instead of keeping the planned slot. Duo only. */
-  readonly fitGlass?: boolean;
   /** The controls are in the horizontal strip, so no rail reserves a side. */
   readonly topStrip: boolean;
 }): MirrorRect {
-  if (!input.barsAway) return input.picture;
+  if (!input.barsAway || !input.fill) return input.picture;
   const hingeTop =
     input.hinge !== null && input.hinge.orientation === "horizontal" && input.posture === "laptop"
       ? input.hinge.rect.y - MIRROR_HINGE_CLEARANCE
@@ -209,12 +206,8 @@ export function mirrorPictureRect(input: {
   });
   if (input.bounds) {
     const capped = Math.min(input.bounds.y + input.bounds.height, bottom);
-    const glass = { ...input.bounds, height: Math.max(0, capped - input.bounds.y) };
-    // Fit keeps the whole picture, so the glass is only its pane: the native
-    // fit stays aspect-correct and centred inside it.
-    if (input.fill || input.fitGlass === true) return glass;
+    return { ...input.bounds, height: Math.max(0, capped - input.bounds.y) };
   }
-  if (!input.fill) return input.picture;
   const height = Math.max(0, bottom - input.picture.y);
   if (!input.topStrip) return { ...input.picture, height };
   // The strip is the only chrome above the picture: nothing reserves a side

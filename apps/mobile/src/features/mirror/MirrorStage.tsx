@@ -1128,9 +1128,9 @@ export function MirrorStage(props: {
     keys: keysOpen,
   });
   // While the bars are away Fill reaches the glass, cleared only by the IME
-  // or a laptop hinge. The Duo gives Fit the same glass, so it centres on the
-  // display, not an asymmetric safe area; elsewhere Fit keeps its slot. Only
-  // the rail keeps its column, and the top strip draws over the picture.
+  // or a laptop hinge; Fit keeps its planned slot. On the Duo Fill also takes
+  // the side and top glass the chrome does not own: only the rail keeps its
+  // column, and the top strip draws over the picture.
   const fillBoundsFor = (chrome: typeof railChrome, picture: MirrorRect) =>
     chrome.vertical || chrome.device === "duo"
       ? mirrorFillBounds({
@@ -1155,7 +1155,6 @@ export function MirrorStage(props: {
             fill: zoom.mode === "fill",
             barsAway: insetHold.barsAway,
             bounds: fillBoundsFor(railChrome, pictureRect),
-            fitGlass: railChrome.device === "duo",
             topStrip: !railChrome.vertical,
           })
       : inactiveSlot;
@@ -1190,7 +1189,6 @@ export function MirrorStage(props: {
       fill: zoom.mode === "fill",
       barsAway: insetHold.barsAway,
       bounds: fillBoundsFor(restChrome, restingPicture),
-      fitGlass: restChrome.device === "duo",
       topStrip: !railChrome.vertical,
     }),
   );
