@@ -2693,6 +2693,79 @@ it("keeps the bar docked while typing, past the idle timeout and a blur", async 
   }
 });
 
+it("tucks the top bar on idle and brings it back from the reveal handle", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  try {
+    await using ui = await openPopover({ openDisplay: false });
+    await showPicture(ui);
+    expect(ui.button("Open display options")).not.toBeNull();
+    // Full screen: after the idle wait the bar and its controls are gone.
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Open display options")).toBeNull();
+    const handle = ui.button("Show controls");
+    expect(handle).not.toBeNull();
+    // The reveal handle is the way back; the interface returns on a press.
+    await ui.press("Show controls");
+    expect(ui.button("Open display options")).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the top bar while the More menu is open and idle", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  try {
+    await using ui = await openPopover({ openDisplay: false });
+    await showPicture(ui);
+    await ui.press("More options");
+    expect(ui.menu()).not.toBeNull();
+    // The menu is the dropdown state's other half: it holds the bar past idle.
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Open display options")).not.toBeNull();
+    expect(ui.menu()).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+    // Closing the menu starts a fresh wait, so the bar tucks after it.
+    await act(async () =>
+      ui.container.querySelector<HTMLElement>('[data-testid="mirror-menu-scrim"]')!.click(),
+    );
+    expect(ui.menu()).toBeNull();
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Show controls")).not.toBeNull();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the top bar while Help is open and idle", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  try {
+    await using ui = await openPopover({ openDisplay: false });
+    await showPicture(ui);
+    await ui.press("Gestures and help");
+    expect(ui.button("Close help")).not.toBeNull();
+    // Help holds the bar exactly like the other anchored surfaces.
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Gestures and help")).not.toBeNull();
+    expect(ui.button("Close help")).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+    await ui.press("Close help");
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Show controls")).not.toBeNull();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
 it("fills the Duo inner display beside the right rail", async () => {
   const window = { width: 1350, height: 900 };
   const insets = { top: 32, bottom: 20, left: 0, right: 0 };

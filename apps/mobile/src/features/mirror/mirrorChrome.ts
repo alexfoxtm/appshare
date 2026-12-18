@@ -79,6 +79,11 @@ export type MirrorChromeInput = {
   /** Keys strip toggled on from the overflow menu while the IME is closed. */
   readonly keysOpen?: boolean;
   /**
+   * The chrome tucked away for full screen. Nothing is reserved: the picture
+   * takes the window, and the stage keeps only its reveal handle.
+   */
+  readonly tucked?: boolean;
+  /**
    * This iPad is drawn in a window (Slide Over, Split View, Stage Manager)
    * rather than full screen. The system keeps its window buttons at the
    * leading edge, so the session bar starts after them.
@@ -356,6 +361,27 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const w = clampNonNegative(size.width);
   const h = clampNonNegative(size.height);
   const device = mirrorChromeDevice(input);
+  if (input.tucked === true) {
+    // Full screen: no band, rail or strip is reserved, so the picture is the
+    // whole window and the stage draws only its reveal handle over it.
+    return {
+      device,
+      vertical: false,
+      topBar: null,
+      bottomBand: { x: 0, y: h, width: 0, height: 0 },
+      keyboardButton: null,
+      keyboardInTopBar: false,
+      topBarHelp: false,
+      topBarInput: false,
+      clipboardButton: null,
+      keysStrip: null,
+      duoRail: null,
+      duoRailItems: null,
+      duoRailLayout: null,
+      content: { x: 0, y: 0, width: w, height: h },
+      topBarScoped: false,
+    };
+  }
   const android = input.platform === "android";
   const keyboard = clampNonNegative(input.keyboardReservedHeight);
   const keyboardTop = h - Math.max(keyboard, safe.bottom);

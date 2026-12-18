@@ -2,6 +2,8 @@
 
 Watch the Mac's shared screen from your phone. The controls live in reserved bands around the picture — never on top of it — so the Mac's screen stays fully visible inside its frame.
 
+After a few seconds without use the controls tuck away and the picture takes the whole screen. A round handle at the top-left brings them back; it stays put so the interface is never out of reach.
+
 ## Top bar
 
 One row across the top: the **display name** (opens the window chooser), **Disconnect**, an **input mode** toggle when the screen offers one, the **keyboard** button, **help**, and **more options**.
