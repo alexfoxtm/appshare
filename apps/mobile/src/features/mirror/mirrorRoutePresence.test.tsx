@@ -189,6 +189,7 @@ it("keeps the stage through a foreground interruption and retires on background"
 
 it("states why Mirror is unavailable and offers only Back", async () => {
   state.mirrorAvailable = false;
+  state.appState = "active";
   state.stageProps = null;
   state.mounts = 0;
   state.unmounts = 0;
@@ -355,24 +356,45 @@ it("resumes the same press after an iOS background instead of saying unavailable
     expect(state.stageProps).not.toBeNull();
     expect(state.consumeCalls).toBe(1);
 
-    // A real background is still an end: the stage and its session retire.
+    // A real background is still an end: the stage and its session retire,
+    // while the consumed press stays for the return.
+    state.texts = [];
     state.appState = "background";
     await act(async () => {
       for (const listener of state.appListeners) listener("background");
     });
     expect(state.unmounts).toBe(1);
+    expect(state.texts.join(" ")).not.toContain("Mirror isn’t available");
+
+    // An iOS inactive is an interruption on the way back, not a blur: the
+    // press stays claimed and nothing remounts yet.
+    state.appState = "inactive";
+    await act(async () => {
+      for (const listener of state.appListeners) listener("inactive");
+    });
+    expect(state.mounts).toBe(1);
 
     // Coming back admits the press it already consumed: the stage returns
-    // (and reconnects) instead of the unavailable panel.
+    // (and reconnects) instead of the unavailable panel. The first commit
+    // after active, before any availability promise could flush, is clean.
     state.appState = "active";
     state.texts = [];
-    await act(async () => {
+    act(() => {
       for (const listener of state.appListeners) listener("active");
-      for (let index = 0; index < 4; index += 1) await Promise.resolve();
     });
+    const firstCommit = state.texts.join(" ");
+    expect(firstCommit).not.toContain("Mirror isn’t available");
+    expect(firstCommit).not.toContain("Open a saved Mac to start mirroring.");
     expect(state.consumeCalls).toBe(1);
     expect(state.mounts).toBe(2);
     expect(state.stageProps).not.toBeNull();
+
+    // A navigation blur is not an iOS background: it forgets the press.
+    state.texts = [];
+    act(() => {
+      for (const listener of state.navListeners["blur"] ?? []) listener();
+    });
+    expect(state.texts.join(" ")).toContain("Mirror isn’t available");
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

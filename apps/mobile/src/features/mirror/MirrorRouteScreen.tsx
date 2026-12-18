@@ -49,6 +49,8 @@ export function MirrorRouteScreen(props: {
   const appState = useSyncExternalStore(subscribeToAppState, readAppState);
   const presence = mirrorPresence(appState, isFocused, Platform.OS);
   const leaving = retiresMirrorOnAppState(appState, Platform.OS);
+  // An iOS inactive is an interruption, not a blur: the press stays.
+  const interrupted = Platform.OS === "ios" && !leaving && appState !== "active";
   const selection = props.route.params?.selection;
   const claimed = useRef<HomeSelection | null>(null);
   const [admitted, admit] = useState<HomeSelection | null | undefined>(undefined);
@@ -85,18 +87,29 @@ export function MirrorRouteScreen(props: {
   /* oxlint-disable react/set-state-in-effect -- admission follows the app and route lifecycle, which only this effect observes */
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consume a live press once and retire it even during the capability read
   useLayoutEffect(() => {
-    if (!selection || leaving || !isRouteActive()) {
-      // An iOS background keeps the consumed press so the return to the same
-      // route can resume it; a route that is not in front forgets it.
-      if (!leaving) claimed.current = null;
+    if (!selection || !isFocused) {
+      // A route that is not in front, or has no press, forgets it.
+      claimed.current = null;
       admit(null);
+      return;
+    }
+    if (leaving) {
+      // An iOS background keeps the consumed press for the return to this
+      // route: the stage retires but the press stays, shown as the checker.
+      admit(undefined);
+      return;
+    }
+    if (interrupted) {
+      // An iOS inactive is an interruption, not a blur: keep the stage.
       return;
     }
     // The press was already consumed by an earlier admission: an iOS
     // background retired the stage, and coming back resumes the same press
     // instead of asking for another one.
     const resuming = claimed.current === selection;
-    if (!resuming) {
+    if (resuming) {
+      admit(selection);
+    } else {
       if (!consumeView(selection)) {
         admit(null);
         return;
@@ -107,9 +120,19 @@ export function MirrorRouteScreen(props: {
     const unsubscribe = subscribeToRouteInactive(() => {
       alive = false;
       // A navigation blur forgets the press; an iOS background keeps it.
-      if (!retiresMirrorOnAppState(AppState.currentState, Platform.OS)) claimed.current = null;
-      admit(null);
+      if (retiresMirrorOnAppState(AppState.currentState, Platform.OS)) {
+        admit(undefined);
+      } else {
+        claimed.current = null;
+        admit(null);
+      }
     });
+    if (resuming) {
+      return () => {
+        alive = false;
+        unsubscribe();
+      };
+    }
     void isHomeMirrorAvailable().then((supported) => {
       if (alive) admit(supported && isRouteActive() ? selection : null);
     });
@@ -117,7 +140,7 @@ export function MirrorRouteScreen(props: {
       alive = false;
       unsubscribe();
     };
-  }, [selection, leaving, isRouteActive, subscribeToRouteInactive]);
+  }, [selection, isFocused, leaving, interrupted, isRouteActive, subscribeToRouteInactive]);
   /* oxlint-enable react/set-state-in-effect */
 
   if (!selection || admitted !== selection) {
