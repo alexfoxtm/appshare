@@ -38,6 +38,7 @@ export type SendStop =
   | "no-room"
   | "cant-save"
   | "busy"
+  | "rate-limited"
   | "background";
 
 /** A full snapshot. Progress is at most 4 a second; state changes arrive at once. */
