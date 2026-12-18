@@ -473,6 +473,8 @@ export function MirrorStage(props: {
   const [keysOpen, setKeysOpen] = useState(false);
   /** The native Select text still is up: no Mac input is offered while it is. */
   const [textSelecting, setTextSelecting] = useState(false);
+  /** The chooser's local search owns the IME: the Mac key row is not attached to it. */
+  const [chooserSearching, setChooserSearching] = useState(false);
 
   const displayRef = useRef<ElementRef<typeof Pressable> | null>(null);
   /** The `?` trigger, so dismissing the help sheet can return focus to it. */
@@ -656,6 +658,13 @@ export function MirrorStage(props: {
   });
   const showFit = showPicture && zoom.fitAvailable;
   const waitingForWindow = !!session.pendingWindow;
+  const chooserShowing = waitingForWindow || session.windowRestart !== null;
+  // The chooser's field unmounts with it without a guaranteed blur: drop its
+  // local-keyboard claim so the Mac key row comes back for the next screen.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the chooser is an external owner of this claim
+  useEffect(() => {
+    if (!chooserShowing) setChooserSearching(false);
+  }, [chooserShowing]);
   const MirrorView = useMemo(getOptionalAppShareMirrorView, []);
   // Select text is a native still on iOS only; elsewhere the row never exists.
   const textSelectionSupported = useMemo(() => isMirrorTextSelectionAvailable(), []);
@@ -2174,7 +2183,7 @@ export function MirrorStage(props: {
             />
           ) : null}
 
-          {railChrome.keysStrip !== null && !textSelecting ? (
+          {railChrome.keysStrip !== null && !textSelecting && !chooserSearching ? (
             <MirrorRegion region="modifierKeys">
               <MirrorKeyStrip
                 rect={railChrome.keysStrip}
@@ -2656,6 +2665,7 @@ export function MirrorStage(props: {
               fontScale={fontScale}
               onChoose={(choiceId) => void session.chooseWindow(choiceId)}
               onCancel={session.cancelWindow}
+              onSearchFocusChange={setChooserSearching}
             />
           </MirrorRegion>
         </View>

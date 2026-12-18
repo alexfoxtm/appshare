@@ -998,6 +998,13 @@ export function deriveChooserPadding(input: {
     rail,
   });
   const slotBottom = slot.y + slot.height;
+  const pageBottom = page.y + page.height;
+  // The search field's keyboard belongs to the chooser, not the Mac: its rows
+  // scroll above the IME even when the slot reaches behind it.
+  const keyboardTop =
+    (input.keyboardHeight ?? 0) > 0
+      ? Math.max(0, input.window.height - (input.keyboardHeight ?? 0))
+      : input.window.height;
   return {
     top: Math.max(
       CHOOSER_HEADER_GAP,
@@ -1006,7 +1013,7 @@ export function deriveChooserPadding(input: {
       topBar === null ? 0 : topBar.y + topBar.height + CHOOSER_HEADER_GAP - slot.y,
     ),
     right: Math.max(baseRight, railOverlap, slotRight - (page.x + page.width)),
-    bottom: Math.max(input.bottom, slotBottom - (page.y + page.height)),
+    bottom: Math.max(input.bottom, slotBottom - pageBottom, pageBottom - keyboardTop),
     left: Math.max(baseLeft, page.x - slot.x),
   };
 }

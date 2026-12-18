@@ -1142,6 +1142,39 @@ test("a left rail reserves only its overlap, so the window list keeps its width"
   expect(listWidth).toBeGreaterThan(332);
 });
 
+test("the chooser scrolls its list above the local keyboard", () => {
+  const window = { width: 390, height: 844 };
+  const safeArea = { top: 0, bottom: 0, left: 0, right: 0 };
+  // A slot that reaches behind the IME (the overlay grammar's full window):
+  // the list keeps a bottom inset equal to the covered part, so the last
+  // section can scroll above the keyboard instead of hiding under it.
+  const behind: MirrorRect = { x: 0, y: 0, width: window.width, height: window.height };
+  expect(
+    deriveChooserPadding({
+      window,
+      safeArea,
+      slot: behind,
+      topBar: null,
+      rail: null,
+      bottom: 12,
+      keyboardHeight: 336,
+    }).bottom,
+  ).toBe(336);
+  // A slot already above the IME takes no extra inset.
+  const above: MirrorRect = { x: 0, y: 0, width: window.width, height: window.height - 336 };
+  expect(
+    deriveChooserPadding({
+      window,
+      safeArea,
+      slot: above,
+      topBar: null,
+      rail: null,
+      bottom: 12,
+      keyboardHeight: 336,
+    }).bottom,
+  ).toBe(12);
+});
+
 test("the window chooser stays on one page of an active Duo fold", () => {
   const window = { width: 951, height: 669 };
   const safeArea = { top: 0, bottom: 34, left: 16, right: 16 };
