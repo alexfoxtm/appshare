@@ -445,6 +445,17 @@ class FileReceiveSession {
         return true
     }
 
+    /**
+     * Returns Saving → Verified after the destination refused the copy or the copy failed.
+     * The verified file is kept so Save… can open the picker again without a retransfer.
+     */
+    fun failSaving(id: String): Boolean {
+        val current = phase as? Phase.Saving ?: return false
+        if (current.offer.id != id) return false
+        phase = Phase.Verified(current.offer)
+        return true
+    }
+
     fun finishSaving(id: String): Effect {
         val current = phase as? Phase.Saving ?: return Effect()
         if (current.offer.id != id) return Effect()

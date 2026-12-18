@@ -226,7 +226,8 @@ internal class FileTransferHost(
                 saveGuard.markCopyFailedOnWorker(copy)
                 deleteFailedDestination(uri, destinationOpened = copy.destinationOpened)
             }
-            file.delete()
+            // A refused or failed copy keeps the verified file for Save… at another location.
+            if (!outcome.keepsVerifiedFile) file.delete()
             main.post {
                 when (outcome) {
                     FileSaveGuard.CopyOutcome.SUCCESS -> {
@@ -242,17 +243,29 @@ internal class FileTransferHost(
                     }
                 }
                 dismissSavingDialog()
+                val failureMessage = when (outcome) {
+                    FileSaveGuard.CopyOutcome.PROVIDER_REFUSED ->
+                        "The chosen location didn’t allow saving ${offer.name}."
+                    FileSaveGuard.CopyOutcome.IO_ERROR -> "Couldn’t save ${offer.name}."
+                    else -> null
+                }
+                if (outcome.keepsVerifiedFile && state.failSaving(offer.id)) {
+                    // Back to File ready: Save… retries another location, Discard deletes the file.
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        failureMessage?.let(tell)
+                        if (isForeground()) showSavePromptDialog(offer)
+                    }
+                    return@post
+                }
                 state.finishSaving(offer.id)
-                if (stagedFile == file) stagedFile = null
+                if (outcome.keepsVerifiedFile) discardStaging() else if (stagedFile == file) stagedFile = null
                 transferSession = null
                 if (!activity.isFinishing && !activity.isDestroyed) {
                     when (outcome) {
                         FileSaveGuard.CopyOutcome.SUCCESS ->
                             Toast.makeText(activity, "Saved ${offer.name}", Toast.LENGTH_SHORT).show()
-                        FileSaveGuard.CopyOutcome.PROVIDER_REFUSED ->
-                            tell("The chosen location didn’t allow saving ${offer.name}.")
-                        FileSaveGuard.CopyOutcome.IO_ERROR ->
-                            tell("Couldn’t save ${offer.name}.")
+                        FileSaveGuard.CopyOutcome.PROVIDER_REFUSED,
+                        FileSaveGuard.CopyOutcome.IO_ERROR -> failureMessage?.let(tell)
                         FileSaveGuard.CopyOutcome.CANCELLED -> Unit
                     }
                 }
