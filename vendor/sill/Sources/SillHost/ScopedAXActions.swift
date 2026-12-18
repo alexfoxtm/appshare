@@ -312,8 +312,11 @@ final class ScopedAXActions {
             }
             deliverVerifiedEditor(succeeded: true)
         }
+        /// `reportOnExhaustion`: the refusal to tell the device when every retry is used up and
+        /// there is no exact leaf to report instead. Nil keeps the Accessibility press fallback.
         func schedulePointerRetry(for target: AXUIElement, control: ScopedPopupClick.Control,
-                                  exactLeaf: AXUIElement? = nil) {
+                                  exactLeaf: AXUIElement? = nil,
+                                  reportOnExhaustion: ScopedPopupClick.Refusal? = nil) {
             pendingPopupRetry?.cancel()
             pendingPopupRetry = Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -353,6 +356,10 @@ final class ScopedAXActions {
                     }
                 }
                 guard !Task.isCancelled, allowsAction() else { return }
+                if let reportOnExhaustion {
+                    report(reportOnExhaustion)
+                    return
+                }
                 guard exactLeaf == nil else { report(lastRefusal); return }
                 let retryAccess = ScopedAXAccess()
                 guard retryAccess.prepare(target) else { return }
@@ -518,8 +525,13 @@ final class ScopedAXActions {
                     WindowSizer.focusPickedWindow(window, app: process, allowsAction: allowsAction)
                 }
                 if status != .success { onAccepted() }
-                schedulePointerRetry(for: target, control: control)
+                // The retries are the last attempt at this collapsed popup: if they never land,
+                // the dropped window click is what the device is told.
+                schedulePointerRetry(for: target, control: control, reportOnExhaustion: nativeClickRefusal)
+                return
             }
+            // Neither the fallback click nor the Accessibility press did anything.
+            report(refusal ?? nativeClickRefusal)
         }
         if selectsField {
             fieldWalk: for (offset, field) in candidates.enumerated() {

@@ -2279,11 +2279,10 @@ enum ScopedPopupClickPoster {
         CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
     }
 
-    /// `NSEvent`'s location parameter for a window event. A posted event is read back in the
-    /// window's coordinates, its y taken from the top, so the screen's height is flipped out
-    /// here: the event then carries `relative` itself.
-    static func eventLocation(_ relative: CGPoint, screenHeight: CGFloat) -> CGPoint {
-        CGPoint(x: relative.x, y: screenHeight - relative.y)
+    /// `NSEvent`'s location parameter for a window event: the window's own coordinates, whose
+    /// origin is its bottom-left corner, so the top-left offset is taken from its height.
+    static func eventLocation(_ relative: CGPoint, in frame: CGRect) -> CGPoint {
+        CGPoint(x: relative.x, y: frame.height - relative.y)
     }
 
     /// Raise and activate the window before posting: a window that is not key or frontmost drops
@@ -2298,10 +2297,9 @@ enum ScopedPopupClickPoster {
     /// no window, and AppKit drops a mouse event without one; `NSEvent` carries the window number
     /// and the window-relative location into the posted event.
     static func nativeEvents(button: CGMouseButton, count: Int64, at point: CGPoint, within frame: CGRect,
-                             windowID: UInt32, screenHeight: CGFloat = NSScreen.screens.first?.frame.height ?? 0,
+                             windowID: UInt32,
                              timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime) -> [CGEvent] {
-        let relative = windowRelative(point, in: frame)
-        let location = eventLocation(relative, screenHeight: screenHeight)
+        let location = eventLocation(windowRelative(point, in: frame), in: frame)
         let right = button == .right
         func event(_ type: NSEvent.EventType) -> CGEvent? {
             guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],

@@ -1858,24 +1858,28 @@ let clickFrame = CGRect(x: 200, y: 300, width: 400, height: 332)
 let clickPoint = CGPoint(x: 300, y: 400)
 check(ScopedPopupClickPoster.windowRelative(clickPoint, in: clickFrame) == CGPoint(x: 100, y: 100),
       "a click's point becomes the window's own, from its top-left corner")
-check(ScopedPopupClickPoster.eventLocation(CGPoint(x: 100, y: 100), screenHeight: 1440) == CGPoint(x: 100, y: 1340),
-      "the event's location parameter flips the screen's height back out")
+let clickLocation = ScopedPopupClickPoster.eventLocation(CGPoint(x: 100, y: 100), in: clickFrame)
+check(clickLocation == CGPoint(x: 100, y: 232),
+      "the event location is the window's bottom-left point")
+check(CGRect(origin: .zero, size: clickFrame.size).contains(clickLocation),
+      "the posted point lands inside the shared window")
+check(!CGRect(origin: .zero, size: clickFrame.size).contains(
+        ScopedPopupClickPoster.eventLocation(CGPoint(x: 100, y: 400), in: clickFrame)),
+      "a point past the window's height does not land in it")
 let nativeClick = ScopedPopupClickPoster.nativeEvents(button: .left, count: 2, at: clickPoint, within: clickFrame,
-                                                     windowID: 812, screenHeight: 1440, timestamp: 10)
+                                                     windowID: 812, timestamp: 10)
 check(nativeClick.count == 2 && nativeClick.map(\.type) == [.leftMouseDown, .leftMouseUp],
       "a native click is a down and its up")
 check(nativeClick.allSatisfy { NSEvent(cgEvent: $0)?.windowNumber == 812 },
       "each native event names the shared window")
-check(nativeClick.allSatisfy { $0.location == CGPoint(x: 100, y: 100) },
-      "each native event carries the window-relative point")
 check(nativeClick.allSatisfy { $0.getIntegerValueField(.mouseEventClickState) == 2 },
       "the up carries the down's click count")
 let shiftedClick = ScopedPopupClickPoster.nativeEvents(button: .left, count: 1, at: CGPoint(x: 550, y: 650),
                                                        within: CGRect(x: 500, y: 600, width: 100, height: 100),
-                                                       windowID: 812, screenHeight: 1440, timestamp: 10).first
+                                                       windowID: 812, timestamp: 10).first
 let unshiftedClick = ScopedPopupClickPoster.nativeEvents(button: .left, count: 1, at: CGPoint(x: 50, y: 50),
                                                         within: CGRect(x: 0, y: 0, width: 100, height: 100),
-                                                        windowID: 812, screenHeight: 1440, timestamp: 10).first
+                                                        windowID: 812, timestamp: 10).first
 check(shiftedClick?.location == unshiftedClick?.location,
       "the window's origin is taken out of the posted point")
 var activationSteps: [String] = []
@@ -1891,7 +1895,7 @@ check(!ScopedPopupClickPoster.activateThenPost(activate: { activationSteps.appen
       && activationSteps == ["raise", "check"],
       "a click refused after activation posts nothing")
 let rightClick = ScopedPopupClickPoster.nativeEvents(button: .right, count: 1, at: clickPoint, within: clickFrame,
-                                                    windowID: 812, screenHeight: 1440, timestamp: 10)
+                                                    windowID: 812, timestamp: 10)
 check(rightClick.map(\.type) == [.rightMouseDown, .rightMouseUp]
       && rightClick.allSatisfy { $0.getIntegerValueField(.mouseEventButtonNumber) == 1 },
       "a right click is the right button's down and up")
@@ -1904,6 +1908,10 @@ if let clickStart = actions.range(of: "private func pointerClick"),
 check(actions.contains("let refusal = nativeClickRefusal") && actions.contains("report(refusal)")
       && actions.contains("nativeClickRefusal = nil"),
       "a dropped native click is reported once instead of vanishing")
+check(actions.contains("reportOnExhaustion: nativeClickRefusal")
+      && actions.contains("report(refusal ?? nativeClickRefusal)")
+      && actions.contains("if let reportOnExhaustion"),
+      "a dropped click on a collapsed popup is reported after its retries")
 
 print("Scoped popup click: depth \(ScopedPopupClick.maxDepth) within \(ScopedPopupClick.maxNodes) nodes; pointer gates refuse occlusion, foreign hits, and protected content.")
 
