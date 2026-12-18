@@ -44,7 +44,7 @@ export function ListRowLayout({
     >
       {icon ? (
         <View
-          className="absolute top-0 bottom-0 size-6 items-center justify-center"
+          className="absolute inset-y-0 w-6 items-center justify-center"
           style={{ left: MOBILE_LIST_TEXT_COLUMN.inset }}
         >
           <SymbolView
@@ -57,7 +57,7 @@ export function ListRowLayout({
         </View>
       ) : leading ? (
         <View
-          className="absolute top-0 bottom-0 size-6 items-center justify-center"
+          className="absolute inset-y-0 w-6 items-center justify-center"
           style={{ left: MOBILE_LIST_TEXT_COLUMN.inset }}
         >
           {leading}

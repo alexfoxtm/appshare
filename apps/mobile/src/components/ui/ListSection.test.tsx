@@ -108,7 +108,11 @@ it.each([
     const mark = state.container.querySelector("i[data-icon]");
     if (icon) {
       expect(mark).not.toBeNull();
-      expect(mark!.closest('[data-testid="list-row-text-column"]')).toBeNull();
+      const slot = mark!.parentElement as HTMLElement;
+      expect(slot.style.left).toBe(`${MOBILE_LIST_TEXT_COLUMN.inset}px`);
+      // Out of flow: an icon left in the row would push the label past the rail.
+      expect(slot.getAttribute("data-class")).toContain("absolute");
+      expect(slot.closest('[data-testid="list-row-text-column"]')).toBeNull();
     } else {
       expect(mark).toBeNull();
     }

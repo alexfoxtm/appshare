@@ -16,7 +16,8 @@ export function SettingsRow(props: {
   readonly interactionClassName?: string;
   readonly label: string;
   readonly value?: string;
-  readonly valuePosition?: "below" | "trailing";
+  /** Whether a value wraps under the label or stays one truncated line. */
+  readonly valueLayout?: "wrap" | "truncate";
   readonly target?: SettingsPageTarget;
   readonly onPress?: () => void;
 }) {
@@ -26,14 +27,12 @@ export function SettingsRow(props: {
   // The Settings list opens pages in place of the detail column; a page's own rows push below.
   const routeName = useRoute().name;
   const inList = ["Home", "Settings"].includes(routeName);
-  const valueBelow =
-    props.valuePosition === "below" ||
-    (props.valuePosition === undefined && Platform.OS === "android");
+  const valueLayout = props.valueLayout ?? (Platform.OS === "android" ? "wrap" : "truncate");
   const content = {
     icon: fontScale >= 2 ? undefined : props.icon,
     label: props.label,
-    description: valueBelow ? props.value : undefined,
-    detail: valueBelow ? undefined : props.value,
+    description: valueLayout === "wrap" ? props.value : undefined,
+    detail: valueLayout === "truncate" ? props.value : undefined,
     disabled: props.disabled,
   };
   const onPress = () => {

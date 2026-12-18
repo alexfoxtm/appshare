@@ -64,7 +64,7 @@ function FontMenuRow<Id extends string>(props: {
       disabled={props.disabled}
       icon={props.icon}
       label={props.label}
-      valuePosition="trailing"
+      valueLayout="truncate"
       value={selected === undefined ? undefined : m(selected.label)}
     />
   );
