@@ -8,6 +8,7 @@ func check(_ ok: Bool, _ what: String, line: Int = #line) {
 // PopOutRequests: the source is a label here, standing for the picture of one viewer.
 typealias Asks = PopOutRequests<String>
 let window = Asks.claimWindow
+check(Asks.claimWindow == 5, "the claim window is five seconds")
 
 var r = Asks()
 check(!r.hasPending(now: 0), "no ask waiting: a fresh window is an ordinary viewer")
@@ -71,6 +72,14 @@ check(r.claim(id: wa, now: 799) == nil, "a clock going back never claims")
 let xa = r.request(source: "A", now: 900)
 check(!r.hasPending(now: 900 + window + 0.01), "an ask that ran out is not waiting")
 _ = xa
+r = Asks()
+let za = r.request(source: "A", now: 950)
+check(r.claim(id: za, now: 950) == "A", "a claim at the ask's own instant is in time")
+r = Asks()
+let oa = r.request(source: "A", now: 1000)
+let nb = r.request(source: "B", now: 1000 + window + 1)
+check(r.claim(id: oa, now: 1000.5) == nil, "an ask that ran out before the next ask stays ended")
+check(r.claim(id: nb, now: 1000 + window + 1.5) == "B", "the next ask still claims")
 
 // The root's start.
 check(PopOutRootStart.of(askWaiting: false) == .viewer, "no ask waiting: a viewer at once")
