@@ -2637,7 +2637,7 @@ it.skipIf(isAndroid)("fills the 13-inch iPad's glass under the top strip", async
   const insets = { top: 24, bottom: 20, left: 0, right: 0 };
   await using ui = await openPopover({ window, insets, isPad: true });
   await showPicture(ui);
-  const picture = ui.container.querySelector('[role="img"]')!.parentElement!;
+  const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
   expect({
     x: Number.parseFloat(picture.style.left || "0"),
     y: Number.parseFloat(picture.style.top || "0"),
@@ -2653,7 +2653,7 @@ it.skipIf(isAndroid)("fills the side glass beside the top strip", async () => {
   const insets = { top: 0, bottom: 21, left: 47, right: 47 };
   await using ui = await openPopover({ window, insets, isPad: false });
   await showPicture(ui);
-  const picture = ui.container.querySelector('[role="img"]')!.parentElement!;
+  const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
   expect({
     x: Number.parseFloat(picture.style.left || "0"),
     y: Number.parseFloat(picture.style.top || "0"),
