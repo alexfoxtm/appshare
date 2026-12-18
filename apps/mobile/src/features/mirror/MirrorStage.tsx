@@ -1283,9 +1283,12 @@ export function MirrorStage(props: {
 
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
   // A fold page holds the controls: tucking would hand the crease to the picture.
-  // Book keeps its chrome too, so the stream never spans the active fold.
+  // The Duo's system rail is not a page: it floats over a picture that already
+  // keeps off the fold, so a reported hinge alone must not pin it.
   const tuckBlocked =
-    layout.posture === "laptop" || layout.posture === "book" || foldPosture !== null;
+    layout.posture === "laptop" ||
+    foldPosture !== null ||
+    (layout.posture === "book" && !reservedChrome.vertical);
   const chromeEnv = useMemo<ChromeEnv>(
     () => ({
       active: showChrome,

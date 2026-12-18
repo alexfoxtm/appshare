@@ -30,6 +30,11 @@ const harness = vi.hoisted(() => ({
     safeArea: { top: number; bottom: number; left: number; right: number };
     reservedRegions: never[];
   },
+  posture: null as null | {
+    orientation: "horizontal" | "vertical";
+    bent: boolean | null;
+    rect: { x: number; y: number; width: number; height: number };
+  },
 }));
 
 const sources = {
@@ -109,7 +114,7 @@ vi.mock("./useMirrorKeyboard", () => ({
     reservedHeight: harness.keyboardHeight,
   }),
 }));
-vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => null }));
+vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => harness.posture }));
 vi.mock("./useMirrorDisconnectName", () => ({
   useMirrorDisconnectName: () => ({ name: "Studio", owner: "attempt-a", isCurrent: () => true }),
 }));
@@ -360,6 +365,7 @@ beforeEach(() => {
   harness.keyboardHeight = 0;
   harness.restarts = 0;
   harness.metrics = null;
+  harness.posture = null;
   harness.announce.mockClear();
   harness.send.begins.length = 0;
   harness.send.dispatch.mockClear();
@@ -409,6 +415,64 @@ it("hides the input toggle during a window share: Direct Touch is the only input
   // The rail/top bar no longer offers a mode a window share cannot use.
   expect(ui.button("Switch to Trackpad")).toBeNull();
   expect(ui.button("Switch to Direct Touch")).toBeNull();
+});
+
+it("tucks the Duo rail after idle in pointer mode, even on a reported hinge", async () => {
+  vi.useFakeTimers();
+  try {
+    harness.width = 951;
+    harness.height = 669;
+    harness.metrics = {
+      width: 951,
+      height: 669,
+      hasHinge: true,
+      horizontalSizeClass: "compact",
+      verticalBarEdge: "right",
+      safeArea: { top: 0, bottom: 34, left: 0, right: 84 },
+      reservedRegions: [],
+    };
+    // A flat-open Duo still reports its hinge. That must not pin the rail:
+    // the picture already keeps off the fold, so the rail can leave.
+    harness.posture = {
+      orientation: "vertical",
+      bent: null,
+      rect: { x: 474, y: 0, width: 3, height: 669 },
+    };
+    current = session({
+      share: {
+        phase: "sharing",
+        target: "screen",
+        displayId: "a",
+        picture: { width: 1600, height: 1000 },
+      },
+      control: {
+        phase: "active",
+        keyboardVisible: false,
+        canToggleKeyboard: false,
+        setKeyboard: async () => null,
+        inputMode: {
+          mode: "touchpad",
+          pending: false,
+          canSelect: true,
+          select: async () => null,
+        },
+        keys: null,
+      },
+    });
+    await using ui = await renderStage();
+    // Pointer mode is on and the rail is up.
+    expect(ui.button("Switch to Direct Touch")).not.toBeNull();
+    expect(ui.button("More options")).not.toBeNull();
+    // Idle: the rail leaves, so the Mac picture's right edge is free.
+    await ui.advance(5_000);
+    expect(ui.button("More options")).toBeNull();
+    expect(ui.button("Open display options")).toBeNull();
+    // The edge handle brings it back.
+    await ui.press("Show controls");
+    expect(ui.button("More options")).not.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("stages a stalled window start, offers Try again, and a late picture removes both", async () => {
