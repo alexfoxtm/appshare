@@ -52,14 +52,18 @@ package struct HostStatusSnapshot: Equatable {
         /// It records the stream, as its last report said (`ClientStats.recording`, #284). The menu's
         /// headline and its row say so (StatusText); shown, never acted on (RecordingNotice).
         package var recording: Bool
+        /// Its key as the trust list names it (base64url, `PairedDeviceSummary.id`), so Settings ›
+        /// Devices can say which paired device is connected now; nil at the plain home door, which
+        /// sees no key.
+        package var fingerprint: String?
 
         package init(id: ObjectIdentifier, endpoint: String, name: String? = nil, fps: Int? = nil,
                      frameAgeMs: Int? = nil, rttMs: Int? = nil, route: ClientLink.Route? = nil, remoteRoute: String? = nil,
-                     link: LinkStatus? = nil, recording: Bool = false) {
+                     link: LinkStatus? = nil, recording: Bool = false, fingerprint: String? = nil) {
             self.id = id; self.endpoint = endpoint; self.name = name
             self.fps = fps; self.frameAgeMs = frameAgeMs; self.rttMs = rttMs
             self.route = route; self.remoteRoute = remoteRoute; self.link = link
-            self.recording = recording
+            self.recording = recording; self.fingerprint = fingerprint
         }
     }
 

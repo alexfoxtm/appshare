@@ -1631,6 +1631,12 @@ final class StreamServer {
     /// handed to the network, or 0.25 s. Thread-safe.
     func closeSessions(_ reason: String, matching: @escaping @Sendable (ClientRoute) -> Bool,
                        line: (@Sendable (String, String) -> String)? = nil, done: (@Sendable (Int) -> Void)? = nil) {
+        closeSessions(Goodbye(reason: reason), matching: matching, line: line, done: done)
+    }
+
+    /// The same, with the Mac's own goodbye (its message, and whether the device reconnects).
+    func closeSessions(_ goodbye: Goodbye, matching: @escaping @Sendable (ClientRoute) -> Bool,
+                       line: (@Sendable (String, String) -> String)? = nil, done: (@Sendable (Int) -> Void)? = nil) {
         queue.async { [self] in
             let list = sessions.filter { matching($0.route) }
             for client in list {
@@ -1644,7 +1650,7 @@ final class StreamServer {
                     onClientRevoked?(client.connection)
                 }
                 if let line { print(line(client.route.pairedName ?? client.device ?? "a device", "\(client.connection.endpoint)")) }
-                goodbye(Goodbye(reason: reason), to: client.connection)
+                self.goodbye(goodbye, to: client.connection)
             }
             done?(list.count)
         }

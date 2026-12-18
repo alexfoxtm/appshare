@@ -15,6 +15,7 @@ struct LiveDevicesPane: View {
 
     var body: some View {
         DevicesPane(status: model.coordinator?.status.snapshot.remote ?? RemoteStatus(),
+                    connectedIDs: Set(model.coordinator?.status.snapshot.devices.compactMap(\.fingerprint) ?? []),
                     requirePairing: Binding(get: { model.localDesktopMode || settings.config.requirePairing }, set: { model.setRequirePairing($0) }),
                     showPairingWindowToScreenSharing: $settings.showPairingWindowToScreenSharing,
                     offConsoleView: $settings.config.offConsoleView,
@@ -32,6 +33,7 @@ struct LiveDevicesPane: View {
                     localDesktopMode: model.localDesktopMode,
                     privacyLock: model.coordinator?.status.snapshot.privacyLock ?? PrivacyLockStatus(),
                     actions: DevicesPane.Actions(pair: { model.pairDevice() },
+                                                 disconnect: { model.disconnectDevice($0) },
                                                  remove: { model.removeDevice($0) },
                                                  rename: { model.renameDevice($0, to: $1) },
                                                  allowFiles: { device, allowed in
@@ -51,6 +53,8 @@ struct LiveDevicesPane: View {
 struct DevicesPane: View {
     struct Actions {
         var pair: () -> Void = {}
+        /// Ends a connected device's sessions, keeping it paired.
+        var disconnect: (String) -> Void = { _ in }
         /// Nil when the device was removed; otherwise why it is still paired.
         var remove: (String) -> String? = { _ in nil }
         var rename: (String, String) -> String? = { _, _ in nil }
@@ -58,6 +62,8 @@ struct DevicesPane: View {
     }
 
     let status: RemoteStatus
+    /// The paired devices connected right now, by their id in the trust list (PairedDeviceSummary.id).
+    var connectedIDs: Set<String> = []
     @Binding var requirePairing: Bool
     /// Screen Sharing and other remote desktop apps show the pairing window (off by default).
     @Binding var showPairingWindowToScreenSharing: Bool
@@ -225,6 +231,8 @@ struct DevicesPane: View {
             }
             ForEach(status.paired) { device in
                 PairedDeviceRow(device: device, now: now,
+                                connected: connectedIDs.contains(device.id),
+                                disconnect: { actions.disconnect(device.id) },
                                 remove: {
                                     // Said only once the keychain kept it: otherwise the device
                                     // would be trusted again at the next launch.
@@ -264,10 +272,15 @@ struct DevicesPane: View {
 
 /// One paired device: its name (double-click, Rename or the accessibility action starts editing:
 /// Return saves, Esc cancels), how it paired, when and how it last connected (at home or from
-/// away), and Remove, with no confirmation since it only takes access away.
+/// away) or that it is connected now, and Disconnect (only while it is), Rename and Remove, with no
+/// confirmation since neither takes access away.
 struct PairedDeviceRow: View {
     let device: PairedDeviceSummary
     let now: Date?
+    /// A live session of this paired device is connected: the row says so and offers Disconnect.
+    var connected = false
+    /// Ends this device's sessions, keeping it paired.
+    var disconnect: () -> Void = {}
     let remove: () -> Void
     /// Nil when the store saved the name; otherwise why not, and the row stays editable.
     let rename: (String) -> String?
@@ -278,8 +291,23 @@ struct PairedDeviceRow: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        if connected {
+            // One announcement for the row, its buttons still reachable inside it.
+            row.accessibilityElement(children: .contain)
+                .accessibilityLabel(Text("\(device.name), connected now"))
+        } else {
+            row
+        }
+    }
+
+    private var row: some View {
         LabeledContent {
             HStack(spacing: AppShareDesign.Space.sm) {
+                if connected {
+                    Button("Disconnect", action: disconnect)
+                        .appShareSecondaryAction()
+                        .accessibilityLabel("Disconnect \(device.name)")
+                }
                 // A visible route for the keyboard: the name itself only takes a double-click or
                 // an accessibility action.
                 if !editing {
@@ -310,7 +338,7 @@ struct PairedDeviceRow: View {
                     .onTapGesture(count: 2) { startEditing() }
                     .accessibilityAction(named: "Rename") { startEditing() }
             }
-            Text(Self.detail(device, now: now ?? Date()))
+            Text(connected ? "Connected now" : Self.detail(device, now: now ?? Date()))
         }
     }
 

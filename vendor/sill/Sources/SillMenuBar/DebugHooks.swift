@@ -435,7 +435,8 @@ enum DebugHooks {
                    appearance: appearance, to: out.appendingPathComponent("pane-permissions-missing-\(name).png"))
         }
         for sample in devicesPaneSamples() {
-            let pane = DevicesPane(status: sample.status, requirePairing: .constant(sample.requirePairing),
+            let pane = DevicesPane(status: sample.status, connectedIDs: sample.connectedIDs,
+                                   requirePairing: .constant(sample.requirePairing),
                                    showPairingWindowToScreenSharing: .constant(sample.showPairingWindowToScreenSharing),
                                    offConsoleView: .constant(sample.offConsoleView),
                                    darkenScreen: .constant(sample.darkenScreen),
@@ -1216,6 +1217,8 @@ extension DebugHooks {
     struct DevicesPaneSample {
         var name: String
         var status: RemoteStatus
+        /// The paired devices connected now, by their id in the sample's trust list.
+        var connectedIDs: Set<String> = []
         var requirePairing = true
         var showPairingWindowToScreenSharing = false
         var offConsoleView = false
@@ -1264,6 +1267,9 @@ extension DebugHooks {
                                       pairedAt: now.addingTimeInterval(-3_600), method: PairRequest.code)
         return [
             DevicesPaneSample(name: "required", status: RemoteStatus(paired: [ipad, iphone, pro], homeDoor: .pairingRequired)),
+            // Two of the three connected now (their Disconnect buttons), the third last connected.
+            DevicesPaneSample(name: "connected", status: RemoteStatus(paired: [ipad, iphone, pro], homeDoor: .pairingRequired),
+                              connectedIDs: [ipad.id, iphone.id]),
             DevicesPaneSample(name: "off", status: RemoteStatus(paired: [ipad, iphone], homeDoor: .open), requirePairing: false),
             DevicesPaneSample(name: "empty", status: RemoteStatus(homeDoor: .pairingRequired)),
             DevicesPaneSample(name: "screensharing", status: RemoteStatus(homeDoor: .pairingRequired),

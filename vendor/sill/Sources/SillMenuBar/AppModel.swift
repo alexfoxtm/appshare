@@ -656,6 +656,12 @@ final class AppModel {
         return nil
     }
 
+    /// Disconnect in the pane: ends this device's sessions, keeping it paired, so it can connect
+    /// again without pairing.
+    func disconnectDevice(_ id: String) {
+        remote?.disconnect(fingerprint: id)
+    }
+
     /// Renames a paired device. Nil when saved; otherwise why not, for the row to show and retry.
     @discardableResult
     func renameDevice(_ id: String, to name: String) -> String? {
