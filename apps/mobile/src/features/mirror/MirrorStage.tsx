@@ -40,6 +40,7 @@ import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { mirrorFrameRateCap } from "../../lib/mirrorFrameRate";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
+import { isDevelopmentBuild } from "../../dev-mode";
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
@@ -95,6 +96,7 @@ import {
   deriveChooserSlot,
   deriveMatchRequestRect,
   deriveMirrorChrome,
+  foldBarAuditLine,
   matchRequestSize,
   mirrorCompactWindow,
   restingChromeInput,
@@ -627,6 +629,16 @@ export function MirrorStage(props: {
   const reservedChrome = deriveMirrorChrome(chromeInput);
   const foldPosture = reservedChrome.fold?.posture ?? null;
   const foldOpacity = useFoldTransition(foldPosture);
+  // A fold page is geometry, not proof: a development build prints the crease
+  // and the bar it must miss, so a device pass reads both rects from logcat.
+  const foldBarAudit =
+    pictureHinge !== null && reservedChrome.topBar !== null
+      ? foldBarAuditLine(pictureHinge, reservedChrome.topBar)
+      : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a dev-only log of measured fold geometry, an external sink
+  useEffect(() => {
+    if (foldBarAudit !== null && isDevelopmentBuild()) console.debug(foldBarAudit);
+  }, [foldBarAudit]);
   // Full screen in every grammar: the tuck policy has hidden the chrome, so
   // nothing is reserved and the picture takes the window. The Duo rail floats
   // over the picture, so it tucks like the top strip; its reveal handle is the
