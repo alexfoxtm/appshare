@@ -10,20 +10,31 @@ import { Platform, View } from "react-native";
 
 import type { Rect } from "../../../modules/appshare-mirror/src/types.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
-import { cropMapWindow } from "./mirrorCropGeometry.ts";
+import { cropMapHint, cropMapWindow } from "./mirrorCropGeometry.ts";
 
-export function MirrorCropMap(props: { readonly rect: MirrorRect; readonly visible: Rect }) {
+export function MirrorCropMap(props: {
+  readonly rect: MirrorRect;
+  readonly visible: Rect;
+  /** The live input mode: one finger pans only in Direct Touch. */
+  readonly inputMode?: "directTouch" | "touchpad";
+}) {
   const gt = useGT();
   const window = cropMapWindow({ map: props.rect, visible: props.visible });
+  const hint = cropMapHint({
+    platform: Platform.OS,
+    ...(props.inputMode !== undefined ? { inputMode: props.inputMode } : {}),
+  });
   return (
     <View
       accessible
       accessibilityRole="image"
       accessibilityLabel={gt`Part of the picture is off screen`}
       accessibilityHint={
-        Platform.OS === "ios"
+        hint === "drag"
           ? gt`Drag the picture to pan`
-          : gt`Move two fingers to pan the picture`
+          : hint === "twoFingers"
+            ? gt`Move two fingers to pan the picture`
+            : undefined
       }
       pointerEvents="none"
       style={{

@@ -2200,7 +2200,11 @@ export function MirrorStage(props: {
           ) : null}
 
           {cropMapRect !== null && zoom.visible !== null ? (
-            <MirrorCropMap rect={cropMapRect} visible={zoom.visible} />
+            <MirrorCropMap
+              rect={cropMapRect}
+              visible={zoom.visible}
+              inputMode={inputModeControlState?.mode ?? "directTouch"}
+            />
           ) : null}
 
           {railChrome.keysStrip !== null && !textSelecting ? (

@@ -23,6 +23,22 @@ export function isPictureCropped(visible: Rect): boolean {
   return visible.width < 1 - CROP_TOLERANCE || visible.height < 1 - CROP_TOLERANCE;
 }
 
+/** How the crop map says the picture can be moved, or nothing when it cannot. */
+export type CropMapHint = "drag" | "twoFingers" | null;
+
+/**
+ * The pan the crop map may promise. iOS Direct Touch pans with one finger;
+ * Trackpad's first finger belongs to the Mac pointer, so it promises nothing.
+ * Android pans a zoomed picture with two fingers.
+ */
+export function cropMapHint(input: {
+  readonly platform: string;
+  readonly inputMode?: "directTouch" | "touchpad";
+}): CropMapHint {
+  if (input.platform === "ios") return input.inputMode === "touchpad" ? null : "drag";
+  return "twoFingers";
+}
+
 /** The map's box: the frame's shape fit inside the maximum. */
 export function cropMapSize(picture: Size): Size {
   if (!(picture.width > 0) || !(picture.height > 0)) return { ...MIRROR_CROP_MAP_MAX };

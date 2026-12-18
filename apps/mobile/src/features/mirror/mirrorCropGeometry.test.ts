@@ -7,6 +7,7 @@ import { describe, expect, test } from "vite-plus/test";
 
 import type { MirrorRect } from "./mirrorLayout.ts";
 import {
+  cropMapHint,
   cropMapSize,
   cropMapWindow,
   deriveCropMapRect,
@@ -29,6 +30,18 @@ describe("isPictureCropped", () => {
     expect(isPictureCropped({ x: 0.2, y: 0, width: 0.6, height: 1 })).toBe(true);
     expect(isPictureCropped({ x: 0, y: 0.1, width: 1, height: 0.8 })).toBe(true);
     expect(isPictureCropped({ x: 0.1, y: 0.1, width: 0.8, height: 0.8 })).toBe(true);
+  });
+});
+
+describe("cropMapHint", () => {
+  test("promises a one-finger pan only in iOS Direct Touch", () => {
+    expect(cropMapHint({ platform: "ios", inputMode: "directTouch" })).toBe("drag");
+    // Trackpad's first finger is the Mac pointer, not a pan.
+    expect(cropMapHint({ platform: "ios", inputMode: "touchpad" })).toBeNull();
+    // An unknown mode on iOS still reads as Direct Touch, the default.
+    expect(cropMapHint({ platform: "ios" })).toBe("drag");
+    expect(cropMapHint({ platform: "android" })).toBe("twoFingers");
+    expect(cropMapHint({ platform: "android", inputMode: "touchpad" })).toBe("twoFingers");
   });
 });
 
