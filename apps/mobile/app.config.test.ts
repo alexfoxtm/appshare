@@ -85,7 +85,7 @@ it.each([
   "uses the AppShare identifiers for APP_VARIANT=%j",
   async (value, iosIdentifier, androidIdentifier) => {
     const config = await loadConfig(value);
-    expect(config.version).toBe("0.7.3");
+    expect(config.version).toBe("0.7.4");
     expect(config.ios?.bundleIdentifier).toBe(iosIdentifier);
     expect(config.android?.package).toBe(androidIdentifier);
     // The fork's surviving screens are Connections and SettingsAppearance: no hosted
