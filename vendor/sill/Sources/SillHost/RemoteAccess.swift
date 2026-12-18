@@ -84,7 +84,7 @@ package final class RemoteAccess {
     package func setFileFolder(_ path: String) -> String? {
         if path == fileFolder, HostFileStore.validate(path) { return nil }
         guard canChangeFileFolder?() != false else { return "Wait for the current file to finish or cancel it before changing the folder." }
-        guard let store, HostFileStore.validate(path, createDefault: true) else { return "Choose a writable folder outside system and Library folders." }
+        guard let store, HostFileStore.validate(path) else { return "Choose a writable folder outside system and Library folders." }
         do { try store.saveFileFolder(path) } catch { return "AppShare couldn’t save the destination." }
         let hadValidFolder = fileFolder.map { HostFileStore.validate($0) } == true
         if let fileFolder { HostFileStore.sweep(fileFolder) }
@@ -107,7 +107,7 @@ package final class RemoteAccess {
         guard let store, let index = paired.firstIndex(where: {
             $0.fingerprint == device.id && Date(timeIntervalSince1970: $0.pairedAt) == device.pairedAt
         }) else { return "The pairing changed. Select the current device." }
-        if allowed, fileFolder.map({ HostFileStore.validate($0, createDefault: true) }) != true {
+        if allowed, fileFolder.map({ HostFileStore.validate($0) }) != true {
             return "Choose a writable destination in Received Files first."
         }
         guard let saved = try? store.readPaired(), saved == paired else {
