@@ -90,7 +90,7 @@ struct PickerCardGrid: View {
         } label: {
             Text(title)
                 .font(.system(size: PickerCardMetrics.titlePointSize, weight: .semibold))
-                .frame(maxWidth: .infinity, minHeight: 36)
+                .frame(maxWidth: .infinity, minHeight: CGFloat(AppShareDesign.MinTarget.ios))
                 .foregroundStyle(Color.white.opacity(on ? 0.95 : 0.36))
                 .background(on ? Color(hex: 0x78A8FF).opacity(0.28) : Color.clear, in: Capsule())
         }

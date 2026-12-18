@@ -130,6 +130,32 @@ check("a retry falls back to the first match when the rank is gone",
 check("a retry with no match opens nothing",
       PickerCardBoard.retryIndex(reloadedTerminals, key: "missing", rank: 0) == nil)
 
+// MARK: - The Windows/Apps switch (issue #165)
+
+let gridPath = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "iOSClient/PickerCardGrid.swift"
+let grid = try String(contentsOfFile: gridPath, encoding: .utf8)
+
+let segmentButton = grid.components(separatedBy: "private func segmentButton(").last?
+    .components(separatedBy: "private var sharedActions").first ?? ""
+check("the segment button height uses the iOS minimum target",
+      segmentButton.contains(".frame(maxWidth: .infinity, minHeight: CGFloat(AppShareDesign.MinTarget.ios))")
+        || segmentButton.contains(".frame(maxWidth: .infinity, minHeight: AppShareDesign.MinTarget.ios)"))
+check("the segment button is no longer 36 pt tall",
+      !segmentButton.contains("minHeight: 36"))
+check("the segment button keeps its selected foreground and background",
+      segmentButton.contains(".foregroundStyle(Color.white.opacity(on ? 0.95 : 0.36))")
+        && segmentButton.contains(".background(on ? Color(hex: 0x78A8FF).opacity(0.28) : Color.clear, in: Capsule())"))
+check("the segment button reports its selected state to VoiceOver",
+      segmentButton.contains(".accessibilityAddTraits(on ? .isSelected : [])"))
+
+let segmentSwitch = grid.components(separatedBy: "private var segmentSwitch: some View {").last?
+    .components(separatedBy: "private func segmentButton(").first ?? ""
+check("the switch still offers Windows and Apps only",
+      segmentSwitch.contains("segmentButton(.windows, PickerCardBoard.windowsLabel)")
+        && segmentSwitch.contains("segmentButton(.apps, PickerCardBoard.appsLabel)")
+        && !segmentSwitch.contains("desktop"))
+check("desktop switching stays off", PickerCardSegment(rawValue: "desktop") == nil)
+
 if fails == 0 {
     print("picker-cards: all checks passed")
 } else {
