@@ -161,6 +161,10 @@ public struct Hello: Codable, Sendable, Equatable {
     /// 1 opts a paired Apple viewer into kind 211 before pictures from a new encoder.
     public var pipPictureOwner: Int?
     public var viewerCredit: Int?
+    /// 1 (`CaptureGeometry.capability`) from a device that takes kind 224: the shared window's canvas,
+    /// W inside it and its companions, with the generation each tap is stamped by (issue #340). Nil
+    /// from every other device, to which a host sends no kind 224.
+    public var captureGeometry: Int?
     /// AppShare: 1 (`ScopedDivider.generation`) from a device that drags a one-window share's verified divider live
     /// (kind 205, `ScopedDividerDrag`), only after its list carried `WindowList.scopedDivider`. Nil from every other
     /// device: a host never offers it one. Set after the initializer.

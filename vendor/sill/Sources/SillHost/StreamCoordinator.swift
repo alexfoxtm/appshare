@@ -573,6 +573,8 @@ package final class StreamCoordinator {
     private var mirrorFieldFocusHellos: [ObjectIdentifier: NWConnection] = [:]
     private var mirrorWorkspaceHellos: [ObjectIdentifier: NWConnection] = [:]
     private var scopedScrollHellos: [ObjectIdentifier: NWConnection] = [:]
+    /// Connections whose hello said `captureGeometry` 1 (CaptureGeometry): they take kind 224.
+    private var captureGeometryHellos: [ObjectIdentifier: NWConnection] = [:]
     /// AppShare: connections whose hello said `scopedDivider` 1 (ScopedDividerDriver): they may drag Claude's divider.
     private var scopedDividerHellos: [ObjectIdentifier: NWConnection] = [:]
     private var sessionThumbnailHellos: [ObjectIdentifier: NWConnection] = [:]
@@ -847,6 +849,14 @@ package final class StreamCoordinator {
     private var lastParameterSets: Data?
     let catalog = WindowCatalog()
     let capture = WindowCapture()
+    /// The capture group of the window that streams (issue #340), and the token that keeps a late
+    /// plan of an older share from applying.
+    private var groupSession: WindowGroupSession?
+    private var groupSessionToken = UUID()
+    /// The last geometry a device was sent, and the canvas its fractions now map onto (issue #340).
+    private var groupGeneration: UInt32 = 0
+    private var groupCanvas: CGRect?
+    private var groupApplyTail: Task<Bool, Never>?
     /// `--synthetic`: the Desktop source streams a test pattern instead of the screen.
     let synthetic: Bool
     /// AppShare.app itself, not the CLI or a test host (DarkenPolicy.darkensForReal). Whole-desktop capture while
@@ -1772,6 +1782,7 @@ package final class StreamCoordinator {
                 self.mirrorFieldTapHellos[id] = nil
                 self.mirrorWorkspaceHellos[id] = nil
                 self.scopedScrollHellos[id] = nil
+                self.captureGeometryHellos[id] = nil
                 self.scopedDividerHellos[id] = nil
                 self.terminalInputFeedbackHellos[id] = nil
                 self.sessionCheckHellos[id] = nil
@@ -2357,6 +2368,12 @@ package final class StreamCoordinator {
                     guard let self, self.scopedWindowMode, self.connections[id] === connection else { return }
                     self.scopedScrollHellos[id] = connection
                     self.publishPicker(id)
+                }
+            }
+            if hello.captureGeometry == CaptureGeometry.capability {
+                Task { @MainActor in
+                    guard let self, self.connections[id] === connection else { return }
+                    self.captureGeometryHellos[id] = connection
                 }
             }
             // A device that shows the off-console view (docs/off-console-plan.md): its hello is read after its first
@@ -3187,6 +3204,16 @@ package final class StreamCoordinator {
     private func handle(_ message: StreamMessage, from connection: NWConnection, arrived: LockPolicy.Reading,
                         admitted: VirtualDesktopMode.InputAdmission? = nil,
                         stageArrival: StageActionFence? = nil) async {
+        // A tap stamped with the generation of an older picture is dropped, never landed on the new
+        // one; a release always goes, so no button stays held (issue #340).
+        if message.kind == .input, let stamp = CaptureGeometryPolicy.generation(from: message.payload) {
+            let event = Wire.decode(InputEvent.self, from: message.payload)
+            let release = event.map(Self.letsGo) ?? true
+            guard CaptureGeometryPolicy.admitsInput(generation: stamp, current: groupGeneration, isRelease: release) else {
+                Stats.shared.bump("in.staleGeometry")
+                return
+            }
+        }
         // Input the network queue stamped for a verified surface takes the scoped path whatever the mode
         // is by now. Its own grant's check is the only thing that can land it.
         if (scopedWindowMode || admitted != nil) && message.kind != .pairingWanted {
@@ -4761,6 +4788,62 @@ package final class StreamCoordinator {
         }
     }
 
+    /// Starts the group of an ordinary shared window (issue #340): its same-process popups, sheets,
+    /// and a dialog that took focus from it, kept as one picture. Not for the Desktop, Mirror, the
+    /// virtual display's exact window, or the test pattern.
+    private func startWindowGroup(source: StreamSource, capture: WindowCapture, sourceRect: CGRect?,
+                                  mirror: Bool, exactStage: Bool, scopedGeneration: UUID?,
+                                  displayScale: CGFloat?) {
+        guard case .window(let id) = source, sourceRect == nil, !mirror, !exactStage, !synthetic,
+              let window = catalog.window(id: id), let pid = window.owningApplication?.processID else { return }
+        let token = groupSessionToken
+        let knob = captureScale
+        let session = WindowGroupSession(shared: id, pid: pid, frame: window.frame, scale: {
+            CaptureScale.effective(knob: knob, displayScale: displayScale)
+        }, singleSize: { size in
+            CaptureScale.windowSize(size, knob: knob, displayScale: displayScale)
+        }) { [weak self] plan in
+            guard let self, self.groupSessionToken == token else { return false }
+            // One group update at a time: a second one waits for the first, and a session that
+            // startPipeline retired publishes nothing.
+            let previous = self.groupApplyTail
+            let work = Task { @MainActor [weak self] () -> Bool in
+                _ = await previous?.value
+                guard let self, self.groupSessionToken == token else { return false }
+                do {
+                    let applied = try await capture.applyGroup(filter: plan.filter, sourceRect: plan.sourceRect,
+                                                               width: plan.width, height: plan.height,
+                                                               exactWindowList: plan.isGroup,
+                                                               generation: plan.stamp.generation)
+                    // Never publish a generation the capture did not take.
+                    guard applied, self.groupSessionToken == token else { return false }
+                    self.groupGeneration = plan.stamp.generation
+                    self.groupCanvas = plan.isGroup ? plan.stamp.canvas : nil
+                    let message = StreamMessage(kind: .captureGeometry,
+                                                timestamp: Date().timeIntervalSince1970,
+                                                isKeyframe: false,
+                                                payload: Wire.encode(plan.stamp.message))
+                    // Only a device that said it reads kind 224 (Hello.captureGeometry).
+                    for (id, connection) in self.captureGeometryHellos where self.connections[id] === connection {
+                        if let scopedGeneration {
+                            self.server.sendScoped(message, to: connection, generation: scopedGeneration)
+                        } else {
+                            self.server.send(message, to: connection)
+                        }
+                    }
+                    return true
+                } catch {
+                    print("Window group: the capture did not take the new geometry: \(error)")
+                    return false
+                }
+            }
+            self.groupApplyTail = work
+            return await work.value
+        }
+        session.start()
+        groupSession = session
+    }
+
     /// Encoder, then capture (ScreenCaptureKit for a filter, the test pattern without one), then
     /// `active`. Throws with `active` untouched if either refuses; the caller decides what to do.
     /// `title` and `kind` describe the stream in the app's menu. `displayScale`: the source's display's
@@ -4776,6 +4859,12 @@ package final class StreamCoordinator {
                                scopedGeneration: UUID? = nil, scopedTarget: AwayVideoQuality.Target? = nil,
                                restartEpoch: UUID? = nil, negotiatedFPS: Int? = nil,
                                scopedStillWanted: (() -> Bool)? = nil, mirrorRetarget: MirrorRetarget? = nil) async throws {
+        // Every start retires the last window's group; the one this streams gets a new session below.
+        groupSession?.stop()
+        groupSession = nil
+        groupSessionToken = UUID()
+        groupGeneration = 0
+        groupCanvas = nil
         // A hardware encoder that makes no session of this size (VideoToolbox would quietly hand back a
         // software one): encoder and capture held to EncoderLimit (Saffsanity/sill#295).
         let asked = (width: width, height: height)
@@ -5153,6 +5242,9 @@ package final class StreamCoordinator {
             }
         }
         guard streamCallbackEpoch == callbackEpoch else { throw CancellationError() }
+        startWindowGroup(source: source, capture: capture, sourceRect: sourceRect, mirror: mirror,
+                         exactStage: exactStageToken != nil, scopedGeneration: scopedGeneration,
+                         displayScale: displayScale)
         let fallback: ExactStageFallback?
         if let exactFallback {
             guard !shuttingDown, lockAllowed.windows, source == .window(exactFallback.window.windowID),
@@ -5271,7 +5363,8 @@ package final class StreamCoordinator {
             logClick(event, in: rect)
             applyVerifiedDesktopInput(event, in: rect, from: device, admitted: admitted)
         } else {
-            applyOrdinaryInput(event, in: rect, from: device)
+            // A capture group's fractions are of its canvas, not of W alone.
+            applyOrdinaryInput(event, in: groupCanvas ?? rect, from: device)
         }
     }
 
@@ -5949,6 +6042,13 @@ package final class StreamCoordinator {
         }
     }
 
+    /// A message that ends something held (a button, a key), which is always delivered.
+    private static func letsGo(_ event: InputEvent) -> Bool {
+        if isPointerUp(event) { return true }
+        if case .key(_, down: false, _) = event { return true }
+        return false
+    }
+
     private static func isPointerUp(_ event: InputEvent) -> Bool {
         switch event {
         case .pointer(.leftUp, _, _, _), .pointer(.rightUp, _, _, _): return true
@@ -6106,6 +6206,8 @@ package final class StreamCoordinator {
     /// quarter of the picture). Only the scale is compared here, never the size, which a list read
     /// before a fit landed can still give at its old value; a resize is `windowsChanged`'s.
     private func catalogPolled() {
+        // The 2 s geometry tick: a group update that failed is tried again while its menu is open.
+        groupSession?.tick()
         if scopedWindowMode { return }
         menusPolled()
         if !switching, !shuttingDown, case .window(let id) = active, catalog.tabSwaps[id] != nil {
@@ -7319,6 +7421,10 @@ package final class StreamCoordinator {
         // This host stamps a pen's pressure and tilt on kind 8's pointer (InputInjector), so a device
         // whose Pencil or stylus is the mouse sends them (PointerTilt).
         list.pointerTilt = PointerTilt.generation
+        // A device that takes the capture group's geometry (kind 224) said so in its hello.
+        if let connection, captureGeometryHellos[ObjectIdentifier(connection)] === connection {
+            list.captureGeometry = CaptureGeometry.capability
+        }
         // This host repeats a device's held key (KeyRepeat), so a device sends it a hardware keyboard's
         // characters as keys.
         let grant = connection.flatMap { advertiseUpload($0, at: lock, in: &list) }
@@ -11171,6 +11277,7 @@ extension StreamCoordinator {
         if !shuttingDown, sessionPaired(id) {
             list.scopedViewport = 1
             if let connection = connections[id], scopedScrollHellos[id] === connection { list.scopedScroll = ScopedScroll.generation }
+            if let connection = connections[id], captureGeometryHellos[id] === connection { list.captureGeometry = CaptureGeometry.capability }
             if let share, share.publication.recipient == id, scopedDividerRecipient(share), allowsScopedAX(share) {
                 list.scopedDivider = share.divider?.descriptor()
             }

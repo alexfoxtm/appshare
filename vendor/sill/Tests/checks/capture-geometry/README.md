@@ -1,0 +1,5 @@
+# `capture-geometry`
+
+**Checks:** The host's side of a changing capture canvas (issue #340): the first mapping is generation 1, an unchanged mapping keeps its number, and a menu, a window move at the same size and a new encoded size each start the next one, while an empty mapping is not a stamp and spends no generation; after a filter or size change buffers of the old size or source are dropped until the first buffer of the new picture arrives, and every buffer is admitted before any change; a press, move or scroll from an older generation is dropped while a release is always delivered and an unstamped event from an older device is delivered; fractions map onto the canvas and back, a degenerate canvas maps nothing; and a kind 8 payload's generation is stamped beside the device's own fields, reads back, and is absent, negative or past UInt32 as none, with a payload that is not JSON left unchanged.
+
+**Compiles:** `Sources/SillHost/CaptureGeometryPolicy.swift` and `Sources/StreamProtocol/CaptureGeometry.swift`

@@ -163,6 +163,15 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// The stream ended on its own (window closed, permission revoked). Called on an SCK thread.
     var onStopped: ((Error, SCStream, Bool) -> Void)?
     private var exactWindowList = false  // guarded by stateLock, belongs to stream
+    /// The configuration this stream started with, kept so a group change updates only its crop
+    /// and size (updateConfiguration takes a whole configuration). Guarded by stateLock.
+    private var configuration: SCStreamConfiguration?
+    /// The filter the running configuration belongs to, so a half-applied group change can be
+    /// undone. Guarded by stateLock, belongs to stream.
+    private var installedFilter: SCContentFilter?
+    /// After a group change, buffers are admitted only once they carry the new picture's size
+    /// (CaptureGeometryPolicy.BufferGate): an old buffer is never labelled with the new mapping.
+    private var geometryGate = CaptureGeometryPolicy.BufferGate()
     enum ScopedLoss {
         case frameStatus(Int)
         case streamError(Int, recoverable: Bool)
@@ -223,6 +232,8 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             scopedUnavailable = nil
             mirror = nil
             startWatch = nil
+            configuration = nil
+            installedFilter = nil
             return (expected, scoped)
         }
         await halt(stream, scoped: scoped)
@@ -350,6 +361,9 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             self.stream = stream
             mirror = mirrorState
             self.exactWindowList = exactWindowList
+            self.configuration = config
+            self.installedFilter = filter
+            geometryGate = CaptureGeometryPolicy.BufferGate()
             captureMode = mode
             if let frameHandler { self.onFrame = frameHandler }
             self.onAttachedFrame = attachedHandler
@@ -478,6 +492,8 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 scopedUnavailable = nil
                 mirror = nil
                 startWatch = nil
+                configuration = nil
+                installedFilter = nil
             }
             return (self.stream, scopedUnavailable != nil)
         }
@@ -723,6 +739,114 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    /// Takes `expected` out of the slot before stopping it: with the slot empty and its callbacks
+    /// gone, a late ScreenCaptureKit success cannot reach the encoder or a later mapping.
+    private func retire(_ expected: SCStream) {
+        stateLock.withLock {
+            guard stream === expected else { return }
+            stream = nil
+            onFrame = nil
+            onAttachedFrame = nil
+            adaptiveEncoder = nil
+            scopedUnavailable = nil
+            mirror = nil
+            startWatch = nil
+            configuration = nil
+            installedFilter = nil
+        }
+    }
+
+    /// Switches the running stream between the shared window alone and its capture group (issue
+    /// #340), in place: updateContentFilter, then updateConfiguration for the crop and size.
+    ///
+    /// Both calls are bounded. A timeout halts the stream: the bound stops the wait, not the
+    /// ScreenCaptureKit call, so a late success could still apply the new filter at the old crop
+    /// (or the old filter at the new one). A framework error that applied nothing restores the
+    /// previous filter; one that cannot be undone halts the stream too. An update that a newer one
+    /// has overtaken returns false and publishes nothing.
+    ///
+    /// `sourceRect` is display-local points (nil for the window alone), `exactWindowList` says the
+    /// filter names its windows, and `generation` gates the buffers that follow.
+    @discardableResult
+    func applyGroup(filter: SCContentFilter, sourceRect: CGRect?, width: Int, height: Int,
+                    exactWindowList: Bool, generation: UInt32) async throws -> Bool {
+        let (stream, config) = stateLock.withLock { () -> (SCStream?, SCStreamConfiguration?) in
+            guard let stream = self.stream, let config = self.configuration else { return (nil, nil) }
+            return (stream, config)
+        }
+        guard let stream, let config, width > 1, height > 1 else { return false }
+        let (previousFilter, scoped) = stateLock.withLock { (self.installedFilter, self.scopedUnavailable != nil) }
+        // Before the request: any frame displayed up to here is the old picture.
+        let cut = mach_absolute_time()
+        let deadline = ContinuousClock.now + .seconds(2)
+        do {
+            try await stream.boundedUpdate(until: deadline) { completion in
+                stream.updateContentFilter(filter, completionHandler: completion)
+            }
+        } catch {
+            if (error as? ScopedCaptureUpdateFailure) == .timedOut {
+                retire(stream)
+                await halt(stream, scoped: scoped)
+            }
+            throw error
+        }
+        let before = (width: config.width, height: config.height, sourceRect: config.sourceRect)
+        let beforeChildWindows: Bool? = {
+            if #available(macOS 14.2, *) { return config.includeChildWindows }
+            return nil
+        }()
+        config.width = width
+        config.height = height
+        config.sourceRect = sourceRect ?? .null
+        if #available(macOS 14.2, *) { config.includeChildWindows = exactWindowList }
+        do {
+            try await stream.boundedUpdate(until: deadline) { completion in
+                stream.updateConfiguration(config, completionHandler: completion)
+            }
+        } catch {
+            // The new filter is installed but the crop and size are not: put the old filter back, and
+            // stop the stream if even that fails. Never leave the group filter running at the old
+            // geometry.
+            let configError = error
+            config.width = before.width
+            config.height = before.height
+            config.sourceRect = before.sourceRect
+            if #available(macOS 14.2, *), let beforeChildWindows { config.includeChildWindows = beforeChildWindows }
+            // A timed-out update may still land: the framework call is not cancelled. The only safe
+            // state then is no stream at all.
+            if (configError as? ScopedCaptureUpdateFailure) == .timedOut {
+                retire(stream)
+                await halt(stream, scoped: scoped)
+                throw configError
+            }
+            var restored = false
+            if let previousFilter {
+                do {
+                    try await stream.boundedUpdate(until: ContinuousClock.now + .seconds(2)) { completion in
+                        stream.updateContentFilter(previousFilter, completionHandler: completion)
+                    }
+                    restored = true
+                } catch {
+                    restored = false
+                }
+            }
+            if !restored {
+                retire(stream)
+                await halt(stream, scoped: scoped)
+            }
+            throw configError
+        }
+        return stateLock.withLock {
+            // A newer update that already began owns the mapping; this one never publishes over it.
+            guard self.stream === stream, generation > geometryGate.generation else { return false }
+            self.exactWindowList = exactWindowList
+            self.installedFilter = filter
+            geometryGate.begin(generation: generation, pixelWidth: width, pixelHeight: height, source: 0,
+                               cut: cut)
+            return true
+        }
+    }
+
     func configureAdaptive(scope: UUID?, enabled: Bool, viewerFPS: Int?, fullCadence: Bool) {
         queue.async { [weak self] in
             guard let self, let capture = self.adaptive, scope == nil || capture.options.scope == scope,
@@ -925,6 +1049,17 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         guard status == .complete else { Stats.shared.bump(status == .idle ? "cap.idle" : "cap.status\(statusRaw)"); return }
         guard CMSampleBufferIsValid(sampleBuffer), CMSampleBufferDataIsReady(sampleBuffer),
               let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { Stats.shared.bump("cap.noPixels"); return }
+        // A frame queued before a group change is not the new picture: drop it until one of the new
+        // size arrives, so it is never encoded under the new geometry.
+        let displayTime = (attachments.first?[.displayTime] as? NSNumber).flatMap {
+            CFGetTypeID($0) == CFNumberGetTypeID() && !CFNumberIsFloatType($0) ? $0.uint64Value : nil
+        }
+        let geometryAdmits = stateLock.withLock {
+            geometryGate.admits(pixelWidth: CVPixelBufferGetWidth(pixelBuffer),
+                                pixelHeight: CVPixelBufferGetHeight(pixelBuffer), source: 0,
+                                displayTime: displayTime)
+        }
+        guard geometryAdmits else { Stats.shared.bump("cap.geometryHold"); return }
         switch gateMirror(stream, info: attachments.first, pixels: pixelBuffer, pts: CMSampleBufferGetPresentationTimeStamp(sampleBuffer)) {
         case .pass: break
         case .held: Stats.shared.bump("cap.mirrorHeld"); return
@@ -984,6 +1119,8 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             self.onAttachedFrame = nil
             adaptiveEncoder = nil
             startWatch = nil
+            configuration = nil
+            installedFilter = nil
             let ns = error as NSError
             let recoverable = ScopedCaptureRecovery.permits(errorDomain: ns.domain, code: ns.code)
             let loss = ScopedLoss.streamError(ns.code, recoverable: recoverable)

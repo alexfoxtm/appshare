@@ -165,6 +165,10 @@ public enum StreamMessageKind: UInt8 {
                             // device whose hello said `unlockDialog` 2. Older readers map it to `unknown` and skip it
     case scopedSelectDrag = 222 // device → host: JSON ScopedSelectDrag, one finished text-selection stroke after lift
     case mirrorAudio = 223 // device → host, only after the primary Mirror advertises MirrorAudioState
+    // The shared window's group (issue #340): the canvas the picture is drawn on, W inside it and the
+    // companions that are part of it. Older readers map it to `.unknown` and skip it. Sent only to a
+    // device whose hello said `captureGeometry`, and only when the mapping changes.
+    case captureGeometry = 224 // host → device: JSON CaptureGeometry (CaptureGeometry.swift)
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 

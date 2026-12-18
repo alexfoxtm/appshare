@@ -4870,7 +4870,7 @@ final class StreamServer {
                                          epoch: scopedCaptureEpoch, picture: .window) else { return false }
             case .terminalSession where client.viewerModes?.supportsTerminalConsent == true:
                 break
-            case .windowList, .pong, .tick: break
+            case .windowList, .captureGeometry, .pong, .tick: break
             default: return false
             }
         }
