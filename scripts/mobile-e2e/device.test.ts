@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import type { SnapshotNode } from "./checks.ts";
-import { captureArgs, pressWithFallback, sameShape } from "./device.ts";
+import { captureArgs, isPhysicalDevice, pressWithFallback, sameShape } from "./device.ts";
 
 const node = (fields: Partial<SnapshotNode> = {}): SnapshotNode => ({
   index: 0,
@@ -62,6 +62,23 @@ describe("pressWithFallback", () => {
         { index: 0, label: "Open" },
       ),
     ).rejects.toThrow("target refused");
+  });
+});
+
+describe("isPhysicalDevice", () => {
+  it("reads a flattened open result: kind device with the device as a string is physical", () => {
+    // open --json flattens the session: device is the name string, kind is its class.
+    const opened = { device: "iPhone Duo", kind: "device" };
+    expect(
+      captureArgs("shot.png", { platform: "ios", physical: isPhysicalDevice(opened) }),
+    ).toEqual(["screenshot", "shot.png"]);
+  });
+
+  it("keeps pixel density for a simulator", () => {
+    const opened = { device: "iPad Pro", kind: "simulator" };
+    expect(
+      captureArgs("shot.png", { platform: "ios", physical: isPhysicalDevice(opened) }),
+    ).toEqual(["screenshot", "shot.png", "--pixel-density", "2"]);
   });
 });
 

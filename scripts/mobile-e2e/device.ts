@@ -137,6 +137,12 @@ export function captureArgs(
   ];
 }
 
+/**
+ * Whether an `open` result leased a physical device. `open --json` flattens the session:
+ * `device` is its name string and `kind` is "simulator", "emulator" or "device".
+ */
+export const isPhysicalDevice = (opened: Record<string, unknown>) => opened.kind === "device";
+
 /** Presses `selector`, and when that press is refused presses the centre of `node`'s rect. */
 export async function pressWithFallback(
   press: (args: ReadonlyArray<string>) => Promise<unknown>,
@@ -192,8 +198,7 @@ export class Device {
       ],
       { timeoutMs: 420_000 },
     );
-    const leased = opened.device as { readonly kind?: string } | undefined;
-    device.physical = leased?.kind === "device";
+    device.physical = isPhysicalDevice(opened);
     return device;
   }
 
