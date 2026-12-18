@@ -11,7 +11,9 @@ does not contain this.
   ("This Mac is already sharing a window with another device. Stop that share, then connect
   here.") and no reconnect. The first session is never touched.
 - `WindowPickerGate.refusesHello` holds the rule (pure): only a single-window hello, not a
-  Terminal consent link, when another device owns the viewer slot or the scoped share.
+  Terminal consent link, when another device owns a window pick/share or the scoped share. A
+  Mirror owner is not a window owner: the second device is still offered Mirror, and the
+  same-device Mirror handover runs as usual instead of being preempted.
 - Every `Client left` line now ends with a departure: `rejected: …`, `replaced: …` or
   `closed by the client`. The Mac marks a refusal/goodbye, the Mirror handover marks the older
   connection replaced, and an EOF or read error from the device marks it closed by the client;
@@ -25,13 +27,17 @@ does not contain this.
 - Two devices may still be connected and list their pickers at once; only the device holding the
   share (or its pick) blocks the second, as WindowPickerBroker's rule already says.
 - A Terminal consent link is independent of the window slot, so it is never refused by this.
+- A Mirror owner keeps its handover: refusing the second device as if it were a second window
+  share ended a multi-viewer Mirror and preempted the same-device handover the departure log
+  marks replaced. The refusal now follows what `offeredViewerModes` would offer.
 
 ## Verified
 
 - `swift build` (SillHostCore) succeeds.
-- `Tests/checks/run-all.sh goodbye compatibility scoped-share window-picker`: all pass.
-- `Tests/checks/window-picker/run.sh --mutants`: 19 of 19 mutants caught, including three new ones
-  for `refusesHello` (second device not asked, terminal refused, only when both).
+- `Tests/checks/run-all.sh scoped-share goodbye compatibility window-picker`: all pass.
+- `Tests/checks/window-picker/run.sh --mutants`: 20 of 20 mutants caught, including four new ones
+  for `refusesHello` (second device not asked, terminal refused, Mirror owner refused, only when
+  both).
 
 ## Untested for Noah
 

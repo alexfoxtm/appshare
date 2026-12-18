@@ -2148,10 +2148,16 @@ package final class StreamCoordinator {
                 guard self.scopedWindowMode else { return }
                 if let modes {
                     self.viewerModes[id] = modes
+                    // What offeredViewerModes would do: another device owning Mirror still offers
+                    // this one Mirror (and may hand it over), so only a window owner blocks it.
+                    let anotherOwner = self.viewerModeOwner.map { $0 != id } ?? false
+                    let ownerIsMirror = self.mirrorCapture != nil
+                        || self.viewerModeOwner.flatMap { self.viewerModes[$0]?.selected?.mode } == .mirror
                     if WindowPickerGate.refusesHello(
                         singleWindow: modes.supportsSingleWindow,
                         terminalConsent: modes.supportsTerminalConsent,
-                        ownerElsewhere: self.viewerModeOwner.map { $0 != id } ?? false,
+                        ownerElsewhere: anotherOwner,
+                        ownerIsMirror: ownerIsMirror,
                         shareElsewhere: self.scopedShare.map { $0.connection !== connection } ?? false) {
                         // One device holds this Mac's one window share (or the pick that starts it):
                         // the second is refused with words it can show, instead of a list offering
