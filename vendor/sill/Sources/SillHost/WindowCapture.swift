@@ -739,13 +739,31 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    /// Takes `expected` out of the slot before stopping it: with the slot empty and its callbacks
+    /// gone, a late ScreenCaptureKit success cannot reach the encoder or a later mapping.
+    private func retire(_ expected: SCStream) {
+        stateLock.withLock {
+            guard stream === expected else { return }
+            stream = nil
+            onFrame = nil
+            onAttachedFrame = nil
+            adaptiveEncoder = nil
+            scopedUnavailable = nil
+            mirror = nil
+            startWatch = nil
+            configuration = nil
+            installedFilter = nil
+        }
+    }
+
     /// Switches the running stream between the shared window alone and its capture group (issue
     /// #340), in place: updateContentFilter, then updateConfiguration for the crop and size.
     ///
     /// Both calls are bounded. A timeout halts the stream: the bound stops the wait, not the
     /// ScreenCaptureKit call, so a late success could still apply the new filter at the old crop
     /// (or the old filter at the new one). A framework error that applied nothing restores the
-    /// previous filter; one that cannot be undone halts the stream too.
+    /// previous filter; one that cannot be undone halts the stream too. An update that a newer one
+    /// has overtaken returns false and publishes nothing.
     ///
     /// `sourceRect` is display-local points (nil for the window alone), `exactWindowList` says the
     /// filter names its windows, and `generation` gates the buffers that follow.
@@ -766,7 +784,10 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 stream.updateContentFilter(filter, completionHandler: completion)
             }
         } catch {
-            if (error as? ScopedCaptureUpdateFailure) == .timedOut { await halt(stream, scoped: scoped) }
+            if (error as? ScopedCaptureUpdateFailure) == .timedOut {
+                retire(stream)
+                await halt(stream, scoped: scoped)
+            }
             throw error
         }
         let before = (width: config.width, height: config.height, sourceRect: config.sourceRect)
@@ -794,6 +815,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             // A timed-out update may still land: the framework call is not cancelled. The only safe
             // state then is no stream at all.
             if (configError as? ScopedCaptureUpdateFailure) == .timedOut {
+                retire(stream)
                 await halt(stream, scoped: scoped)
                 throw configError
             }
@@ -808,11 +830,15 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                     restored = false
                 }
             }
-            if !restored { await halt(stream, scoped: scoped) }
+            if !restored {
+                retire(stream)
+                await halt(stream, scoped: scoped)
+            }
             throw configError
         }
         return stateLock.withLock {
-            guard self.stream === stream else { return false }
+            // A newer update that already began owns the mapping; this one never publishes over it.
+            guard self.stream === stream, generation > geometryGate.generation else { return false }
             self.exactWindowList = exactWindowList
             self.installedFilter = filter
             geometryGate.begin(generation: generation, pixelWidth: width, pixelHeight: height, source: 0,

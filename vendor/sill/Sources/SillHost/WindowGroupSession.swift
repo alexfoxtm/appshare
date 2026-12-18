@@ -26,7 +26,9 @@ final class WindowGroupSession {
     private let scale: () -> CGFloat
     /// The encoded size the existing single-window path asks for, so switching back is not a resize.
     private let singleSize: (CGSize) -> (width: Int, height: Int)
-    private let onPlan: (Plan) -> Void
+    /// Applies a plan and says whether the capture took it. False leaves the generation
+    /// uncommitted, so the next tick may try the same open menu again.
+    private let onPlan: (Plan) async -> Bool
     private var observer: WindowGroupObserver?
     private var previous = WindowGroupResolver.Previous()
     private var hold: WindowGroup.CanvasHold
@@ -40,7 +42,8 @@ final class WindowGroupSession {
     private var stopped = false
 
     init(shared: UInt32, pid: pid_t, frame: CGRect, scale: @escaping () -> CGFloat,
-         singleSize: @escaping (CGSize) -> (width: Int, height: Int), onPlan: @escaping (Plan) -> Void) {
+         singleSize: @escaping (CGSize) -> (width: Int, height: Int),
+         onPlan: @escaping (Plan) async -> Bool) {
         self.shared = shared
         self.pid = pid
         self.scale = scale
@@ -133,10 +136,11 @@ final class WindowGroupSession {
                                         companions: companions, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
         else { return }
         guard stamp.generation != lastGeneration else { return }
-        lastGeneration = stamp.generation
         // The first look of a plain window changes nothing: it is already captured alone.
-        guard isGroup || wasGroup else { return }
-        wasGroup = isGroup
+        guard isGroup || wasGroup else {
+            lastGeneration = stamp.generation
+            return
+        }
         let filter: SCContentFilter
         var sourceRect: CGRect?
         if isGroup, let display, let displayObject = content.displays.first(where: { $0.frame == display }) {
@@ -148,7 +152,11 @@ final class WindowGroupSession {
         } else {
             filter = SCContentFilter(desktopIndependentWindow: window)
         }
-        onPlan(Plan(filter: filter, sourceRect: sourceRect, width: pixelWidth, height: pixelHeight,
-                    isGroup: isGroup, stamp: stamp))
+        // Commit the generation only once the capture has it: a restored filter must still be
+        // allowed to update while the same menu is open.
+        guard await onPlan(Plan(filter: filter, sourceRect: sourceRect, width: pixelWidth, height: pixelHeight,
+                                isGroup: isGroup, stamp: stamp)) else { return }
+        lastGeneration = stamp.generation
+        wasGroup = isGroup
     }
 }

@@ -856,6 +856,7 @@ package final class StreamCoordinator {
     /// The last geometry a device was sent, and the canvas its fractions now map onto (issue #340).
     private var groupGeneration: UInt32 = 0
     private var groupCanvas: CGRect?
+    private var groupApplyTail: Task<Bool, Never>?
     /// `--synthetic`: the Desktop source streams a test pattern instead of the screen.
     let synthetic: Bool
     /// AppShare.app itself, not the CLI or a test host (DarkenPolicy.darkensForReal). Whole-desktop capture while
@@ -4767,7 +4768,6 @@ package final class StreamCoordinator {
         }
     }
 
-    /// Encoder, then capture (ScreenCaptureKit for a filter, the test pattern without one), then
     /// Starts the group of an ordinary shared window (issue #340): its same-process popups, sheets,
     /// and a dialog that took focus from it, kept as one picture. Not for the Desktop, Mirror, the
     /// virtual display's exact window, or the test pattern.
@@ -4783,16 +4783,20 @@ package final class StreamCoordinator {
         }, singleSize: { size in
             CaptureScale.windowSize(size, knob: knob, displayScale: displayScale)
         }) { [weak self] plan in
-            guard let self, self.groupSessionToken == token else { return }
-            Task { @MainActor in
-                guard self.groupSessionToken == token else { return }
+            guard let self, self.groupSessionToken == token else { return false }
+            // One group update at a time: a second one waits for the first, and a session that
+            // startPipeline retired publishes nothing.
+            let previous = self.groupApplyTail
+            let work = Task { @MainActor [weak self] () -> Bool in
+                _ = await previous?.value
+                guard let self, self.groupSessionToken == token else { return false }
                 do {
                     let applied = try await capture.applyGroup(filter: plan.filter, sourceRect: plan.sourceRect,
                                                                width: plan.width, height: plan.height,
                                                                exactWindowList: plan.isGroup,
                                                                generation: plan.stamp.generation)
                     // Never publish a generation the capture did not take.
-                    guard applied else { return }
+                    guard applied, self.groupSessionToken == token else { return false }
                     self.groupGeneration = plan.stamp.generation
                     self.groupCanvas = plan.isGroup ? plan.stamp.canvas : nil
                     let message = StreamMessage(kind: .captureGeometry,
@@ -4807,15 +4811,20 @@ package final class StreamCoordinator {
                             self.server.send(message, to: connection)
                         }
                     }
+                    return true
                 } catch {
                     print("Window group: the capture did not take the new geometry: \(error)")
+                    return false
                 }
             }
+            self.groupApplyTail = work
+            return await work.value
         }
         session.start()
         groupSession = session
     }
 
+    /// Encoder, then capture (ScreenCaptureKit for a filter, the test pattern without one), then
     /// `active`. Throws with `active` untouched if either refuses; the caller decides what to do.
     /// `title` and `kind` describe the stream in the app's menu. `displayScale`: the source's display's
     /// own pixel scale (nil for the test pattern), which `width` and `height` were held to
@@ -6176,6 +6185,8 @@ package final class StreamCoordinator {
     /// quarter of the picture). Only the scale is compared here, never the size, which a list read
     /// before a fit landed can still give at its old value; a resize is `windowsChanged`'s.
     private func catalogPolled() {
+        // The 2 s geometry tick: a group update that failed is tried again while its menu is open.
+        groupSession?.tick()
         if scopedWindowMode { return }
         menusPolled()
         if !switching, !shuttingDown, case .window(let id) = active, catalog.tabSwaps[id] != nil {
