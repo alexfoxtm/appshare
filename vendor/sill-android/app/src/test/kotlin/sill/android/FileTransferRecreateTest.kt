@@ -68,6 +68,37 @@ class FileTransferRecreateTest {
     }
 
     @Test
+    fun shutdownWhileSavingWithoutConfigChangeKeepsTheVerifiedFile() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        assertEquals("destroy is not a configuration change", false, activity.isChangingConfigurations)
+
+        val first = host(activity, null, mutableListOf())
+        val io = get(first, "io") as ExecutorService
+        drain(io)
+        val receiver = get(first, "state") as FileReceiveSession
+        verified(receiver)
+        assertTrue(receiver.beginSaving(offer.id))
+        (get(first, "saveGuard") as FileSaveGuard<Uri>).onPickerLaunched()
+        val staged = stagingFile(activity)
+        set(first, "stagedFile", staged)
+        val saved = Bundle().also { first.onSaveInstanceState(it) }
+
+        first.shutdown()
+        assertTrue("shutdown cleanup finished", io.awaitTermination(5, TimeUnit.SECONDS))
+        assertTrue("shutdown keeps the verified staging file", staged.exists())
+
+        val messages = mutableListOf<String>()
+        val recreated = host(activity, saved, messages)
+        val recreatedIo = get(recreated, "io") as ExecutorService
+        drain(recreatedIo)
+        assertTrue("replacement host keeps the verified staging file", staged.exists())
+
+        recreated.onSavePickerResult(Activity.RESULT_CANCELED, null)
+        assertEquals(listOf(expectedLost), messages)
+        assertTrue("picker result leaves the verified staging file", staged.exists())
+    }
+
+    @Test
     fun recreatedFileReadyReportsTheLostFileWithoutAPickerResult() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val first = host(activity, null, mutableListOf())

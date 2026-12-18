@@ -301,10 +301,11 @@ internal class FileTransferHost(
     }
 
     fun shutdown() {
-        val keepStaging = activity.isChangingConfigurations && (
-            state.phase is FileReceiveSession.Phase.Verified ||
-                state.phase is FileReceiveSession.Phase.Saving
-            )
+        // Keep the verified file across any destroy while it is waiting to be saved or when a
+        // recreated host still has to report the lost save, not only configuration changes.
+        val keepStaging = state.phase is FileReceiveSession.Phase.Verified ||
+            state.phase is FileReceiveSession.Phase.Saving ||
+            saveLostAfterRecreation
         cancelTimeout()
         dismissAllDialogs()
         val uriToDelete = saveGuard.cancelActiveCopy()
