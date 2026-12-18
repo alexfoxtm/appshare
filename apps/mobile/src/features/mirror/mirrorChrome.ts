@@ -379,6 +379,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       duoRailItems: null,
       duoRailLayout: null,
       content: { x: 0, y: 0, width: w, height: h },
+      topBarScoped: false,
     };
   }
   const android = input.platform === "android";
