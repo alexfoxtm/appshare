@@ -1,4 +1,4 @@
-import { MOBILE_SHAPE } from "../../lib/designTokens";
+import { MOBILE_LIST_TEXT_COLUMN, MOBILE_SHAPE } from "../../lib/designTokens";
 import type { ReactNode } from "react";
 import { Platform, View } from "react-native";
 
@@ -18,11 +18,8 @@ export function ListSection(props: {
       {props.title ? (
         <View className="flex-row items-center justify-between gap-3">
           <View
-            className={
-              Platform.OS === "android"
-                ? "min-w-0 flex-1 flex-row items-center gap-2 px-4"
-                : "min-w-0 flex-1 flex-row items-center gap-2 px-2"
-            }
+            className="min-w-0 flex-1 flex-row items-center gap-2"
+            style={MOBILE_LIST_TEXT_COLUMN.style}
           >
             {props.titleIcon}
             <Text
@@ -49,7 +46,8 @@ export function ListSection(props: {
         <Text
           accessibilityLiveRegion={props.footerAccessibilityLiveRegion}
           textRole="footnote"
-          className="px-4 text-foreground-muted"
+          className="text-foreground-muted"
+          style={MOBILE_LIST_TEXT_COLUMN.style}
         >
           {props.footer}
         </Text>

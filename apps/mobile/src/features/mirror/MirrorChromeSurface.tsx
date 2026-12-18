@@ -463,7 +463,7 @@ export function MirrorTopBar(
       testID="mirror-chrome"
       pointerEvents={scroll ? "auto" : "box-none"}
       accessibilityRole="toolbar"
-      accessibilityLabel={gt`Mirror controls`}
+      accessibilityLabel={gt`Toolbar`}
       style={{
         position: "absolute",
         left: props.rect.x,
@@ -547,7 +547,7 @@ function FloatingDuoToolbar(props: {
     <AnimatedToolbar
       testID="mirror-chrome"
       accessibilityRole="toolbar"
-      accessibilityLabel={gt`Mirror controls`}
+      accessibilityLabel={gt`Toolbar`}
       collapsable={false}
       style={{
         position: "absolute",
@@ -730,7 +730,7 @@ export function MirrorDuoRail(
     <DuoRailSurface
       layout={props.layout}
       testID="mirror-chrome"
-      accessibilityLabel={gt`Mirror controls`}
+      accessibilityLabel={gt`Toolbar`}
       bottom={keyboardButton}
       bottomTestID="mirror-rail-bottom"
       {...(onScrollOffset ? { onScrollOffset } : {})}
@@ -929,6 +929,8 @@ export function MirrorMenuRow(props: {
   readonly chevron?: boolean;
   readonly disabled?: boolean;
   readonly destructive?: boolean;
+  /** Lifts an action off the platter with the graphite fill that spans the menu. */
+  readonly filled?: boolean;
   readonly onPress: () => void;
 }) {
   const gt = useGT();
@@ -943,6 +945,8 @@ export function MirrorMenuRow(props: {
       onPress={props.onPress}
       className={[
         "min-h-[48px] flex-row items-center gap-3 px-4 py-1",
+        // The row fill spans the menu width; the platter stays the darker base.
+        props.filled === true ? "bg-[#2C2C2E]" : "",
         // The selected radio/toggle row carries its subtle tonal fill.
         props.checked === true ? "bg-[#232B3D] rounded-xl" : "",
         props.disabled ? (props.value ? "" : "opacity-[0.38]") : "active:bg-white/10",

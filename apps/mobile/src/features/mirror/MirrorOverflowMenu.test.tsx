@@ -25,17 +25,20 @@ vi.mock("react-native", () => ({
     accessibilityLabel,
     accessibilityViewIsModal,
     onAccessibilityEscape,
+    className,
   }: {
     children?: ReactNode;
     accessibilityRole?: string;
     accessibilityLabel?: string;
     accessibilityViewIsModal?: boolean;
     onAccessibilityEscape?: () => void;
+    className?: string;
   }) => (
     <div
       role={accessibilityRole}
       aria-label={accessibilityLabel}
       aria-modal={accessibilityViewIsModal ? "true" : undefined}
+      data-class={className}
       onKeyDown={(event) => {
         if (event.key === "Escape") onAccessibilityEscape?.();
       }}
@@ -45,6 +48,7 @@ vi.mock("react-native", () => ({
   ),
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ActivityIndicator: () => null,
+  useWindowDimensions: () => ({ width: 400, height: 800, fontScale: 1, scale: 2 }),
   Animated: { createAnimatedComponent: <T,>(component: T) => component },
   Pressable: ({
     children,
@@ -54,6 +58,7 @@ vi.mock("react-native", () => ({
     accessibilityValue,
     disabled,
     onPress,
+    className,
   }: {
     children?: ReactNode | (() => ReactNode);
     accessibilityLabel?: string;
@@ -62,6 +67,7 @@ vi.mock("react-native", () => ({
     accessibilityValue?: { text?: string };
     disabled?: boolean;
     onPress?: () => void;
+    className?: string;
   }) => (
     <button
       role={accessibilityRole}
@@ -69,6 +75,7 @@ vi.mock("react-native", () => ({
       aria-valuetext={accessibilityValue?.text}
       aria-checked={accessibilityState?.checked}
       aria-disabled={accessibilityState?.disabled ?? disabled}
+      data-class={className}
       disabled={disabled}
       onClick={onPress}
     >
@@ -103,6 +110,13 @@ vi.mock("../../components/ui/AppSymbol", () => ({
 }));
 vi.mock("../../components/ui/GlassSurface", () => ({
   GlassSurface: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("uniwind", () => ({
+  useResolveClassNames: () => ({ backgroundColor: "#000000" }),
+}));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ isFocused: () => true, navigate: vi.fn() }),
+  useRoute: () => ({ name: "Mirror" }),
 }));
 vi.mock("../../components/ui/RowPressable", () => ({
   RowPressable: ({
@@ -324,6 +338,68 @@ it("draws every root row once, with Input, Scaling and Frame rate set in place",
       expect(ui.row(label)!.querySelector('[data-icon="chevron.right"]')).not.toBeNull();
     }
     expect(new Set(ui.labels()).size).toBe(ui.labels().length);
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("puts Send File to Mac in its own Files group as a full menu row", async () => {
+  const onSendFiles = vi.fn();
+  const ui = setup();
+  try {
+    await ui.render({ sendFiles: { onPress: onSendFiles } });
+    expect(ui.text()).toContain("Files");
+    expect(ui.text()).toContain("Sending files closes Mirror on this iPad.");
+    const row = ui.row("Send File to Mac…");
+    expect(row).not.toBeNull();
+    // The same row shape as every other root row: menu item semantics and the
+    // shared px-4 inset with the 16 pt icon column, not an inset settings card.
+    expect(row!.getAttribute("role")).toBe("menuitem");
+    const rowClass = row!.getAttribute("data-class") ?? "";
+    // The action carries the graphite fill across the menu; the platter's own
+    // darker surface behind it must never be the row's fill.
+    expect(rowClass).toContain("bg-[#2C2C2E]");
+    expect(rowClass).not.toContain("bg-[#1C1C1E]");
+    const shape = (className: string) =>
+      className
+        .split(/\s+/)
+        .filter((part) => part !== "" && !part.startsWith("bg-[#"))
+        .join(" ");
+    expect(shape(rowClass)).toBe(shape(ui.row("Keys")!.getAttribute("data-class") ?? ""));
+    for (let node = row!.parentElement; node && node !== ui.container; node = node.parentElement) {
+      expect(node.getAttribute("data-class") ?? "").not.toMatch(/\bpx-/);
+    }
+    await act(async () => row!.click());
+    expect(onSendFiles).toHaveBeenCalledOnce();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("keeps the menu up on Send File to Mac until the stage opens the send", async () => {
+  const onSendFiles = vi.fn();
+  const onClose = vi.fn();
+  const ui = setup();
+  try {
+    await ui.render({ sendFiles: { onPress: onSendFiles }, onClose });
+    await act(async () => ui.row("Send File to Mac…")!.click());
+    // The row asks the stage; it neither dismisses the menu nor starts a send
+    // of its own, so a cancelled disconnect confirmation leaves it as it was.
+    expect(onSendFiles).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(ui.open()).toBe(true);
+    expect(ui.row("Send File to Mac…")).not.toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("leaves the Send File row out where the build cannot send", async () => {
+  const ui = setup();
+  try {
+    await ui.render();
+    expect(ui.row("Send File to Mac…")).toBeNull();
+    expect(ui.text()).not.toContain("Sending files closes Mirror on this iPad.");
   } finally {
     await ui.dispose();
   }

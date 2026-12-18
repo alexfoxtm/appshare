@@ -3,6 +3,7 @@ import { View } from "react-native";
 
 import { AppText as Text } from "../../../components/ui/AppText";
 import { ListSection } from "../../../components/ui/ListSection";
+import { MOBILE_LIST_TEXT_COLUMN } from "../../../lib/designTokens";
 
 /**
  * Set while the Settings list is a split view's sidebar, naming the page open beside it. Like the
@@ -17,7 +18,10 @@ export function SettingsSection(props: ComponentProps<typeof ListSection>) {
   return (
     <View className="gap-1">
       {props.title ? (
-        <View className="flex-row items-center justify-between gap-3 px-2">
+        <View
+          className="flex-row items-center justify-between gap-3"
+          style={MOBILE_LIST_TEXT_COLUMN.style}
+        >
           <View className="min-w-0 flex-1 flex-row items-center gap-2">
             {props.titleIcon}
             <Text textRole="footnote" className="shrink font-t3-medium text-foreground-muted">
@@ -32,7 +36,8 @@ export function SettingsSection(props: ComponentProps<typeof ListSection>) {
         <Text
           accessibilityLiveRegion={props.footerAccessibilityLiveRegion}
           textRole="footnote"
-          className="px-2 text-foreground-muted"
+          className="text-foreground-muted"
+          style={MOBILE_LIST_TEXT_COLUMN.style}
         >
           {props.footer}
         </Text>

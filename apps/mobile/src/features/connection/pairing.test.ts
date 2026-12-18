@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import { appSharePairingErrorText } from "./pairing";
+import { appSharePairingErrorText, isPairingPathToggleDisabled } from "./pairing";
 
 const generic = "Pairing didn't finish. Try again.";
 
@@ -57,6 +57,24 @@ describe("appSharePairingErrorText", () => {
     expect(appSharePairingErrorText("something-native")).toBe(generic);
     expect(appSharePairingErrorText("invalid-reply")).toBe(generic);
     expect(appSharePairingErrorText("")).toBe(generic);
+    return Effect.void;
+  });
+});
+
+describe("isPairingPathToggleDisabled", () => {
+  it.effect("disables the path toggles while a pairing runs, on either route", () => {
+    expect(isPairingPathToggleDisabled({ pending: "local", closing: false })).toBe(true);
+    expect(isPairingPathToggleDisabled({ pending: "network", closing: false })).toBe(true);
+    return Effect.void;
+  });
+
+  it.effect("disables them while the sheet closes", () => {
+    expect(isPairingPathToggleDisabled({ pending: null, closing: true })).toBe(true);
+    return Effect.void;
+  });
+
+  it.effect("enables them once the pairing failed or was cancelled", () => {
+    expect(isPairingPathToggleDisabled({ pending: null, closing: false })).toBe(false);
     return Effect.void;
   });
 });

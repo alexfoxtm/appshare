@@ -522,6 +522,21 @@ it("lists the Mac’s windows and narrows them by app and search", async () => {
   expect(ui.button("Safari, Pull request #294")).not.toBeNull();
 });
 
+it("draws every window filter chip at the 44 pt target and keeps the pick marked", async () => {
+  await using ui = await renderStage();
+  for (const label of ["All, 4", "Safari, 2", "Xcode, 2"]) {
+    const chip = ui.button(label)!;
+    expect(chip.getAttribute("data-class")).toContain("min-h-[44px]");
+    expect(chip.getAttribute("aria-selected")).toBe(label === "All, 4" ? "true" : "false");
+  }
+
+  await ui.press("Safari, 2");
+  expect(ui.button("Safari, 2")?.getAttribute("aria-selected")).toBe("true");
+  expect(ui.button("All, 4")?.getAttribute("aria-selected")).toBe("false");
+  // The narrowed list still names the pick, so the switch shows what it chose.
+  expect(ui.text()).toContain("2 of 4 windows");
+});
+
 it("names the Mac and says Connected only while it is", async () => {
   await using ui = await renderStage();
   expect(ui.text()).toContain("Studio · Connected · 4 windows");

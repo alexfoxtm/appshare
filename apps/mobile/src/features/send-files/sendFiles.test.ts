@@ -259,6 +259,19 @@ describe("announcements as data", () => {
     expect(view(model).announcement).toBe("Not enough free space on Studio.");
   });
 
+  test("a rate-limited Mac says to wait and try again", () => {
+    const model = receive(
+      createSendFilesModel(OWNER),
+      event({ items: [item({ id: "a" })], stop: "rate-limited" }),
+    );
+    const shown = view(model);
+    expect(model.announcement).toEqual({ kind: "refusal", stop: "rate-limited" });
+    expect(shown.sentence).toBe(
+      "Studio is receiving files too quickly. Wait a moment, then try again.",
+    );
+    expect(shown.announcement).toBe(shown.sentence);
+  });
+
   test("clearing removes it", () => {
     const model = receive(createSendFilesModel(OWNER), event({ stop: "no-room" }));
     expect(clearSendFilesAnnouncement(model).announcement).toBeNull();

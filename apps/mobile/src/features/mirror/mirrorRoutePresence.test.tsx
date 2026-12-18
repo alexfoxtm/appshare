@@ -1,7 +1,8 @@
 /**
  * The route's app-state wiring: one foreground interruption keeps the Mirror
- * stage (and so its authorized session) mounted, while a real background or a
- * navigation blur still retires it exactly as before.
+ * stage (and so its authorized session) mounted. On iOS a real background or a
+ * navigation blur retires it; on Android a pause keeps it until the Activity
+ * stop.
  */
 
 import { act, createElement } from "react";
@@ -10,7 +11,9 @@ import { expect, it, vi } from "vite-plus/test";
 
 const state = vi.hoisted(() => ({
   appState: "active" as string,
+  platform: "ios" as string,
   appListeners: new Set<(state: string) => void>(),
+  activityListeners: new Set<() => void>(),
   navListeners: {} as Record<string, Set<() => void>>,
   mirrorAvailable: true,
   stageProps: null as null | {
@@ -49,6 +52,11 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("react-native", () => ({
   View: (props: { children?: unknown }) => props.children as never,
   ActivityIndicator: () => null,
+  Platform: {
+    get OS() {
+      return state.platform;
+    },
+  },
   AppState: {
     get currentState() {
       return state.appState;
@@ -61,6 +69,13 @@ vi.mock("react-native", () => ({
 }));
 
 vi.mock("../../../modules/appshare-mirror/src/index.ts", () => ({
+  getAppShareMirror: () => ({
+    addListener: (event: string, listener: () => void) => {
+      if (event !== "onActivityStopped") return { remove: () => {} };
+      state.activityListeners.add(listener);
+      return { remove: () => state.activityListeners.delete(listener) };
+    },
+  }),
   isHomeMirrorAvailable: async () => state.mirrorAvailable,
 }));
 vi.mock("../connection/savedMacs", () => ({ consumeView: () => true }));
@@ -215,5 +230,75 @@ it("states why Mirror is unavailable and offers only Back", async () => {
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the stage through an Android pause and retires on the Activity stop", async () => {
+  state.platform = "android";
+  state.appState = "active";
+  state.appListeners.clear();
+  state.activityListeners.clear();
+  state.navListeners = {};
+  state.mirrorAvailable = true;
+  state.stageProps = null;
+  state.mounts = 0;
+  state.unmounts = 0;
+  const document = { nodeType: 9, addEventListener() {}, removeEventListener() {} };
+  const container = {
+    nodeType: 1,
+    tagName: "DIV",
+    namespaceURI: "http://www.w3.org/1999/xhtml",
+    ownerDocument: document,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  vi.stubGlobal("document", document);
+  vi.stubGlobal("window", { document, HTMLIFrameElement: EventTarget });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(container as unknown as HTMLElement);
+
+  try {
+    const { MirrorRouteScreen } = await import("./MirrorRouteScreen");
+    await act(async () => {
+      root.render(
+        createElement(MirrorRouteScreen, {
+          route: {
+            name: "Mirror",
+            key: "mirror-android",
+            params: { selection: { macId: "mac-1", revision: "r1" } },
+          },
+        } as never),
+      );
+    });
+    const props = state.stageProps;
+    if (props === null) throw new Error("MirrorStage never mounted");
+    expect(props.active).toBe(true);
+    expect(props.foreground).toBe(true);
+
+    const retire = vi.fn();
+    props.subscribeToRouteInactive(retire);
+
+    // A pause (split screen, pop-up, the shade): Android reports `background`
+    // while the window stays visible, so the stage and session stay.
+    state.appState = "background";
+    await act(async () => {
+      for (const listener of state.appListeners) listener("background");
+    });
+    expect(state.stageProps?.active).toBe(true);
+    expect(state.stageProps?.foreground).toBe(true);
+    expect(retire).not.toHaveBeenCalled();
+    expect(state.unmounts).toBe(0);
+
+    // The Activity stop is the real leave: the route un-admits and the stage
+    // (with its authorized session) unmounts.
+    await act(async () => {
+      for (const listener of state.activityListeners) listener();
+    });
+    expect(retire).toHaveBeenCalledOnce();
+    expect(state.unmounts).toBe(1);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    state.platform = "ios";
   }
 });

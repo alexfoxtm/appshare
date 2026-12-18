@@ -1,8 +1,8 @@
 /**
- * What one app-state change means for a live Mirror route: `inactive` is a
- * foreground interruption (panel, Control Centre, switcher preview), so the
- * session stays but nothing may act; `background` is a real leave and still
- * ends it, exactly as the native admission deliberately does.
+ * What one app-state change means for a live Mirror route.
+ * iOS: `inactive` keeps the session, `background` leaves.
+ * Android reports `background` on a mere pause (split screen, pop-up, the
+ * shade), so it keeps the route until the native `onActivityStopped`.
  */
 export type MirrorPresence = {
   /** The person can see and operate the mirror right now. */
@@ -14,16 +14,28 @@ export type MirrorPresence = {
 export function mirrorPresence(
   appState: string | null | undefined,
   focused: boolean,
+  platform: string,
 ): MirrorPresence {
+  const leaving = retiresMirrorOnAppState(appState, platform);
+  // Android's `background` is a pause while the window stays visible; the
+  // unfocused window cannot receive touches, so keeping the UI live is safe
+  // and is what keeps the sheet, the dialogs and the picture on screen.
+  const paused = !leaving && appState === "background";
   return {
-    interactive: focused && appState === "active",
-    // `unknown` is the brief Android start-up value; only a real background
-    // ends the session. `extension` is not a Mirror host state at all.
-    foreground: focused && appState !== "background" && appState !== "extension",
+    interactive: focused && !leaving && (appState === "active" || paused),
+    // `unknown` is the brief Android start-up value; only a real leave ends
+    // the session. `extension` is not a Mirror host state at all.
+    foreground: focused && !leaving,
   };
 }
 
 /** Whether this app-state change still ends the route (the deliberate path). */
-export function retiresMirrorOnAppState(appState: string | null | undefined): boolean {
-  return appState === "background" || appState === "extension";
+export function retiresMirrorOnAppState(
+  appState: string | null | undefined,
+  platform: string,
+): boolean {
+  if (appState === "extension") return true;
+  // Android's stop is reported by the native module, not by AppState.
+  if (platform === "android") return false;
+  return appState === "background";
 }

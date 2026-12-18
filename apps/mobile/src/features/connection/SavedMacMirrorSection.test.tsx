@@ -286,8 +286,20 @@ vi.mock("../../components/ui/AppSymbol", () => ({
 vi.mock("../../components/ui/AppText", async () => {
   const React = await import("react");
   return {
-    AppText: (props: { readonly children?: React.ReactNode }) =>
-      React.createElement("span", null, props.children),
+    AppText: (props: {
+      readonly children?: React.ReactNode;
+      readonly numberOfLines?: number;
+      readonly allowFontScaling?: boolean;
+    }) =>
+      React.createElement(
+        "span",
+        {
+          // Exposed so a test can see a line clamp without a real text layout.
+          "data-number-of-lines": props.numberOfLines,
+          "data-allow-font-scaling": props.allowFontScaling,
+        },
+        props.children,
+      ),
   };
 });
 vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
@@ -1103,6 +1115,35 @@ it("keeps duplicate Mac ordinals visible and stable across layout, tabs and type
   expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
     selection: expect.objectContaining({ macId: longB.macId, intent: "window" }),
   });
+});
+
+it("wraps a grid tile's name and status at accessibility type instead of clamping them", async () => {
+  const spanByText = (container: HTMLElement, text: string) =>
+    [...container.querySelectorAll("span")].find((span) => span.textContent === text) ?? null;
+
+  harness.rows = [longA];
+  harness.dimensions.fontScale = 3.1;
+  using ax = await setup({ layout: "grid" });
+  const axName = spanByText(ax.container, longName);
+  const axStatus = spanByText(ax.container, "Saved on this device");
+  expect(axName).not.toBeNull();
+  expect(axStatus).not.toBeNull();
+  // No line clamp and no opt-out of the system text size: the full name wraps.
+  expect(axName!.hasAttribute("data-number-of-lines")).toBe(false);
+  expect(axStatus!.hasAttribute("data-number-of-lines")).toBe(false);
+  expect(axName!.getAttribute("data-allow-font-scaling")).not.toBe("false");
+  // The spoken label is the row's, unchanged.
+  expect(ax.labelled(`Start screen mirror · ${longName}`)).not.toBeNull();
+
+  // The default size keeps the tile's two-line name.
+  harness.dimensions.fontScale = 1;
+  using normal = await setup({ layout: "grid" });
+  expect(spanByText(normal.container, longName)?.getAttribute("data-number-of-lines")).toBe("2");
+
+  // List rows keep their own clamps at the same accessibility size.
+  harness.dimensions.fontScale = 3.1;
+  using list = await setup({ layout: "list" });
+  expect(spanByText(list.container, longName)?.getAttribute("data-number-of-lines")).toBe("2");
 });
 
 it("keeps a filtered duplicate's stale press fenced and the survivor's ordinal", async () => {
