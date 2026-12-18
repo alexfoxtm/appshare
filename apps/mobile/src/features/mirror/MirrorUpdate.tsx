@@ -136,7 +136,6 @@ export function MirrorUpdate(props: {
   readonly hidden: boolean;
   readonly picture: MirrorRect;
   readonly padding: MirrorPanelPadding;
-  readonly zoom: MirrorRect | null;
   readonly bottom: number;
   readonly fontScale: number;
   /** Short label for the settled chip; null keeps the notice a full banner. */
@@ -144,7 +143,7 @@ export function MirrorUpdate(props: {
   readonly safeTop?: number;
   readonly bar?: MirrorNoticeBar | null;
 }) {
-  const { picture, padding, zoom, hidden, update } = props;
+  const { picture, padding, hidden, update } = props;
   if (props.chip != null && update.kind === "control") {
     return (
       <ControlNotice
@@ -161,11 +160,8 @@ export function MirrorUpdate(props: {
   }
   const top = picture.y + padding.top;
   const bottom = Math.min(props.bottom, picture.y + picture.height - padding.bottom);
-  const zoomAtTop = zoom !== null && zoom.y < top + 24;
-  const start = zoomAtTop ? zoom.y + zoom.height : top;
-  const end = zoom && !zoomAtTop ? Math.min(bottom, zoom.y) : bottom;
-  const inset = end - start >= 64 ? 12 : 0;
-  const room = end - start - inset * 2;
+  const inset = bottom - top >= 64 ? 12 : 0;
+  const room = bottom - top - inset * 2;
   const compact = room < 20 * props.fontScale + 18;
   const lines = Math.floor((room - (compact ? 2 : 18)) / (20 * props.fontScale));
   return (
@@ -177,7 +173,7 @@ export function MirrorUpdate(props: {
       style={{
         position: "absolute",
         left: picture.x + padding.left + 12,
-        top: start + inset,
+        top: top + inset,
         width: Math.max(0, picture.width - padding.left - padding.right - 24),
         height: Math.max(0, room),
         opacity: hidden ? 0 : 1,

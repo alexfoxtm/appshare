@@ -148,6 +148,31 @@ describe("reserved bands and picture slot", () => {
     expect(chrome.content.width).toBe(900);
   });
 
+  test("Duo portrait keeps the Keyboard toggle in the bar, never beside the key strip", () => {
+    const window = { width: 900, height: 1350 };
+    const safeArea = { top: 32, bottom: 20, left: 0, right: 0 };
+    for (const keys of [{ keyboardReservedHeight: 300 }, { keysOpen: true }]) {
+      const chrome = deriveMirrorChrome(
+        base({
+          platform: "ios",
+          duo: true,
+          window,
+          safeArea,
+          hinge: verticalHinge(446, 1350),
+          ...keys,
+        }),
+      );
+      expect(chrome.device).toBe("duo");
+      expect(chrome.keysStrip).not.toBeNull();
+      // The bar owns the one toggle, and its slot sits inside the bar.
+      expect(chrome.keyboardInTopBar).toBe(true);
+      expect(chrome.keyboardButton).not.toBeNull();
+      expect(overlap(chrome.keyboardButton!, chrome.topBar!)).toBe(true);
+      // Nothing round floats at the strip's end.
+      expect(overlap(chrome.keyboardButton!, chrome.keysStrip!)).toBe(false);
+    }
+  });
+
   test("Duo landscape: the system bar's column is its own safe inset, picture up to it", () => {
     const window = { width: 1350, height: 900 };
     const safeArea = { top: 32, bottom: 20, left: 0, right: 56 };

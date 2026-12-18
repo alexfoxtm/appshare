@@ -160,6 +160,7 @@ function baseProps(extra: Partial<MenuProps> = {}): MenuProps {
     input: { mode: "touchpad", enabled: true, onChange: noop },
     scaling: {
       mode: "fit",
+      scale: 1,
       fitLabel: "Fit screen",
       fillDisabled: false,
       enabled: true,

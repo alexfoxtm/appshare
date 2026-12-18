@@ -421,7 +421,13 @@ export function MirrorTopBar(
       {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
       {props.keyboard !== null ? (
         <RoundButton
-          label={props.keyboard.checked ? gt`Hide keyboard` : gt`Show keyboard`}
+          label={
+            props.keyboard.keysOnly === true
+              ? gt`Close keys`
+              : props.keyboard.checked
+                ? gt`Hide keyboard`
+                : gt`Show keyboard`
+          }
           icon={
             props.keyboard.checked
               ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }

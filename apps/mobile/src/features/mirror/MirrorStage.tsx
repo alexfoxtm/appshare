@@ -35,6 +35,7 @@ import Constants from "expo-constants";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObserver";
+import { useAndroidWindowInsets } from "../../native/AndroidWindowInsets";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { mirrorFrameRateCap } from "../../lib/mirrorFrameRate";
@@ -156,13 +157,12 @@ import { FoldFadeView, useFoldTransition } from "./useFoldTransition";
 import { useMirrorPosture } from "./useMirrorPosture";
 import { useMirrorZoomAccess } from "./mirrorZoomAccess.ts";
 import { MirrorSystemBar } from "./MirrorSystemBar";
-import { MirrorZoomChip } from "./MirrorZoomChip";
 import { MirrorUpdate, useMirrorUpdate } from "./MirrorUpdate";
-import { deriveZoomChipRect } from "./mirrorZoomChipLayout.ts";
 import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
 import { useMirrorKeepAwake } from "./mirrorKeepAwake";
 import { mirrorFillBounds, mirrorGeometryKey, mirrorPictureRect } from "./mirrorImmersive.ts";
+import { mirrorInsetSources, resolveMirrorInsetPlan } from "./mirrorInsets.ts";
 import { useMirrorImmersiveStatusBar, useMirrorInsetHold } from "./useMirrorImmersive";
 
 /** How long a claimed IME hide gets to move the observed geometry. */
@@ -354,6 +354,18 @@ export function MirrorStage(props: {
   // A zero-height keyboard (hardware keyboard, empty accessory bar) needs no
   // rail pinned and blocks no tuck, so the accepted height is the visibility.
   const keyboardVisible = keyboardHeight > 0;
+  const androidWindowInsets = useAndroidWindowInsets();
+  // The window's sources, resolved edge by edge: the cutout stays on the side
+  // it sits on and the IME only raises the bottom. Without a native split
+  // report the merged safe-area hook is the bars.
+  const insetPlan = resolveMirrorInsetPlan({
+    windowHeight: height,
+    ...mirrorInsetSources({
+      native: androidWindowInsets.insets,
+      safeArea,
+      keyboardHeight: keyboardReservedHeight,
+    }),
+  });
   const readerEnabled = useScreenReaderEnabled();
   const screenReader = readerEnabled === true;
   const localNetworkAccess = useLocalNetworkAccess();
@@ -421,7 +433,7 @@ export function MirrorStage(props: {
   // hidden fact.
   const insetHold = useMirrorInsetHold({
     geometry: mirrorGeometryKey({ width, height, hinge }),
-    insets: safeArea,
+    insets: insetPlan.safeArea,
     metrics: reportedMetrics,
     barsHidden,
   });
@@ -1184,17 +1196,6 @@ export function MirrorStage(props: {
   // Menus and dialogs leave it hidden, so the bar never blinks over a live picture.
   useMirrorImmersiveStatusBar(barsHidden);
   const controlsColumn = railChrome.vertical;
-  // The chip rides the picture slot's first free corner: the slot already
-  // clears the rail, bars and key row, and the planner adds the deck and fold.
-  const zoomChipRect =
-    // Below 1.05 it would read 1.0× while offering to fit.
-    showPicture && !chromeTucked && !waitingForWindow && !dropdownOpen && zoom.scale >= 1.05
-      ? deriveZoomChipRect({
-          picture: pictureRect,
-          hinge,
-          avoid: trackpadDeck !== null ? [trackpadDeck] : [],
-        })
-      : null;
 
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
   // A Galaxy fold page holds the controls: tucking would hand the crease to the picture.
@@ -2129,7 +2130,7 @@ export function MirrorStage(props: {
                     helpVisible={helpButtonVisible}
                     helpOpen={helpOpen}
                     overflowOpen={overflowOpen}
-                    keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
+                    keyboard={railChrome.keyboardInTopBar ? railKeyboard : null}
                     inputMode={inputButtonVisible ? (inputModeControl ?? null) : null}
                     microphone={microphone}
                   />
@@ -2167,14 +2168,6 @@ export function MirrorStage(props: {
             />
           ) : null}
 
-          {zoomChipRect !== null ? (
-            <MirrorZoomChip
-              rect={zoomChipRect}
-              scale={zoom.scale}
-              onFit={() => selectZoomMode("fit")}
-            />
-          ) : null}
-
           {railChrome.keysStrip !== null && !textSelecting ? (
             <MirrorRegion region="modifierKeys">
               <MirrorKeyStrip
@@ -2182,7 +2175,7 @@ export function MirrorStage(props: {
                 disabled={keyRow?.disabled ?? true}
                 onPress={keyRow?.onPress ?? (() => {})}
                 screenReader={screenReader}
-                {...(railChrome.vertical
+                {...(railChrome.vertical || railChrome.keyboardInTopBar
                   ? {}
                   : {
                       onHide: closeKeys,
@@ -2241,6 +2234,7 @@ export function MirrorStage(props: {
               }
               scaling={{
                 mode: zoom.mode,
+                scale: zoom.scale,
                 fitLabel: zoom.fitLabel,
                 fillDisabled: !zoom.fillAvailable,
                 enabled: zoom.available,
@@ -2380,7 +2374,6 @@ export function MirrorStage(props: {
               inputDeck: trackpadDeck,
               rail: null,
             })}
-            zoom={zoomChipRect}
             bottom={height}
             chip={update.kind === "control" ? controlChip : null}
             safeTop={insets.top}
@@ -2666,6 +2659,7 @@ export function MirrorStage(props: {
       <View collapsable={false} pointerEvents="none" className="absolute inset-0">
         <NativeLayoutObserver onChange={setLocalMetrics} />
         <AndroidHingeObserver onChange={(next) => setAndroidHinge(next)} />
+        {androidWindowInsets.observer}
       </View>
     </View>
   );

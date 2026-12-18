@@ -6,6 +6,7 @@
  */
 
 import { MIRROR_DOCKED_TOP_PAD } from "./mirrorCapsuleMetrics.ts";
+import { resolvedKeyboardTop } from "./mirrorInsets.ts";
 import { bookControlsSide, type MirrorHinge, type MirrorRect } from "./mirrorLayout.ts";
 import { deriveWindowSizeClass } from "../../lib/window-size-class";
 import type { DuoRailRegion } from "../../lib/duoRail.ts";
@@ -395,7 +396,11 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const android = input.platform === "android";
   const sizeClass = deriveWindowSizeClass({ width: w, height: h });
   const keyboard = clampNonNegative(input.keyboardReservedHeight);
-  const keyboardTop = h - Math.max(keyboard, safe.bottom);
+  const keyboardTop = resolvedKeyboardTop({
+    windowHeight: h,
+    safeArea: safe,
+    keyboardHeight: keyboard,
+  });
   const verticalBarEdge = input.metrics?.verticalBarEdge ?? "none";
 
   if (!android && mirrorBarPlacement({ verticalBarEdge }) === "verticalBar") {
@@ -440,7 +445,14 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     const keyStripHeight = android ? 48 : 44;
     const stripWidth = Math.max(0, contentRight - contentLeft);
     let keysStrip: MirrorRect | null = null;
-    let contentBottom = Math.min(h - bottom, h - keyboard, hingeTop ?? Number.POSITIVE_INFINITY);
+    let contentBottom = Math.min(
+      resolvedKeyboardTop({
+        windowHeight: h,
+        safeArea: { top: 0, right: 0, bottom, left: 0 },
+        keyboardHeight: keyboard,
+      }),
+      hingeTop ?? Number.POSITIVE_INFINITY,
+    );
     if (keyboard > 0) {
       const stripY = h - Math.max(keyboard, bottom) - keyStripHeight;
       if (stripY >= top) {
@@ -537,6 +549,9 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   /** The keyboard button is drawn, and whether the top bar owns it. */
   let keyboardDrawn = true;
   let keyboardInTopBar = false;
+  // The Duo keeps the keyboard toggle in its bar: the accessory row beside the
+  // fold holds keys only, so no round button floats at its end.
+  const barKeepsKeyboard = device === "duo";
   if (keyboard > 0) {
     // The single-row accessory strip docks immediately above the IME; the
     // resting corner button moves into it (never duplicates). When the IME
@@ -552,8 +567,10 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
         height: keyStripHeight,
       };
       bottomCeiling = stripY - CHROME_GAP;
-      // The strip's pinned hide button is the one Hide action.
-      keyboardDrawn = false;
+      // The strip's pinned hide button is the one Hide action, except on the
+      // Duo where the bar keeps the toggle and the strip stays keys-only.
+      if (barKeepsKeyboard) keyboardInTopBar = true;
+      else keyboardDrawn = false;
     } else {
       bottomCeiling = Math.max(topFloor, keyboardTop);
       keyboardInTopBar = true;
@@ -573,8 +590,10 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
           };
     keysStrip = keysBand;
     bottomCeiling = keysBand.y - CHROME_GAP;
-    // The strip's pinned close button owns the action.
-    keyboardDrawn = false;
+    // The strip's pinned close button owns the action, except on the Duo
+    // where the bar's toggle closes the row.
+    if (barKeepsKeyboard) keyboardInTopBar = true;
+    else keyboardDrawn = false;
   } else {
     bottomCeiling = cornerBand === 0 ? h - safe.bottom : bottomBand.y - CHROME_GAP;
     // Short landscape folds the button into the top bar's right group.
@@ -683,7 +702,7 @@ function deriveGalaxyFoldChrome(
   const safe = input.safeArea;
   const keyboard = clampNonNegative(input.keyboardReservedHeight);
   const right = w - safe.right;
-  const floor = Math.min(h - safe.bottom, h - keyboard);
+  const floor = resolvedKeyboardTop({ windowHeight: h, safeArea: safe, keyboardHeight: keyboard });
   if (hinge.orientation === "horizontal") {
     const creaseTop = hinge.rect.y - HINGE_CLEARANCE;
     const creaseBottom = hinge.rect.y + hinge.rect.height + HINGE_CLEARANCE;
