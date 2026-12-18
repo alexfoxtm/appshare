@@ -21,4 +21,8 @@ check(!PairingKeyboardRoom.givesRoom(isPhone: false, editing: true)
       && PairingKeyboardRoom.cardRoom(visibleHeight: visible, footer: 96, reservesFooter: true) == visible - 96,
       "an iPad editing, or nothing focused: the footer is kept and the card is 96 pt shorter")
 
+// No room: an iPad with no field focused keeps the footer too; no keyboard room is given.
+check(!PairingKeyboardRoom.givesRoom(isPhone: false, editing: false),
+      "an iPad not editing: no keyboard room is given")
+
 if failures > 0 { exit(1) }
