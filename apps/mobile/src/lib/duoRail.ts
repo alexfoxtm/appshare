@@ -435,6 +435,26 @@ interface Candidate {
  * which targets fit inside it. A band that cannot host a target falls back to
  * one B-wide panel against the usable edge rather than a second rail.
  */
+/**
+ * A relocated panel grown to the owner's edge so no strip of the content shows
+ * between it and the hardware. It stays put when a reserved frame lies in the
+ * span it would cover, so it never paints across a hinge or division.
+ */
+function extendToEdge(
+  panel: DuoRailRect,
+  edge: DuoRailEdge,
+  ownerWidth: number,
+  regions: ReadonlyArray<DuoRailRegion>,
+): DuoRailRect {
+  const from = edge === "left" ? 0 : panel.x + panel.width;
+  const to = edge === "left" ? panel.x : ownerWidth;
+  if (to - from <= 0) return panel;
+  if (regions.some((region) => region.x < to && region.x + region.width > from)) return panel;
+  return edge === "left"
+    ? { ...panel, x: 0, width: panel.x + panel.width }
+    : { ...panel, width: ownerWidth - panel.x };
+}
+
 export function resolveDuoRail(input: DuoRailInput): DuoRailLayout {
   const width = clampNonNegative(input.metrics.width);
   const height = clampNonNegative(input.metrics.height);
@@ -597,10 +617,14 @@ export function resolveDuoRail(input: DuoRailInput): DuoRailLayout {
     width: relocateWidth,
     height,
   };
-  const panel: DuoRailRect = resolved?.panel ?? fallbackPanel;
+  const placed: DuoRailRect = resolved?.panel ?? fallbackPanel;
   const center =
     resolved?.center ??
-    Math.min(Math.max(panel.x + panel.width / 2, hitLeft), Math.max(hitLeft, hitRight));
+    Math.min(Math.max(placed.x + placed.width / 2, hitLeft), Math.max(hitLeft, hitRight));
+  // The controls may sit inward of the system's band, but the panel never
+  // leaves a gap to the hardware edge: it paints on to the owner's edge, and
+  // the lane padding keeps the controls on their confirmed axis.
+  const panel = extendToEdge(placed, edge, width, regions);
   const chosen = resolved?.attempt.chosen ?? null;
   const footerInScroll = resolved?.attempt.footerInScroll ?? hasFooter;
 
@@ -637,7 +661,7 @@ export function resolveDuoRail(input: DuoRailInput): DuoRailLayout {
     edge,
     width: bandWidth,
     panel,
-    axisX: panel.x + panel.width / 2,
+    axisX: placed.x + placed.width / 2,
     centerX: center,
     contentLeft: edge === "left" ? panel.x + panel.width : 0,
     contentRight: edge === "left" ? width : panel.x,

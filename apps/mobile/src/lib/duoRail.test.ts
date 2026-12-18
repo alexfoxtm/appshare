@@ -130,7 +130,10 @@ test("one right band: R = max(56, safe right), targets on its axis, capsule clea
   const barRight = resolve({
     metrics: { rightBarInsets: { top: 60, right: 84, bottom: 0, left: 0 } },
   });
-  expect(barRight.panel).toEqual({ x: 811, y: 0, width: 56, height: 669 });
+  // The controls sit against the bar's limit, but the panel paints on to the
+  // owner's right edge: no strip of content between it and the hardware.
+  expect(barRight.panel).toEqual({ x: 811, y: 0, width: 140, height: 669 });
+  expect(barRight.panel.x + barRight.panel.width).toBe(951);
   expect(barRight.axisX).toBe(839);
   expect(barRight.contentReservation).toBe(140);
   expect(barRight.first).toEqual({ x: 817, y: 62, width: 44, height: 44 });
@@ -396,4 +399,43 @@ test("the drawn lane sits on the resolved target, on every owner width", () => {
       expect(layout.first.x + layout.first.width / 2).toBe(layout.centerX);
     }
   }
+});
+
+test("a fallback panel reaches the owner edge unless a reserved frame is in the way", () => {
+  const bar = { top: 60, right: 84, bottom: 0, left: 0 };
+  const flush = resolve({ metrics: { rightBarInsets: bar } });
+  expect(flush.fallback).toBe(true);
+  expect(flush.panel.x + flush.panel.width).toBe(951);
+  expect(flush.contentRight).toBe(flush.panel.x);
+  // The controls stay inside the legal hit limit, so the grown panel never
+  // pulls them under the system band.
+  expect(flush.first.x + flush.first.width + 2).toBeLessThanOrEqual(951 - 84);
+  const lane = duoRailLanePadding(flush);
+  expect(lane.paddingLeft + lane.paddingRight).toBeGreaterThan(0);
+  expect(duoRailPanelStyle(flush).width).toBe(flush.panel.width);
+
+  // A division inside the span the panel would cover keeps it where it was.
+  const blocked = resolve({
+    metrics: {
+      rightBarInsets: bar,
+      reservedRegions: [{ kind: "division", x: 870, y: 0, width: 10, height: 669 }],
+    },
+  });
+  expect(blocked.panel.x + blocked.panel.width).toBeLessThan(951);
+
+  // A band that fits stays exactly the flush band.
+  const band = resolve({});
+  expect(band.fallback).toBe(false);
+  expect(band.panel.x + band.panel.width).toBe(951);
+
+  // On the left edge the panel grows to x = 0.
+  const left = resolve({
+    edge: "left",
+    metrics: {
+      safeArea: { top: 0, right: 0, bottom: 34, left: 84 },
+      rightBarInsets: { top: 60, right: 0, bottom: 0, left: 84 },
+    },
+  });
+  expect(left.panel.x).toBe(0);
+  expect(left.contentLeft).toBe(left.panel.x + left.panel.width);
 });
