@@ -161,6 +161,7 @@ session_sources() {
     MirrorAudioEngine.swift \
     MirrorHostSettings.swift \
     MirrorSession.swift \
+    MirrorInstalledOpen.swift \
     MirrorPinch.swift \
     MirrorInputMode.swift \
     MirrorSpaces.swift \
@@ -238,6 +239,9 @@ probe_sources() {
       ;;
     MirrorGeometryProbe)
       printf '%s\n' MirrorGeometry.swift
+      ;;
+    MirrorZoomProbe)
+      printf '%s\n' MirrorGeometry.swift MirrorZoomAnimation.swift
       ;;
     MirrorPinchGestureProbe|MirrorPinchTransformProbe|MirrorBaseScaleProbe|MirrorFocalProbe|MirrorPinchTraceProbe|MirrorDoubleTapProbe|MirrorLiftAskProbe)
       printf '%s\n' MirrorGeometry.swift MirrorPinch.swift

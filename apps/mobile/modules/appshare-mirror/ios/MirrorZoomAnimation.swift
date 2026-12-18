@@ -58,4 +58,18 @@ struct MirrorZoomAnimation {
   func isFinished(at elapsedMs: Int64) -> Bool {
     elapsedMs >= durationMs
   }
+
+  /// The run for one command, or nil when the target is applied once: an
+  /// explicit false, Reduce Motion, or a target the drawing already has.
+  /// The view applies the target in one step in those cases, exactly as the
+  /// last frame would have.
+  static func plan(
+    animated: Bool, reduceMotion: Bool, start: Frame, target: Frame,
+    anchor: MirrorGeometry.Point, pane: MirrorGeometry.Size, fitted: MirrorGeometry.Size,
+    ceiling: Double
+  ) -> MirrorZoomAnimation? {
+    guard animated, !reduceMotion, start != target else { return nil }
+    return MirrorZoomAnimation(
+      start: start, target: target, anchor: anchor, pane: pane, fitted: fitted, ceiling: ceiling)
+  }
 }

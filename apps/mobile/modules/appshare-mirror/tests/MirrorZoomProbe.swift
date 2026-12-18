@@ -28,11 +28,12 @@ private struct MirrorZoomProbe {
     aZoomOutKeepsTheAnchor()
     aFitToFillRunDrawsTheGrowingRectangle()
     aCancelledFillMapsTheTouchThroughTheDrawnRect()
+    oneStepCommandsPlanNoFrames()
     theViewCancelsOnACommandOrTouch()
     print(
       "PASS mirror zoom animation: under 300 ms, at least four 60 Hz frames, "
         + "exact target, anchor held both ways, Fill drawn frame by frame, "
-        + "cancelled by a command or touch")
+        + "one step when motion is off, cancelled by a command or touch")
   }
 
   // MARK: - Expectations
@@ -75,6 +76,16 @@ private struct MirrorZoomProbe {
       zoom: start.zoom, pan: start.pan, pane: pane, fitted: fitted(), maxZoom: ceiling(),
       from: anchor, to: anchor, factor: zoom / start.zoom)
     return MirrorZoomAnimation.Frame(zoom: step.zoom, pan: step.pan)
+  }
+
+  /// What the view asks before it schedules a run: nil means apply once.
+  private static func plan(
+    animated: Bool = true, reduceMotion: Bool = false,
+    from start: MirrorZoomAnimation.Frame, to target: MirrorZoomAnimation.Frame
+  ) -> MirrorZoomAnimation? {
+    MirrorZoomAnimation.plan(
+      animated: animated, reduceMotion: reduceMotion, start: start, target: target,
+      anchor: anchor, pane: pane, fitted: fitted(), ceiling: ceiling())
   }
 
   private static func panePointOf(
@@ -266,6 +277,26 @@ private struct MirrorZoomProbe {
     expect(
       abs(shown.x - fraction.x) > 0.05,
       "the old cover drawing disagreed with the touch: \(shown.x) vs \(fraction.x)")
+  }
+
+  // MARK: - One step instead of frames
+
+  /// A command that must not animate applies its target once: an explicit
+  /// false, Reduce Motion, or a target the drawing already has. Nothing is
+  /// scheduled, and the one step is exactly the run's last frame.
+  private static func oneStepCommandsPlanNoFrames() {
+    let start = MirrorZoomAnimation.Frame(zoom: 1, pan: .zero)
+    let target = resolved(zoom: 3, from: start)
+    expect(plan(animated: false, from: start, to: target) == nil, "animated false applies once")
+    expect(
+      plan(animated: true, reduceMotion: true, from: start, to: target) == nil,
+      "Reduce Motion applies once")
+    expect(plan(from: target, to: target) == nil, "a command already at its target applies once")
+    let animation = plan(from: start, to: target)
+    expect(animation != nil, "motion allowed and a real change plans frames")
+    expect(
+      animation?.frame(at: MirrorZoomAnimation.durationMs) == target,
+      "the planned run ends on the one-step target")
   }
 
   // MARK: - The view wiring (source audit)

@@ -10,6 +10,7 @@ import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { cn } from "../../lib/cn";
+import { MOBILE_LIST_TEXT_COLUMN } from "../../lib/designTokens";
 import { useNavigationContentClearance } from "../navigation/useNavigationContentClearance";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -74,9 +75,10 @@ export function SettingsAppearanceRouteScreen() {
           <SettingsSection>
             <View
               className={cn(
-                "flex-wrap gap-2 px-4 py-3",
+                "flex-wrap gap-2 py-3",
                 stacked ? "flex-col items-stretch" : "flex-row items-center justify-between",
               )}
+              style={MOBILE_LIST_TEXT_COLUMN.style}
             >
               <AppText
                 accessibilityRole="alert"

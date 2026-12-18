@@ -64,7 +64,7 @@ class LanBrowseSeamTest {
 
     assertTrue(browse.onFound(generation, foundOnly))
     assertTrue(registrations.retire("Studio") === first)
-    assertEquals(1_000L, budget.claim(hasSavedOwner = true))
+    assertEquals(1_000L, budget.claim(canRetry = true))
     assertTrue(!registrations.hasCapacity)
     assertTrue(browse.snapshotPairedCandidates(listOf(macA)).isEmpty())
 
@@ -77,16 +77,16 @@ class LanBrowseSeamTest {
     assertEquals(macA.macID, browse.snapshotPairedCandidates(listOf(macA)).single().macID)
   }
 
-  @Test fun retryBudgetRejectsDuplicatesAndRequiresSavedOwners() {
+  @Test fun retryBudgetBacksOffWithoutGivingUpAndRequiresAnOwner() {
     val budget = LanNsdRetryBudget()
-    assertNull(budget.claim(hasSavedOwner = false))
+    assertNull(budget.claim(canRetry = false))
     assertTrue(!budget.isRetry)
-    assertEquals(1_000L, budget.claim(hasSavedOwner = true))
-    assertNull(budget.claim(hasSavedOwner = true))
-    assertNull(budget.claim(hasSavedOwner = true))
+    val delays = List(7) { budget.claim(canRetry = true) }
+    assertEquals(listOf(1_000L, 2_000L, 4_000L, 8_000L, 8_000L, 8_000L, 8_000L), delays)
+    assertTrue(budget.isRetry)
     budget.reset()
     assertEquals(5_000L, budget.timeoutMillis)
-    assertEquals(1_000L, budget.claim(hasSavedOwner = true))
+    assertEquals(1_000L, budget.claim(canRetry = true))
   }
 
   private val pinA = ByteArray(32) { (it + 1).toByte() }

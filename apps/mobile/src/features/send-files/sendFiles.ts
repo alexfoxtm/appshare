@@ -266,6 +266,7 @@ function isRefusal(stop: SendStop): boolean {
     stop === "no-room" ||
     stop === "cant-save" ||
     stop === "busy" ||
+    stop === "rate-limited" ||
     stop === "stopped-on-mac"
   );
 }
@@ -510,6 +511,8 @@ const STOP_SENTENCES: Record<SendStop, (macName: string) => string> = {
   "no-room": (macName) => m(msg`Not enough free space on ${{ macName }}.`),
   "cant-save": (macName) => m(msg`${{ macName }} can't save to the chosen folder.`),
   busy: (macName) => m(msg`${{ macName }} is receiving another file. Try again when it's done.`),
+  "rate-limited": (macName) =>
+    m(msg`${{ macName }} is receiving files too quickly. Wait a moment, then try again.`),
   background: () => m(msg`Sending stopped when you left AppShare.`),
 };
 

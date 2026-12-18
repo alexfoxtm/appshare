@@ -16,9 +16,13 @@ export function SettingsRow(props: {
   readonly interactionClassName?: string;
   readonly label: string;
   readonly value?: string;
-  readonly valuePosition?: "below" | "trailing";
+  /** Whether a value wraps under the label or stays one truncated line. */
+  readonly valueLayout?: "wrap" | "truncate";
   readonly target?: SettingsPageTarget;
   readonly onPress?: () => void;
+  /** `onDark` keeps the row readable inside the always-dark Mirror chrome. */
+  readonly tone?: "default" | "onDark";
+  readonly accessibilityHint?: string;
 }) {
   const navigation = useNavigation();
   const { fontScale } = useWindowDimensions();
@@ -26,14 +30,12 @@ export function SettingsRow(props: {
   // The Settings list opens pages in place of the detail column; a page's own rows push below.
   const routeName = useRoute().name;
   const inList = ["Home", "Settings"].includes(routeName);
-  const valueBelow =
-    props.valuePosition === "below" ||
-    (props.valuePosition === undefined && Platform.OS === "android");
+  const valueLayout = props.valueLayout ?? (Platform.OS === "android" ? "wrap" : "truncate");
   const content = {
     icon: fontScale >= 2 ? undefined : props.icon,
     label: props.label,
-    description: valueBelow ? props.value : undefined,
-    detail: valueBelow ? undefined : props.value,
+    description: valueLayout === "wrap" ? props.value : undefined,
+    detail: valueLayout === "truncate" ? props.value : undefined,
     disabled: props.disabled,
   };
   const onPress = () => {
@@ -54,13 +56,23 @@ export function SettingsRow(props: {
         accessibilityState={{ disabled: Boolean(props.disabled), selected }}
         disabled={props.disabled}
         onPress={onPress}
-        className={cn("rounded-2xl", selected && "bg-thread-selected")}
+        className={cn(
+          "rounded-2xl",
+          props.tone === "onDark" && "bg-[#2C2C2E]",
+          selected && "bg-thread-selected",
+        )}
       >
-        <ListRowLayout {...content} />
+        <ListRowLayout {...content} tone={props.tone} />
       </RowPressable>
     );
   }
   return (
-    <ListRow {...content} onPress={onPress} interactionClassName={props.interactionClassName} />
+    <ListRow
+      {...content}
+      onPress={onPress}
+      interactionClassName={props.interactionClassName}
+      tone={props.tone}
+      accessibilityHint={props.accessibilityHint}
+    />
   );
 }
