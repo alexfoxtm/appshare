@@ -275,7 +275,7 @@ export function MirrorOverflowMenu(props: {
                   <MirrorMenuRow
                     key={feature}
                     icon={feature === "sound" ? "speaker.wave.2" : "mic"}
-                    title={feature === "sound" ? gt`Mac audio` : gt`Phone mic for Codex`}
+                    title={feature === "sound" ? gt`Mac audio` : gt`Use phone mic on the Mac`}
                     value={
                       status === "pending"
                         ? gt`Cancel request`
