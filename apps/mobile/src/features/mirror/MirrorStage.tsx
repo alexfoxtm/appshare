@@ -1224,7 +1224,10 @@ export function MirrorStage(props: {
     loading: session.loading,
     connection: session.connection,
     share: session.share,
-    error: showChrome || recovery !== null ? null : session.error,
+    // The update line carries the error whenever the sheets can draw, not
+    // only while the chrome can act: an inactive scene must keep the start
+    // title instead of surfacing a spent error as it.
+    error: chromeInForeground || recovery !== null ? null : session.error,
     foreignMac,
     closedReason: closedReasonText,
     shareEndedReason,
@@ -1590,8 +1593,10 @@ export function MirrorStage(props: {
     return () => cancelAnimationFrame(frame);
   }, [overflowOpen, pickerOpen, helpOpen]);
 
+  // The update line and the Display card's notice are sheets, not gestures:
+  // they keep their sentence through `inactive` and act on nothing.
   const actionLine =
-    showChrome && session.sources.deniedPermission !== "screenRecording"
+    chromeInForeground && session.sources.deniedPermission !== "screenRecording"
       ? // A person leaving owns no failure line; an explicit notice still shows.
         (notice ?? (session.leaving ? null : session.error))
       : null;

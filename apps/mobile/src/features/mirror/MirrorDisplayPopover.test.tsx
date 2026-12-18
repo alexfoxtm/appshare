@@ -1613,6 +1613,84 @@ it("keeps the native picture mounted through a foreground interruption", async (
   }
 });
 
+it("keeps the update line and its Display notice up through a foreground interruption", async () => {
+  await using ui = await openPopover();
+  await startSharedControl(ui);
+  await act(async () => ui.share({ ...sharing, displayId: "a" }));
+  await act(async () =>
+    ui.emit({ ...matchedControl, screen: { ...matchedControl.screen, currentDisplayId: "a" } }),
+  );
+  native.stopRouteControl.mockRejectedValueOnce({ code: "busy", message: "raw" });
+  const notice = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice"]');
+  await ui.press("Open display options");
+  await ui.press("Match this device");
+  await ui.dismissPicker();
+  expect(notice()?.textContent).toBe("The Mac is busy.");
+  try {
+    // Control Centre / the notification panel: the scene is inactive, but the
+    // update line is a sheet, so its sentence stays.
+    environment.active = false;
+    environment.foreground = true;
+    await ui.rerender();
+    expect(notice()?.textContent).toBe("The Mac is busy.");
+
+    // An open Display card keeps the same actionLine as its notice.
+    environment.active = true;
+    await ui.rerender();
+    await ui.press("Open display options");
+    expect(ui.card()?.textContent).toContain("The Mac is busy.");
+    environment.active = false;
+    await ui.rerender();
+    expect(ui.card()?.textContent).toContain("The Mac is busy.");
+
+    // A real background still hides it.
+    environment.foreground = false;
+    await ui.rerender();
+    expect(notice()).toBeNull();
+  } finally {
+    environment.active = true;
+    environment.foreground = true;
+  }
+});
+
+it("keeps the start title over a spent error when the scene goes inactive", async () => {
+  vi.useFakeTimers();
+  try {
+    await using ui = await openPopover();
+    await startSharedControl(ui);
+    await act(async () => ui.share({ ...sharing, displayId: "a" }));
+    await act(async () =>
+      ui.emit({ ...matchedControl, screen: { ...matchedControl.screen, currentDisplayId: "a" } }),
+    );
+    native.stopRouteControl.mockRejectedValueOnce({ code: "busy", message: "raw" });
+    const notice = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice"]');
+    await ui.press("Open display options");
+    await ui.press("Match this device");
+    await ui.dismissPicker();
+    expect(notice()?.textContent).toBe("The Mac is busy.");
+    // The error has had its say.
+    await act(async () => vi.advanceTimersByTimeAsync(16000));
+    expect(notice()).toBeNull();
+    // A new start is in flight: its own title owns the line again.
+    await act(async () => ui.share({ phase: "starting", target: "screen" }));
+    const startTitle = notice()?.textContent;
+    expect(startTitle).toBeTruthy();
+    expect(startTitle).not.toBe("The Mac is busy.");
+    try {
+      // Going inactive must not bring the spent error back over that title.
+      environment.active = false;
+      environment.foreground = true;
+      await ui.rerender();
+      expect(notice()?.textContent).toBe(startTitle);
+    } finally {
+      environment.active = true;
+      environment.foreground = true;
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("keeps the App Windows sheet up through a foreground interruption", async () => {
   await using ui = await openPopover();
   await act(async () => ui.emit(macOffer));
