@@ -44,7 +44,7 @@ class PauseLeaveTest {
 
         val transfer = FileTransferHost(
             activity, Handler(Looper.getMainLooper()), requestSaveCode = 1, savedInstanceState = null,
-            macName = { "Fixture Mac" }, isForeground = { true }, isLocked = { false }, tell = {},
+            macName = { "Fixture Mac" }, isForeground = { true }, isLocked = { false }, tell = { null },
             updateVersion = { null }, onProgressChanged = {}, dialogPane = { null },
         )
         val receiver = get(transfer, "state") as FileReceiveSession

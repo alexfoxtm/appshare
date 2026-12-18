@@ -18,7 +18,14 @@ internal class FileSaveGuard<T : Any>(restoredPickerPending: Boolean = false) {
         SUCCESS,
         PROVIDER_REFUSED,
         IO_ERROR,
-        CANCELLED,
+        CANCELLED;
+
+        /**
+         * A refused or failed destination keeps the verified staging file so the user can pick
+         * another location; only a successful or cancelled save ends it.
+         */
+        val keepsVerifiedFile: Boolean
+            get() = this == PROVIDER_REFUSED || this == IO_ERROR
     }
 
     class ActiveCopy<T : Any>(
