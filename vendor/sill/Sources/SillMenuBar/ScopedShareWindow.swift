@@ -219,6 +219,29 @@ enum WindowChoiceLabels {
     }
 }
 
+/// Whether the Mac's Share One Window chooser may start a share, and what it says while another
+/// one (a window share, Mirror or Virtual Desktop) is live. The chooser stays open across that
+/// share's start and end, so this is read again on every look, never fixed when it opens.
+enum ScopedShareAvailability {
+    static let alreadySharing = "A share is already running. Stop it from the menu bar’s Stop Sharing, then try again."
+    static let unavailable = "The window or device became unavailable. Refresh and check the selections."
+
+    static func ready(window: Bool, recipient: Bool, sharing: Bool) -> Bool {
+        window && recipient && !sharing
+    }
+
+    /// The warning to show: the live share's reason wins over any note this chooser kept.
+    static func warning(sharing: Bool, failure: String?) -> String? {
+        sharing ? alreadySharing : failure
+    }
+
+    /// What a click that did not start a share records. A refusal because a share is live keeps
+    /// no note: the warning above already says why, and it must not outlive that share.
+    static func refusal(sharing: Bool, lastNote: String?) -> String? {
+        sharing ? nil : (lastNote ?? unavailable)
+    }
+}
+
 private struct ScopedSharePicker: View {
     let coordinator: StreamCoordinator
     let approval: ScopedApproval
@@ -229,7 +252,10 @@ private struct ScopedSharePicker: View {
     @State private var recipientID: ObjectIdentifier?
     @State private var grants = ScopedShareGrants()
     @State private var working = false
-    @State private var failed = false
+    /// This chooser's own last failure, never another share's note.
+    @State private var failure: String?
+    /// Whether a share is live now, read again while the chooser stays open.
+    @State private var sharing = false
     /// Whether a recipient list has been read; only the first may preselect a sole device.
     @State private var loadedRecipients = false
     /// The live capture check the last Refresh ran (StreamCoordinator.scopedWindowsCheckingAccess).
@@ -254,14 +280,16 @@ private struct ScopedSharePicker: View {
     }
 
     var body: some View {
-        ScopedShareLayout(readyToShare: selectedWindow != nil && selectedRecipient != nil,
+        ScopedShareLayout(readyToShare: ScopedShareAvailability.ready(window: selectedWindow != nil,
+                                                                      recipient: selectedRecipient != nil,
+                                                                      sharing: sharing),
                           windowCount: windows.count, recipientCount: recipients.count,
                           canUseTerminal: terminalWindow, canUseMicrophone: coordinator.scopedMicrophoneAvailable,
                           canRouteDefaultInput: coordinator.scopedDefaultInputAvailable,
                           canUseAppAudio: selectedRecipient.map { coordinator.scopedAppAudioAvailable(for: $0) } ?? false,
                           accessNote: readiness.detail,
                           grants: $grants, working: working,
-                          failure: failed ? coordinator.lastScopedWindowNote ?? "The window or device became unavailable. Refresh and check the selections." : nil,
+                          failure: ScopedShareAvailability.warning(sharing: sharing, failure: failure),
                           refresh: { Task { await refresh() } },
                           cancel: { approval.task?.cancel(); close() }, share: share) {
             VStack(alignment: .leading, spacing: AppShareDesign.Layout.lineGap) {
@@ -281,13 +309,33 @@ private struct ScopedSharePicker: View {
                           selection: recipientSelection)
         }
         .task { await refresh() }
+        .task { await watchSharing() }
         .onDisappear { approval.task?.cancel() }
+    }
+
+    /// A share may start or end while this chooser is open (a paired device picks a window, starts
+    /// Mirror or Virtual Desktop, or stops). Re-read it so Share Window follows without reopening.
+    private func watchSharing() async {
+        sharing = coordinator.sharingOneWindow
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            let now = coordinator.sharingOneWindow
+            // A share that starts replaces whatever this chooser last failed with; its warning
+            // is the only reason to show, and nothing of it is left when it ends.
+            if now, !sharing { failure = nil }
+            sharing = now
+        }
     }
 
     private func share() {
         guard let source = selectedWindow, let recipient = selectedRecipient else { return }
+        // The tick may be a moment old: a share that just started refuses the click here, and
+        // keeps no note of its own to show after that share ends.
+        sharing = coordinator.sharingOneWindow
+        guard !sharing else { failure = nil; return }
         working = true
-        failed = false
+        failure = nil
         let requested = grants
         let terminalAllowed = terminalWindow && requested.terminal
         approval.task = Task {
@@ -299,7 +347,11 @@ private struct ScopedSharePicker: View {
                                                                    && coordinator.scopedDefaultInputAvailable)
             approval.task = nil
             working = false
-            if started { close() } else { failed = true }
+            sharing = coordinator.sharingOneWindow
+            if started { close() } else {
+                failure = ScopedShareAvailability.refusal(sharing: sharing,
+                                                          lastNote: coordinator.lastScopedWindowNote)
+            }
         }
     }
 

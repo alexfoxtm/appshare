@@ -78,7 +78,58 @@ func failureCase() {
           "failure: Send File keeps its recipient through the shared rule and names it fully at Send")
 }
 
+// busy: the chooser stays open while another share starts and ends, so Share Window follows it and
+// a refusal never shows a note from an earlier share.
+func busyCase() {
+    let earlier = "Earlier share note"
+    check(!ScopedShareAvailability.ready(window: true, recipient: true, sharing: true),
+          "busy: a live share disables Share Window even with both choices")
+    check(ScopedShareAvailability.ready(window: true, recipient: true, sharing: false),
+          "busy: Share Window comes back when the live share ends, with the chooser still open")
+    check(!ScopedShareAvailability.ready(window: false, recipient: true, sharing: false)
+            && !ScopedShareAvailability.ready(window: true, recipient: false, sharing: false),
+          "busy: a missing window or device still disables Share Window")
+
+    check(ScopedShareAvailability.warning(sharing: true, failure: earlier) == ScopedShareAvailability.alreadySharing,
+          "busy: a live share's warning wins over an earlier note")
+    check(ScopedShareAvailability.alreadySharing.contains("already running")
+            && ScopedShareAvailability.alreadySharing.contains("Stop Sharing"),
+          "busy: the warning says a share is running and how to stop it")
+    check(ScopedShareAvailability.warning(sharing: false, failure: nil) == nil,
+          "busy: nothing warns once the share ends and no click failed")
+
+    // A click refused because a share started shows the live warning, and leaves no note behind.
+    let refused = ScopedShareAvailability.refusal(sharing: true, lastNote: earlier)
+    check(refused == nil, "busy: a refusal during a live share keeps no earlier note")
+    check(ScopedShareAvailability.warning(sharing: true, failure: refused) == ScopedShareAvailability.alreadySharing,
+          "busy: the refusal still explains the live share")
+    check(ScopedShareAvailability.warning(sharing: false, failure: refused) == nil,
+          "busy: the refusal leaves nothing to show after the share ends")
+
+    // An ordinary failure keeps this attempt's note, and falls back when there is none.
+    check(ScopedShareAvailability.refusal(sharing: false, lastNote: earlier) == earlier,
+          "busy: an ordinary failure keeps its own note")
+    check(ScopedShareAvailability.refusal(sharing: false, lastNote: nil) == ScopedShareAvailability.unavailable,
+          "busy: an ordinary failure with no note keeps the generic text")
+
+    // One chooser across the share's life: open, another share starts, it ends.
+    var sharing = false
+    var failure: String?
+    let opened = ScopedShareAvailability.ready(window: true, recipient: true, sharing: sharing)
+    sharing = true
+    let during = (ready: ScopedShareAvailability.ready(window: true, recipient: true, sharing: sharing),
+                  warning: ScopedShareAvailability.warning(sharing: sharing, failure: failure))
+    failure = ScopedShareAvailability.refusal(sharing: sharing, lastNote: earlier)
+    sharing = false
+    let after = (ready: ScopedShareAvailability.ready(window: true, recipient: true, sharing: sharing),
+                 warning: ScopedShareAvailability.warning(sharing: sharing, failure: failure))
+    check(opened && !during.ready && during.warning == ScopedShareAvailability.alreadySharing
+            && after.ready && after.warning == nil,
+          "busy: a share that starts while the chooser is open disables it and then frees it")
+}
+
 mainCase()
 failureCase()
+busyCase()
 if failures > 0 { exit(1) }
-print("picker choice holds for the main path and the failure path")
+print("picker choice holds for the main path, the failure path and a share that starts while the chooser is open")
