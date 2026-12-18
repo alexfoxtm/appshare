@@ -130,6 +130,16 @@ class MirrorZoomAnimationTest {
   }
 
   @Test
+  fun aBaseChangeAppliesOnce() {
+    // Leaving Fill for Fit changes the picture slot in the same breath: frames
+    // between the bases could be stranded by the resize (Fit stuck at 1.4x).
+    assertFalse(MirrorZoomAnimation.animates(animated = true, baseChanged = true))
+    // A same-base command, such as Fit while already Fit, still animates.
+    assertTrue(MirrorZoomAnimation.animates(animated = true, baseChanged = false))
+    assertFalse(MirrorZoomAnimation.animates(animated = false, baseChanged = false))
+  }
+
+  @Test
   fun aSecondZoomByDuringTheRunCompoundsTheTarget() {
     val first = plan(targetZoom = 2.0)!!
     val mid = first.frameAt(80L)

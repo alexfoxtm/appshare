@@ -616,6 +616,7 @@ final class AppShareMirrorView: ExpoView {
     guard activeTouches.isEmpty, let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture)
     else { return currentViewport() }
     cancelZoomAnimation()
+    let baseChanged = base != MirrorBaseScale.fit
     base = MirrorBaseScale.fit
     gesture = "idle"
     let start = MirrorZoomAnimation.Frame(zoom: zoom, pan: pan)
@@ -626,7 +627,8 @@ final class AppShareMirrorView: ExpoView {
     // is still travelling there.
     let viewport = currentViewport()
     if let animation = MirrorZoomAnimation.plan(
-      animated: animated, reduceMotion: UIAccessibility.isReduceMotionEnabled,
+      animated: MirrorZoomAnimation.animates(animated: animated, baseChanged: baseChanged),
+      reduceMotion: UIAccessibility.isReduceMotionEnabled,
       start: start, target: target,
       anchor: MirrorGeometry.Point(x: pane.width / 2, y: pane.height / 2),
       pane: pane, fitted: MirrorGeometry.fittedSize(pane: pane, picture: picture),
