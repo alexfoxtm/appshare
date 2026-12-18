@@ -162,7 +162,7 @@ import { deriveZoomChipRect } from "./mirrorZoomChipLayout.ts";
 import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
 import { useMirrorKeepAwake } from "./mirrorKeepAwake";
-import { mirrorGeometryKey, mirrorPictureRect } from "./mirrorImmersive.ts";
+import { mirrorFillBounds, mirrorGeometryKey, mirrorPictureRect } from "./mirrorImmersive.ts";
 import { useMirrorImmersiveStatusBar, useMirrorInsetHold } from "./useMirrorImmersive";
 
 /** How long a claimed IME hide gets to move the observed geometry. */
@@ -1106,10 +1106,18 @@ export function MirrorStage(props: {
     keyboard: keyboardReservedHeight,
     keys: keysOpen,
   });
-  // While the bars are away Fill owns their bottom room and reaches the glass,
-  // cleared only by the IME's lifted slot or a laptop hinge. Fit keeps its
-  // planned slot. The chrome keeps the held safe area, so a swipe that brings
-  // a bar back draws it over the picture instead of moving it.
+  // While the bars are away Fill reaches the glass, cleared only by the IME
+  // or a laptop hinge; Fit keeps its planned slot. On the Duo Fill also takes
+  // the side and top glass the chrome does not own: only the rail keeps its
+  // column, and the top strip draws over the picture.
+  const fillBoundsFor = (chrome: typeof railChrome, picture: MirrorRect) =>
+    chrome.device === "duo"
+      ? mirrorFillBounds({
+          picture,
+          window: { width, height },
+          rail: chrome.duoRail,
+        })
+      : undefined;
   const pageRect =
     mountPicture && MirrorView
       ? overlayGalaxy
@@ -1124,6 +1132,7 @@ export function MirrorStage(props: {
             posture: layout.posture,
             fill: zoom.mode === "fill",
             barsAway: insetHold.barsAway,
+            bounds: fillBoundsFor(railChrome, pictureRect),
             topStrip: !railChrome.vertical,
           })
       : inactiveSlot;
@@ -1139,15 +1148,16 @@ export function MirrorStage(props: {
   // key row gone, and the Android overlay grammar read at rest too. The same
   // glass extension applies, so at rest the request still equals the drawn
   // picture; input keeps the live pageRect above.
+  const restingPicture = deriveMatchRequestRect(
+    restChrome,
+    { width, height },
+    {
+      overlay: overlayGalaxyAt({ ime: false, keyboard: 0, keys: false }),
+    },
+  );
   const matchSize = matchRequestSize(
     mirrorPictureRect({
-      picture: deriveMatchRequestRect(
-        restChrome,
-        { width, height },
-        {
-          overlay: overlayGalaxyAt({ ime: false, keyboard: 0, keys: false }),
-        },
-      ),
+      picture: restingPicture,
       windowWidth: width,
       windowHeight: height,
       keyboardHeight: 0,
@@ -1156,6 +1166,7 @@ export function MirrorStage(props: {
       posture: layout.posture,
       fill: zoom.mode === "fill",
       barsAway: insetHold.barsAway,
+      bounds: fillBoundsFor(restChrome, restingPicture),
       topStrip: !railChrome.vertical,
     }),
   );

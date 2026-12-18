@@ -12,6 +12,7 @@ import {
   heldMirrorInsets,
   heldMirrorMetrics,
   mirrorBarsAway,
+  mirrorFillBounds,
   mirrorGeometryKey,
   mirrorPictureBottom,
   mirrorPictureRect,
@@ -251,6 +252,120 @@ test("a laptop hinge caps the extended picture; a book hinge does not", () => {
     ...picture,
     height: 390,
   });
+});
+
+test("the Duo's Fill bounds keep only the rail column", () => {
+  const picture = { x: 0, y: 92, width: 673, height: 673 };
+  const window = { width: 673, height: 841 };
+  // No rail: the whole window is glass, the top strip included.
+  expect(mirrorFillBounds({ picture, window, rail: null })).toEqual({
+    x: 0,
+    y: 0,
+    width: 673,
+    height: 841,
+  });
+  // A right rail ends the glass at its left edge.
+  const rightRail = { x: 617, y: 0, width: 56, height: 841 };
+  expect(
+    mirrorFillBounds({
+      picture: { ...picture, width: 617 },
+      window,
+      rail: rightRail,
+    }),
+  ).toEqual({
+    x: 0,
+    y: 0,
+    width: 617,
+    height: 841,
+  });
+  // A left rail starts it at its right edge.
+  const leftRail = { x: 0, y: 0, width: 56, height: 841 };
+  expect(
+    mirrorFillBounds({
+      picture: { ...picture, x: 56, width: 617 },
+      window,
+      rail: leftRail,
+    }),
+  ).toEqual({
+    x: 56,
+    y: 0,
+    width: 673 - 56,
+    height: 841,
+  });
+});
+
+test("Fill takes the Duo glass on every unowned edge of each posture", () => {
+  const windowHeight = 841;
+  const base = {
+    windowWidth: 673,
+    windowHeight,
+    keyboardHeight: 0,
+    keyboardReservedHeight: 0,
+    fill: true,
+    barsAway: true,
+    topStrip: false,
+  };
+  // Bar posture: a vertical crease, no top strip, the rail on the right.
+  const barPicture = { x: 20, y: 24, width: 597, height: 700 };
+  const barBounds = mirrorFillBounds({
+    picture: barPicture,
+    window: { width: 673, height: windowHeight },
+    rail: { x: 617, y: 0, width: 56, height: windowHeight },
+  });
+  expect(
+    mirrorPictureRect({
+      ...base,
+      picture: barPicture,
+      hinge: {
+        orientation: "vertical",
+        bent: null,
+        rect: { x: 336, y: 0, width: 8, height: windowHeight },
+      },
+      posture: "flat",
+      bounds: barBounds,
+    }),
+  ).toEqual({ x: 0, y: 0, width: 617, height: windowHeight });
+  // Hinge posture: the upper pane still reaches the glass sides and top, and
+  // stops at the hinge.
+  const hingePicture = { x: 20, y: 32, width: 597, height: 300 };
+  const hinge = {
+    orientation: "horizontal" as const,
+    bent: true,
+    rect: { x: 0, y: 420, width: 673, height: 12 },
+  };
+  expect(
+    mirrorPictureRect({
+      ...base,
+      picture: hingePicture,
+      hinge,
+      posture: "laptop",
+      bounds: mirrorFillBounds({
+        picture: hingePicture,
+        window: { width: 673, height: windowHeight },
+        rail: null,
+      }),
+    }),
+  ).toEqual({ x: 0, y: 0, width: 673, height: 420 - MIRROR_HINGE_CLEARANCE });
+  // Book posture upright: the top strip draws over the picture, so Fill reaches
+  // the status glass too, and the vertical hinge does not cap the bottom.
+  const bookPicture = { x: 20, y: 92, width: 633, height: 700 };
+  expect(
+    mirrorPictureRect({
+      ...base,
+      picture: bookPicture,
+      hinge: {
+        orientation: "vertical",
+        bent: true,
+        rect: { x: 336, y: 0, width: 8, height: windowHeight },
+      },
+      posture: "book",
+      bounds: mirrorFillBounds({
+        picture: bookPicture,
+        window: { width: 673, height: windowHeight },
+        rail: null,
+      }),
+    }),
+  ).toEqual({ x: 0, y: 0, width: 673, height: windowHeight });
 });
 
 test("beside the top strip Fill takes the side glass; a vertical bar keeps its rail", () => {

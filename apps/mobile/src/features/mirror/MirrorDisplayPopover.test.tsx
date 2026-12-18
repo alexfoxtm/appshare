@@ -1799,7 +1799,9 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
       height: Number.parseFloat(style.height || "0"),
     };
   };
-  /** Every planned rectangle is real and clear of the chrome for this window. */
+  /** Every planned rectangle is real and stays in the window. The rail is a
+   * hard exclusion; a Fill picture may run under the top strip, which draws no
+   * background, but only when it reaches the glass edge. */
   const expectGeometry = (window: { width: number; height: number }) => {
     const rect = pictureRect();
     expect(rect.x).toBeGreaterThanOrEqual(0);
@@ -1808,7 +1810,9 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
     expect(rect.height).toBeGreaterThan(0);
     expect(rect.x + rect.width).toBeLessThanOrEqual(window.width);
     expect(rect.y + rect.height).toBeLessThanOrEqual(window.height);
-    expect(overlaps(rect, chromeRect(ui.controls()!))).toBe(false);
+    const chrome = chromeRect(ui.controls()!);
+    const rail = chrome.height > chrome.width;
+    if (rail || rect.y > 0) expect(overlaps(rect, chrome)).toBe(false);
     return rect;
   };
   /** Exactly one native picture is live: one attach more than detach, one img. */
@@ -2733,11 +2737,46 @@ it("fills the Duo inner display beside the right rail", async () => {
     expect(controlsRect).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
     expect(controlsRect.x).toBeGreaterThanOrEqual(679);
     // The picture fills the screen up to the rail, never under it. Fill under
-    // the hidden bar reaches the glass, so the home indicator's strip is covered.
-    expect(pictureRect).toEqual({ x: 0, y: 32, width: 1294, height: 868 });
+    // the hidden bar reaches the glass on the top and bottom too: no status
+    // band above and no home-indicator strip below.
+    expect(pictureRect).toEqual({ x: 0, y: 0, width: 1294, height: 900 });
     expect(pictureRect.x + pictureRect.width).toBeLessThanOrEqual(controlsRect.x);
   }
   expect(overlaps(pictureRect, controlsRect)).toBe(false);
+});
+
+it.skipIf(isAndroid)("fills a book-posture Duo to the glass under its top strip", async () => {
+  const window = { width: 673, height: 841 };
+  const insets = { top: 32, bottom: 20, left: 20, right: 20 };
+  await using ui = await openPopover({
+    window,
+    insets,
+    isPad: false,
+    metrics: {
+      ...window,
+      hasHinge: true,
+      horizontalSizeClass: "compact",
+      verticalBarEdge: "none",
+      safeArea: insets,
+      reservedRegions: [],
+    },
+    posture: {
+      orientation: "vertical",
+      bent: true,
+      rect: { x: 336, y: 0, width: 8, height: 841 },
+    },
+  });
+  await showPicture(ui);
+  const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
+  // Upright the Duo keeps the top strip, but it draws no background, so Fill
+  // reaches the status glass under it: the side safe area and the bottom band
+  // are picture too, instead of a letterbox around them.
+  expect({
+    x: Number.parseFloat(picture.style.left || "0"),
+    y: Number.parseFloat(picture.style.top || "0"),
+    width: Number.parseFloat(picture.style.width || "0"),
+    height: Number.parseFloat(picture.style.height || "0"),
+  }).toEqual({ x: 0, y: 0, width: 673, height: 841 });
 });
 
 it.skipIf(isAndroid)("fills the 13-inch iPad's glass under the top strip", async () => {

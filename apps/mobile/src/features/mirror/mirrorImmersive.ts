@@ -145,11 +145,31 @@ export function mirrorPictureBottom(input: {
 }
 
 /**
- * The Fill picture slot under away bars: bottom to the glass (capped by the
- * IME or a laptop hinge), and the side glass too beside the top strip. A
- * vertical bar keeps its rail column. Fit, a revealed bar or a stopped share
- * returns the untouched rect.
+ * The glass Fill may reach on a Duo: the window less the rail column. A left
+ * rail keeps its right edge, a right rail its left edge. The top strip is not
+ * an exclusion: it draws no background, so the picture runs under it.
  */
+export function mirrorFillBounds(input: {
+  readonly picture: MirrorRect;
+  readonly window: { readonly width: number; readonly height: number };
+  readonly rail: MirrorRect | null;
+}): MirrorRect {
+  const { picture, window, rail } = input;
+  const railOnLeft = rail !== null && rail.x + rail.width <= picture.x;
+  const railOnRight = rail !== null && rail.x >= picture.x + picture.width;
+  const left = railOnLeft ? Math.max(0, Math.min(window.width, rail.x + rail.width)) : 0;
+  const right = railOnRight ? Math.max(left, Math.min(window.width, rail.x)) : window.width;
+  return {
+    x: left,
+    y: 0,
+    width: Math.max(0, right - left),
+    height: Math.max(0, window.height),
+  };
+}
+
+/** Fill's glass extension: only Fill takes it, only while the bars are away, never past
+ * the IME or a laptop hinge. `bounds` excludes chrome (the Duo rail); without it only
+ * the bottom room is taken, as on an iPhone or iPad. */
 export function mirrorPictureRect(input: {
   readonly picture: MirrorRect;
   readonly windowWidth: number;
@@ -160,6 +180,8 @@ export function mirrorPictureRect(input: {
   readonly posture: MirrorPosture;
   readonly fill: boolean;
   readonly barsAway: boolean;
+  /** Duo glass, rail excluded. Absent on iPhone and iPad. */
+  readonly bounds?: MirrorRect;
   /** The controls are in the horizontal strip, so no rail reserves a side. */
   readonly topStrip: boolean;
 }): MirrorRect {
@@ -174,6 +196,10 @@ export function mirrorPictureRect(input: {
     keyboardReservedHeight: input.keyboardReservedHeight,
     hingeTop,
   });
+  if (input.bounds) {
+    const capped = Math.min(input.bounds.y + input.bounds.height, bottom);
+    return { ...input.bounds, height: Math.max(0, capped - input.bounds.y) };
+  }
   const height = Math.max(0, bottom - input.picture.y);
   if (!input.topStrip) return { ...input.picture, height };
   // The strip is the only chrome above the picture: nothing reserves a side
