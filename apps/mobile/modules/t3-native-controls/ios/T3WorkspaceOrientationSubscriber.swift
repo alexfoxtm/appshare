@@ -10,21 +10,37 @@ public final class T3WorkspaceOrientationSubscriber: ExpoAppDelegateSubscriber {
     window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
   }
 
-  /// A hinged window, or a display that is regular in both size classes, follows the device:
+  static func followsHinge(_ window: UIWindow) -> Bool {
+    hingeWindows.contains(window)
+  }
+
+  /// A hinged window, or one UIKit already lays out at regular width, follows the device:
   /// nothing pins it to portrait, so no geometry request ever fights a Duo pose.
+  /// Regular width is a size class, not an iPad: the Duo's outer display is compact.
   static func rotatesFreely(_ window: UIWindow) -> Bool {
-    if hingeWindows.contains(window) { return true }
-    guard let display = window.windowScene?.screen.traitCollection else { return false }
-    return display.horizontalSizeClass == .regular && display.verticalSizeClass == .regular
+    if followsHinge(window) { return true }
+    return window.traitCollection.horizontalSizeClass == .regular
   }
 
   public func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
     guard let window else { return .portrait }
-    if Self.hingeWindows.contains(window) { return .allButUpsideDown }
-    if Self.rotatesFreely(window) {
-      let orientations = Bundle.main.object(forInfoDictionaryKey: "UISupportedInterfaceOrientations~ipad") as? [String] ?? []
-      return orientations == ["UIInterfaceOrientationPortrait"] ? .portrait : .all
-    }
+    if Self.rotatesFreely(window) { return Self.declaredOrientations() }
     return T3MirrorOrientationView.allowsMirror(in: window) ? .allButUpsideDown : .portrait
+  }
+
+  /// The app's own orientations, read without assuming a regular-width window is an iPad.
+  private static func declaredOrientations() -> UIInterfaceOrientationMask {
+    let names = Bundle.main.object(forInfoDictionaryKey: "UISupportedInterfaceOrientations") as? [String] ?? []
+    var mask: UIInterfaceOrientationMask = []
+    for name in names {
+      switch name {
+      case "UIInterfaceOrientationPortrait": mask.insert(.portrait)
+      case "UIInterfaceOrientationPortraitUpsideDown": mask.insert(.portraitUpsideDown)
+      case "UIInterfaceOrientationLandscapeLeft": mask.insert(.landscapeLeft)
+      case "UIInterfaceOrientationLandscapeRight": mask.insert(.landscapeRight)
+      default: break
+      }
+    }
+    return mask.isEmpty ? .allButUpsideDown : mask
   }
 }

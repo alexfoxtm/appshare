@@ -74,7 +74,7 @@ final class T3MirrorOrientationView: ExpoView {
   }
 
   private func apply(_ focused: Bool, to window: UIWindow, binding: Binding) {
-    // A window that already follows the device (a Duo, or a display regular both ways) has no
+    // A window that already follows the device (a Duo, or any regular-width window) has no
     // portrait lock to lift or restore, so nothing here may request a geometry change for it.
     guard !T3WorkspaceOrientationSubscriber.rotatesFreely(window) else { return }
     let exiting = binding.mirror && !focused
