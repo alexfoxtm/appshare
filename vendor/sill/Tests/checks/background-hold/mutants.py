@@ -29,28 +29,57 @@ MUTANTS = [
     ("a successful grant keeps the hold",
      "            if ok {\n"
      "                if self.backgroundHold?.generation == hold.generation { self.cancelBackgroundHold() }\n"
-     "            } else if current() {",
+     "            } else if",
      "            if ok {\n"
      "                _ = hold\n"
-     "            } else if current() {"),
+     "            } else if"),
     ("a refused grant is silent",
-     "            } else if current() {\n"
-     "                self.sendScopedList(to: connection, switchFailed: true)\n"
-     "            }",
-     "            } else if current() {\n"
-     "                _ = hold\n"
-     "            }"),
+     "                self.lastScopedGeneration = hold.generation\n"
+     "                self.sendScopedList(to: connection, switchFailed: true)",
+     "                self.lastScopedGeneration = hold.generation\n"
+     "                _ = hold"),
     ("a refused grant clears the hold",
-     "            } else if current() {\n"
-     "                self.sendScopedList(to: connection, switchFailed: true)\n"
-     "            }",
-     "            } else if current() {\n"
+     "                self.lastScopedGeneration = hold.generation\n"
+     "                self.sendScopedList(to: connection, switchFailed: true)",
      "                self.cancelBackgroundHold()\n"
-     "            }"),
+     "                self.sendScopedList(to: connection, switchFailed: true)"),
+    ("a refused grant keeps the bound generation",
+     "                self.lastScopedGeneration = hold.generation\n"
+     "                self.sendScopedList(to: connection, switchFailed: true)",
+     "                self.sendScopedList(to: connection, switchFailed: true)"),
+    ("a refused grant ignores an expired hold",
+     "                      self.backgroundHold?.generation == hold.generation,\n"
+     "                      ProcessInfo.processInfo.systemUptime < hold.expiresAt,\n"
+     "                      self.scopedShare == nil, self.scopedRecipientIsCurrent(recipient) {",
+     "                      self.backgroundHold?.generation == hold.generation,\n"
+     "                      self.scopedShare == nil, self.scopedRecipientIsCurrent(recipient) {"),
+    ("a refused grant ignores a replaced hold",
+     "            } else if self.grantEpoch == epoch, !self.explicitDisconnects.contains(id),\n"
+     "                      self.backgroundHold?.generation == hold.generation,\n"
+     "                      ProcessInfo.processInfo.systemUptime < hold.expiresAt,",
+     "            } else if self.grantEpoch == epoch, !self.explicitDisconnects.contains(id),\n"
+     "                      ProcessInfo.processInfo.systemUptime < hold.expiresAt,"),
     ("an expired hold still publishes",
+     "                    return self.grantEpoch == epoch && !self.explicitDisconnects.contains(id)\n"
+     "                        && self.backgroundHold?.generation == hold.generation\n"
+     "                        && ProcessInfo.processInfo.systemUptime < hold.expiresAt\n"
+     "                }",
+     "                    return self.grantEpoch == epoch && !self.explicitDisconnects.contains(id)\n"
+     "                }"),
+    ("a replaced hold still publishes",
+     "                    return self.grantEpoch == epoch && !self.explicitDisconnects.contains(id)\n"
+     "                        && self.backgroundHold?.generation == hold.generation\n"
+     "                        && ProcessInfo.processInfo.systemUptime < hold.expiresAt\n"
+     "                }",
+     "                    return self.grantEpoch == epoch && !self.explicitDisconnects.contains(id)\n"
+     "                        && ProcessInfo.processInfo.systemUptime < hold.expiresAt\n"
+     "                }"),
+    ("the claim ignores an expired hold",
      "                    && self.backgroundHold?.generation == hold.generation\n"
-     "                    && self.grantEpoch == epoch",
-     "                    && self.grantEpoch == epoch"),
+     "                    && ProcessInfo.processInfo.systemUptime < hold.expiresAt\n"
+     "                    && self.grantEpoch == epoch && self.lastScopedGeneration == hold.generation",
+     "                    && self.backgroundHold?.generation == hold.generation\n"
+     "                    && self.grantEpoch == epoch && self.lastScopedGeneration == hold.generation"),
     ("the claim cancels as it looks the window up",
      "            let (content, _) = await self.lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)\n"
      "            guard current() else { return }",

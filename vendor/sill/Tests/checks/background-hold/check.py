@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The reconnect hold in StreamCoordinator's claimBackgroundHold (issue #146), read from the
 source text: the hold is not canceled before the window lookup; a miss and a refused grant keep it
-and tell the device; a grant clears it; and an expired or replaced hold cannot publish.
+and tell the device; a grant clears it; an expired or replaced hold can never publish; and a
+refusal after bind() leaves the hold claimable again.
 
 usage: check.py [ROOT | StreamCoordinator.swift]
 """
@@ -57,23 +58,41 @@ miss_return = body.find("return", miss)
 check("sendScopedList(to: connection, switchFailed: true)" in body[miss:miss_return],
       "a missing window is not reported to the device")
 
-# 4. A successful grant clears the hold; a refused one keeps it and reports.
+# 4. A successful grant clears the hold; a refused one keeps it, reports, and gives it back.
 after_grant = body[grant : at("bg.holdClaim.done")]
 check(re.search(r"if ok \{\s*if self\.backgroundHold\?\.generation == hold\.generation "
                 r"\{ self\.cancelBackgroundHold\(\) \}", after_grant) is not None,
       "a successful grant does not clear the hold")
-check(re.search(r"\} else if current\(\) \{\s*"
-                r"self\.sendScopedList\(to: connection, switchFailed: true\)", after_grant) is not None,
-      "a refused grant keeps the hold but does not report to the device")
+refusal = ("} else if self.grantEpoch == epoch, !self.explicitDisconnects.contains(id),\n"
+           "                      self.backgroundHold?.generation == hold.generation,\n"
+           "                      ProcessInfo.processInfo.systemUptime < hold.expiresAt,\n"
+           "                      self.scopedShare == nil, self.scopedRecipientIsCurrent(recipient) {")
+check(refusal in after_grant,
+      "a refused grant does not check that its hold is still live, unexpired and unclaimed")
+check(re.search(r"self\.lastScopedGeneration = hold\.generation\s*\n"
+                r"\s*self\.sendScopedList\(to: connection, switchFailed: true\)", after_grant) is not None,
+      "a refused grant after bind() leaves no reusable hold, or does not report to the device")
 
 # 5. The claim checks the hold it started under, so an expired or replaced one publishes nothing.
 current = body[at("@MainActor func current()") : at("guard current()")]
 check("self.backgroundHold?.generation == hold.generation" in current,
       "the claim does not check that its hold is still the live one")
+check("ProcessInfo.processInfo.systemUptime < hold.expiresAt" in current,
+      "the claim does not check that its hold has not expired")
+
+# 6. The grant's own liveness closure checks the hold too, not just the epoch: bind() takes a new
+# publication generation, so a generation check there would end every grant that binds.
+still_start = at("stillWanted: { [weak self] in")
+still = body[still_start : body.index("if ok {", still_start)]
+check("self.backgroundHold?.generation == hold.generation" in still,
+      "the grant's stillWanted does not check that its hold is still the live one")
+check("ProcessInfo.processInfo.systemUptime < hold.expiresAt" in still,
+      "the grant's stillWanted does not check that its hold has not expired")
 
 if failures:
     for failure in failures:
         print(f"FAIL: {failure}")
     sys.exit(1)
 print(f"claimBackgroundHold keeps its hold through a miss and a refusal, reports both, "
-      f"clears it on a grant, and checks it is live: {checks} checks passed.")
+      f"leaves a refused hold claimable, clears it on a grant, and never publishes an expired "
+      f"or replaced one: {checks} checks passed.")

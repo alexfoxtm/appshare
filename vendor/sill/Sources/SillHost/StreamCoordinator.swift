@@ -10025,6 +10025,7 @@ extension StreamCoordinator {
             @MainActor func current() -> Bool {
                 !Task.isCancelled && !self.sharingOneWindow && !self.shuttingDown
                     && self.backgroundHold?.generation == hold.generation
+                    && ProcessInfo.processInfo.systemUptime < hold.expiresAt
                     && self.grantEpoch == epoch && self.lastScopedGeneration == hold.generation
                     && self.lockGate.snapshot == claimLock && claimLock.reading == .unlocked
                     && !self.explicitDisconnects.contains(id) && self.scopedRecipientIsCurrent(recipient)
@@ -10062,12 +10063,23 @@ extension StreamCoordinator {
                 reconnecting: hold,
                 stillWanted: { [weak self] in
                     guard let self else { return false }
+                    // The hold is judged, not the publication generation: bind() takes a new one
+                    // before the grant can still be refused. An expired or replaced hold ends it.
                     return self.grantEpoch == epoch && !self.explicitDisconnects.contains(id)
+                        && self.backgroundHold?.generation == hold.generation
+                        && ProcessInfo.processInfo.systemUptime < hold.expiresAt
                 }
             )
             if ok {
                 if self.backgroundHold?.generation == hold.generation { self.cancelBackgroundHold() }
-            } else if current() {
+            } else if self.grantEpoch == epoch, !self.explicitDisconnects.contains(id),
+                      self.backgroundHold?.generation == hold.generation,
+                      ProcessInfo.processInfo.systemUptime < hold.expiresAt,
+                      self.scopedShare == nil, self.scopedRecipientIsCurrent(recipient) {
+                // bind() already took a new publication generation, so a refused grant leaves the
+                // hold unclaimable. Give the hold its generation back for this device's next hello
+                // (until it expires) and tell the device now that the window could not be resumed.
+                self.lastScopedGeneration = hold.generation
                 self.sendScopedList(to: connection, switchFailed: true)
             }
             self.sessionLog.notice("bg.holdClaim.done win=\(hold.windowID) ok=\(ok)")
