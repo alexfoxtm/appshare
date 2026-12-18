@@ -28,7 +28,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
-import { useDuoEdgeRailInset } from "../../components/ui/DuoEdgeRail";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetOpenContext, SheetRetiredContext } from "../../components/ui/SheetOpenContext";
 import {
@@ -179,7 +178,6 @@ export function PairEnvironmentSheet(props: {
   const window = useWindowDimensions();
   const nativeMetrics = useNativeLayoutMetrics();
   const insets = useSafeAreaInsets();
-  const duoRailInset = useDuoEdgeRailInset();
   // The leading page is only abandoned when it cannot hold a readable card.
   const page = props.inline
     ? duoFoldPage({
@@ -189,11 +187,6 @@ export function PairEnvironmentSheet(props: {
       })
     : null;
   const pageMode = page !== null;
-  // Only a page that reaches into the rail's band has to reserve it.
-  const railOverlap =
-    pageMode && duoRailInset > 0
-      ? Math.max(0, page.x + page.width - (window.width - duoRailInset))
-      : 0;
   const local = home.isHomePairingAvailable();
   const scanAvailable = canScanPairingCode();
   const scanPairingMutation = useAtomCommand(scanPairing, { reportFailure: false });
@@ -628,7 +621,6 @@ export function PairEnvironmentSheet(props: {
     <ConnectionScrollView
       ref={observeSurface}
       nestedScrollEnabled
-      duoRailReserved={pageMode}
       className="flex-1 bg-sheet-solid"
       contentContainerClassName="gap-5"
       contentContainerStyle={{ padding: 20 }}
@@ -733,7 +725,6 @@ export function PairEnvironmentSheet(props: {
   // With no active fold (open flat, the cover) the sheet is already one page.
   if (pageMode) {
     // The backdrop keeps the rest of the window inert; only this page is live.
-    const reserveRail = railOverlap > 0 ? duoRailInset : 0;
     return (
       <View
         testID="pair-environment-page"
@@ -754,14 +745,14 @@ export function PairEnvironmentSheet(props: {
         >
           <View
             className="flex-row items-center gap-2 bg-sheet-solid px-5"
-            style={{ paddingTop: insets.top + 6, marginRight: reserveRail }}
+            style={{ paddingTop: insets.top + 6 }}
           >
             <Text accessibilityRole="header" className="min-w-0 flex-1 font-t3-bold text-lg">
               {gt`Add Mac`}
             </Text>
             <Button label={gt`Close`} disabled={scanning || closing} onPress={requestInlineClose} />
           </View>
-          <View style={{ flex: 1, marginRight: reserveRail }}>
+          <View style={{ flex: 1 }}>
             <SheetOpenContext value={true}>
               <SheetRetiredContext value={false}>{body}</SheetRetiredContext>
             </SheetOpenContext>

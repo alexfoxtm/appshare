@@ -368,6 +368,44 @@ test("Fill takes the Duo glass on every unowned edge of each posture", () => {
   ).toEqual({ x: 0, y: 0, width: 673, height: windowHeight });
 });
 
+test("the Duo's Fill keeps its top safe area while the keyboard is up", () => {
+  const windowHeight = 841;
+  const picture = { x: 0, y: 24, width: 617, height: 700 };
+  const bounds = mirrorFillBounds({
+    picture,
+    window: { width: 673, height: windowHeight },
+    rail: { x: 617, y: 0, width: 56, height: windowHeight },
+  });
+  const base = {
+    picture,
+    windowWidth: 673,
+    windowHeight,
+    hinge: null,
+    posture: "flat" as const,
+    fill: true,
+    barsAway: true,
+    topStrip: false,
+    bounds,
+  };
+  // The IME shrinks the picture from the bottom; the safe top stays.
+  expect(mirrorPictureRect({ ...base, keyboardHeight: 300, keyboardReservedHeight: 300 })).toEqual({
+    ...bounds,
+    y: picture.y,
+    height: windowHeight - 300 - picture.y,
+  });
+  // keyboardWillHide zeroes the accepted height while the IME is still drawn:
+  // the reserved slot keeps the same rectangle until didHide.
+  expect(mirrorPictureRect({ ...base, keyboardHeight: 0, keyboardReservedHeight: 300 })).toEqual({
+    ...bounds,
+    y: picture.y,
+    height: windowHeight - 300 - picture.y,
+  });
+  // didHide gives the glass back.
+  expect(mirrorPictureRect({ ...base, keyboardHeight: 0, keyboardReservedHeight: 0 })).toEqual(
+    bounds,
+  );
+});
+
 test("beside the top strip Fill takes the side glass; a vertical bar keeps its rail", () => {
   // A landscape phone: the strip spans the window, the picture slot sits
   // inside the horizontal safe area.

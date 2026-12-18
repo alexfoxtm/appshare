@@ -526,10 +526,7 @@ it("on the Duo the pairing form is one page, never a sheet across the fold", asy
   expect(card.style.height).toBe("669px");
   // The page is the modal, as the native sheet was.
   expect(harness.pageModal).toBe(true);
-  // The page carries the rail reservation for its own bounds.
-  expect(
-    page.container.querySelector("[data-scroll]")?.getAttribute("data-duo-rail-reserved"),
-  ).toBe("true");
+
   // The form is live in the page, and Close retires the request.
   expect(page.text()).toContain("Pair over Wi-Fi");
   await page.press("Close");

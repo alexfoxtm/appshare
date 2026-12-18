@@ -334,7 +334,7 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   const setAndroidNavigationStyle = (value: AndroidNavigationStyle) =>
     updatePreferences({ androidNavigationStyle: value });
 
-  const mirrorGatherOnMatch = storedPreferences?.mirrorGatherOnMatch ?? true;
+  const mirrorGatherOnMatch = storedPreferences?.mirrorGatherOnMatch ?? false;
   const setMirrorGatherOnMatch = (value: boolean) =>
     updatePreferences({ mirrorGatherOnMatch: value });
   const mirrorFrameRate = normalizeMirrorFrameRate(storedPreferences?.mirrorFrameRate);

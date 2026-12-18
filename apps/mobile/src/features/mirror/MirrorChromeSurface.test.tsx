@@ -801,15 +801,13 @@ test("the overflow panel is the dark M3 surface with a 48 back header", async ()
     // title, Back chevron and Close x are fixed pairs, not theme roles.
     expect(back.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(fixedBodyTint);
     expect(textNode(panel, "Scaling").getAttribute("data-class")).toContain(fixedTitleText);
-    expect(screen.button("Close").querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(
-      fixedBodyTint,
-    );
+    expect(screen.button("Done").textContent).toBe("Done");
   } finally {
     await screen.dispose();
   }
 });
 
-test("the menu panel is a named modal with a labeled Close and an escape route", async () => {
+test("the menu panel is a named modal with a labeled Done and an escape route", async () => {
   const screen = setup();
   const onClose = vi.fn();
   const onEscape = vi.fn();
@@ -831,9 +829,9 @@ test("the menu panel is a named modal with a labeled Close and an escape route",
       panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     expect(onEscape).toHaveBeenCalledOnce();
-    // The root has no Back; the labeled Close is the visible way out.
+    // The root has no Back; the labeled Done is the visible way out.
     expect(screen.container.querySelector('button[aria-label="Back"]')).toBeNull();
-    await act(async () => (screen.button("Close") as HTMLElement).click());
+    await act(async () => (screen.button("Done") as HTMLElement).click());
     expect(onClose).toHaveBeenCalledOnce();
   } finally {
     await screen.dispose();

@@ -492,6 +492,18 @@ vi.mock("react-native", () => {
       </div>
     ),
     ActivityIndicator: () => <span data-spinner="true" />,
+    Switch: (props: {
+      value?: boolean;
+      onValueChange?: (value: boolean) => void;
+      accessibilityLabel?: string;
+    }) => (
+      <button
+        role="switch"
+        aria-checked={props.value}
+        aria-label={props.accessibilityLabel}
+        onClick={() => props.onValueChange?.(!props.value)}
+      />
+    ),
     Platform: {
       OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
       get isPad() {
@@ -631,6 +643,7 @@ vi.mock("../../components/ui/Toolbar", () => ({
         onClick={props.onPress}
       />
     ),
+    Spacer: () => null,
   }),
 }));
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
@@ -2771,18 +2784,17 @@ it.skipIf(isAndroid)(
         reservedRegions: [],
       },
     };
-    // The column is drawn on the reported edge, so the request is the picture
-    // slot beside it - not the whole window a floating toolbar would overlay.
-    // Under the hidden bar Fill reaches the glass: only the rail narrows it.
-    const besideRail = {
-      width: window.width - insets.right,
+    // The bar floats over the picture, so Match asks for the whole window:
+    // its display takes the Duo's shape with no bands and no crop.
+    const wholeWindow = {
+      width: window.width,
       height: window.height,
     };
-    expect((await measureMatchRequest(options)).requested).toEqual(besideRail);
+    expect((await measureMatchRequest(options)).requested).toEqual(wholeWindow);
     keyboard.visible = true;
     keyboard.height = 336;
     try {
-      expect((await measureMatchRequest(options)).requested).toEqual(besideRail);
+      expect((await measureMatchRequest(options)).requested).toEqual(wholeWindow);
     } finally {
       keyboard.visible = false;
       keyboard.height = 0;
@@ -2955,10 +2967,10 @@ it("fills the flat-open Duo inner display beside the system bar", async () => {
     expect(chromeRect(ui.controls()!)).toEqual({ x: 0, y: 32, width: 1350, height: 56 });
     expect(pictureRect).toEqual({ x: 0, y: 92, width: 1350, height: 728 });
   } else {
-    // UIKit draws the bar, so the stage draws no control column of its own. Fill reaches
-    // the glass on the top and bottom and stops at the bar, across the flat crease.
+    // UIKit draws the bar, so the stage draws no control column of its own. Fill runs
+    // under the floating bar to every edge, across the flat crease.
     expect(ui.controls()).toBeNull();
-    expect(pictureRect).toEqual({ x: 0, y: 0, width: 1294, height: 900 });
+    expect(pictureRect).toEqual({ x: 0, y: 0, width: 1350, height: 900 });
   }
 });
 
@@ -4217,7 +4229,7 @@ it("shows Help on a tall bar and folds it when the keyboard is cramped", async (
   }
 });
 
-it("lists Help in the Duo's system bar and never repeats it in More", async () => {
+it("keeps Help in the Duo's More sheet, never a second bar glyph", async () => {
   const window = { width: 1350, height: 900 };
   const insets = { top: 32, bottom: 20, left: 0, right: 0 };
   const metrics = {
@@ -4228,17 +4240,16 @@ it("lists Help in the Duo's system bar and never repeats it in More", async () =
     safeArea: { ...insets, right: 56 },
     reservedRegions: [],
   };
-  // UIKit folds a low-priority item into its own overflow when the column is short, so
-  // the IME changes nothing here.
+  // Help is a More row on the Duo: the system bar never carries a second glyph
+  // for it, whatever the IME does to the column's height.
   for (const height of [0, 600]) {
     keyboard.visible = height > 0;
     keyboard.height = height;
     try {
       await using ui = await openPopover({ openDisplay: false, window, insets, metrics });
-      expect(ui.button("Gestures and help"), `IME ${height}`).not.toBeNull();
-      if (isAndroid) continue;
+      expect(ui.button("Gestures and help"), `IME ${height}`).toBeNull();
       await ui.press("More options");
-      expect(ui.container.textContent, `IME ${height}`).not.toContain("Gestures & help");
+      expect(ui.container.textContent, `IME ${height}`).toContain("Gestures & help");
     } finally {
       keyboard.visible = false;
       keyboard.height = 0;
@@ -5037,7 +5048,7 @@ it("prioritizes a refusal without moving or intercepting the picture and yields 
     expect(ui.menu()).not.toBeNull();
     expect(notice()!.style.opacity).toBe("0");
     expect(notice()!.getAttribute("aria-hidden")).toBe("true");
-    await ui.press("Close");
+    await ui.press("Done");
     expect(ui.menu()).toBeNull();
     expect(notice()!.style.opacity).toBe("1");
     expect(notice()!.getAttribute("aria-hidden")).toBeNull();
@@ -5071,7 +5082,7 @@ const anchoredRect = (element: HTMLElement): MirrorRect => ({
 // The Duo's right rail is the iOS grammar; Android always draws the Galaxy bar.
 const duoOnly = it.skipIf(isAndroid);
 
-duoOnly("keeps the system bar's column from the first show, never a floating toolbar", async () => {
+duoOnly("keeps the system bar from the first show, never a floating toolbar", async () => {
   const window = { width: 951, height: 669 };
   const insets = { top: 0, bottom: 34, left: 0, right: 84 };
   await using ui = await openPopover({
@@ -5097,12 +5108,14 @@ duoOnly("keeps the system bar's column from the first show, never a floating too
   const rail = { x: 867, y: 0, width: 84, height: window.height };
   expect(ui.controls()).toBeNull();
   expect(ui.container.querySelector('[data-testid="mirror-dock-handle"]')).toBeNull();
-  // The picture takes the rest, never under the column.
+  // Nothing reserves the bar's column: the picture runs under it to the edge
+  // and centres between the safe insets (one inset on both ends, the deeper),
+  // so a Fit picture has the same black band above and below.
   expect(frame()).toEqual({
     x: 0,
-    y: 0,
-    width: window.width - insets.right,
-    height: window.height - insets.bottom,
+    y: insets.bottom,
+    width: window.width,
+    height: window.height - insets.bottom * 2,
   });
   const expectInward = (panel: HTMLElement) => {
     const rect = anchoredRect(panel);
@@ -5114,7 +5127,8 @@ duoOnly("keeps the system bar's column from the first show, never a floating too
   await ui.press("Open display options");
   expectInward(ui.card()!);
   await ui.dismissPicker();
-  await ui.press("Gestures and help");
+  await ui.press("More options");
+  await ui.press("Gestures & help");
   expectInward(ui.container.querySelector<HTMLElement>('[data-testid="mirror-help"]')!);
   await ui.press("Close help");
   await ui.press("More options");
@@ -5130,18 +5144,18 @@ duoOnly("keeps the system bar's column from the first show, never a floating too
   await ui.dismissPicker();
   expect(picture.dataset.pointerEvents).toBe("auto");
 
-  // The keyboard reserves its space inside the picture; the column stays.
+  // The keyboard reserves its space inside the picture; the bar still floats.
   environment.keyboardReserved = 300;
   await ui.rerender();
-  expect(frame().width).toBe(window.width - insets.right);
+  expect(frame().width).toBe(window.width);
   expect(frame().height).toBeLessThan(window.height - insets.bottom);
   environment.keyboardReserved = null;
   await ui.rerender();
   expect(frame()).toEqual({
     x: 0,
-    y: 0,
-    width: window.width - insets.right,
-    height: window.height - insets.bottom,
+    y: insets.bottom,
+    width: window.width,
+    height: window.height - insets.bottom * 2,
   });
   expect(captured.viewAttaches).toBe(1);
 });
