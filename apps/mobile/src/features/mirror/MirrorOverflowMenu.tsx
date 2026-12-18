@@ -75,6 +75,8 @@ export function MirrorOverflowMenu(props: {
     readonly state: MirrorAudio;
     readonly onChange: (feature: MirrorAudioFeature, enabled: boolean) => void;
   };
+  /** Opens the send-files run; absent where the build or the Mac cannot send. */
+  readonly sendFiles?: { readonly onPress: () => void } | null;
   readonly keys?: {
     readonly open: boolean;
     readonly available: boolean;
@@ -237,6 +239,26 @@ export function MirrorOverflowMenu(props: {
                 );
               })
             : null}
+          {props.sendFiles ? (
+            <View className="mt-1 border-t border-white/10 pt-2">
+              <AppText
+                accessibilityRole="header"
+                className="px-4 pb-1 text-xs font-t3-bold uppercase text-[#BFC1C7]"
+              >
+                {gt`Files`}
+              </AppText>
+              <MirrorMenuRow
+                icon="square.and.arrow.up"
+                title={gt`Send File to Mac…`}
+                chevron
+                filled
+                onPress={props.sendFiles.onPress}
+              />
+              <AppText className="px-4 pt-1.5 text-xs text-white/60">
+                {gt`Sending files closes Mirror on this iPad.`}
+              </AppText>
+            </View>
+          ) : null}
           {props.gatherOnMatch ? (
             <MirrorMenuRow
               icon="macwindow"
