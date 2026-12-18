@@ -3,8 +3,10 @@
 # round-tripped from the protocol's own type, and the menu-bar wiring read as text (the item itself
 # is a status item, which this check never creates).
 #   Tests/checks/phone-mic-indicator/run.sh             compile and run the check
+#   Tests/checks/phone-mic-indicator/run.sh --mutants   one-place mutants of the checked sources; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
+if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
 
 # Switcher.swift needs the whole protocol module to compile, so it is only parsed here; the one
 # type this check executes is lifted out of it exactly as written.
