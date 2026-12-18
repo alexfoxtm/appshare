@@ -482,8 +482,9 @@ func run() async throws {
     require(chflags(frozen.path, UInt32(UF_IMMUTABLE)) == 0, "could not freeze the fixture folder")
     require(!HostFileStore.validate(frozen.path), "a folder that cannot take a file passed validation")
     require(chflags(frozen.path, 0) == 0, "could not thaw the fixture folder")
-    // exFAT and FAT32 have no RENAME_EXCL. The save reserves the name and renames over its own
-    // placeholder: cleaned name, a numbered second file, and an existing file never replaced.
+    // exFAT and FAT32 have no RENAME_EXCL. The save claims the name with an exclusive create and
+    // writes the bytes into it: cleaned name, a numbered second file, and an existing file never
+    // replaced.
     let exfat = root.appendingPathComponent("exfat-like")
     try fm.createDirectory(at: exfat, withIntermediateDirectories: false)
     func saveOnNoExclusiveVolume(_ fileName: String, _ bytes: Data) throws -> String {
@@ -492,11 +493,9 @@ func run() async throws {
         let exfatStore = try HostFileStore(folder: exfat.path, offer: exfatOffer)
         try exfatStore.write(.init(id: exfatOffer.id, offset: 0, data: bytes))
         try exfatStore.verify()
-        var tries = 0
-        return try exfatStore.commit { rename in
-            // Every exclusive rename is refused, as on these volumes; the reserved one goes through.
-            tries += 1
-            return tries.isMultiple(of: 2) ? rename() : ENOTSUP
+        return try exfatStore.commit { placement, operation in
+            // Every exclusive rename is refused, as on these volumes; the claim and the write go through.
+            placement == .exclusive ? ENOTSUP : operation()
         }.savedName
     }
     let exfatPayload = Data(repeating: 0x5A, count: 64)
@@ -510,6 +509,31 @@ func run() async throws {
     require(exfatStillKept == exfatPayload, "a volume without RENAME_EXCL replaced an existing file")
     let exfatNumbered = try Data(contentsOf: exfat.appendingPathComponent("taken (2).txt"))
     require(exfatNumbered == Data([1, 2, 3]), "the numbered file has the wrong bytes")
+    // A file that takes the claimed name before the bytes are written stays intact: the save is
+    // reported under the next name, never over the newcomer.
+    let newcomer = Data("someone else's file".utf8)
+    let arriving = Data(repeating: 0x42, count: 48)
+    let swapOffer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "swap.bin",
+                                      size: UInt64(arriving.count), sha256: digest(arriving))
+    let swapStore = try HostFileStore(folder: exfat.path, offer: swapOffer)
+    try swapStore.write(.init(id: swapOffer.id, offset: 0, data: arriving))
+    try swapStore.verify()
+    let swapPath = exfat.appendingPathComponent("swap.bin")
+    let swapSaved = try swapStore.commit { placement, operation in
+        if placement == .exclusive { return ENOTSUP }
+        if placement == .fill {
+            // The claim exists, and another process replaces it before the received bytes land.
+            try! fm.removeItem(at: swapPath)
+            try! newcomer.write(to: swapPath)
+        }
+        return operation()
+    }.savedName
+    let swapKept = try Data(contentsOf: swapPath)
+    let swapReceived = try Data(contentsOf: exfat.appendingPathComponent("swap (2).bin"))
+    require(swapSaved == "swap (2).bin", "a swapped claimed name was reported as saved")
+    require(swapKept == newcomer, "a file that took the claimed name was replaced")
+    require(swapReceived == arriving, "the received bytes were lost instead of saved under the next name")
+    print("PASS a volume without RENAME_EXCL saves, numbers a second file, keeps an incumbent, and never replaces a name swapped in after the claim")
     let saveWords = FileTransfer.CancelReason.pathFailureSentence("cantSave")
     let roomWords = FileTransfer.CancelReason.pathFailureSentence("noRoom")
     require(saveWords != nil && roomWords != nil && FileTransfer.CancelReason.pathFailureSentence("hashMismatch") == nil,

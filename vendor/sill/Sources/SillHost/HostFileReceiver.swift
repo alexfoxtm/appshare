@@ -211,11 +211,11 @@ final class HostFileReceiver {
                 do {
                     let received = try result.get()
                     if received == store.offer.size {
-                        let receipt = try store.commit { rename in
+                        let receipt = try store.commit { _, placement in
                             // Main owns the destination. The server holds the upload authority,
-                            // lock epoch and foreground only for the exclusive rename.
+                            // lock epoch and foreground for each placement step.
                             return self.server.whileUploadAuthorized(t.grant, for: ObjectIdentifier(t.connection), at: t.lock) {
-                                t.foreground.whileCurrent(rename)
+                                t.foreground.whileCurrent(placement)
                             } ?? nil
                         }
                         self.active = nil

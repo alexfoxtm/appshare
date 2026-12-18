@@ -103,9 +103,8 @@ final class HostFileStore {
         written += UInt64(chunk.data.count)
     }
 
-    func verify() throws {
-        guard written == offer.size, hash.finalize().map({ String(format: "%02x", $0) }).joined() == offer.sha256 else { throw Failure.hashMismatch }
-        let fd = file.fileDescriptor
+    /// The download's marks and final mode, on the descriptor that keeps the bytes.
+    private func finish(_ fd: Int32) throws {
         let quarantine = Data("0081;\(String(Int(Date().timeIntervalSince1970), radix: 16));AppShare;\(UUID().uuidString)".utf8)
         let origin = try PropertyListSerialization.data(fromPropertyList: ["Received through AppShare"], format: .binary, options: 0)
         for (key, data) in [("com.apple.quarantine", quarantine), ("com.apple.metadata:kMDItemWhereFroms", origin)] {
@@ -114,33 +113,61 @@ final class HostFileStore {
         guard fchmod(fd, 0o644) == 0, fsync(fd) == 0 else { throw Failure.cantSave }
     }
 
+    func verify() throws {
+        guard written == offer.size, hash.finalize().map({ String(format: "%02x", $0) }).joined() == offer.sha256 else { throw Failure.hashMismatch }
+        try finish(file.fileDescriptor)
+    }
+
+    /// The steps a placement takes: the exclusive rename; on a volume that refuses it, claiming a
+    /// name with an exclusive create; and writing the verified bytes into that claimed name.
+    enum Placement { case exclusive, claim, fill }
+
     /// The exclusive rename, which never replaces a name but which exFAT and FAT32 refuse.
     private func renameExclusive(_ name: String) -> Int32 {
         renameatx_np(staging.fileDescriptor, temporary, directory.fileDescriptor, name, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
     }
 
-    /// For a volume without RENAME_EXCL: claim the name with an exclusive create, then rename over
-    /// our own placeholder. An existing file still loses only to EEXIST, so nothing is replaced.
-    private func renameReserved(_ name: String) -> Int32 {
-        let d = directory.fileDescriptor
-        let placeholder = openat(d, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard placeholder >= 0 else { return errno }
-        var claimed = stat()
-        let known = fstat(placeholder, &claimed) == 0
-        close(placeholder)
-        if renameat(staging.fileDescriptor, temporary, d, name) == 0 { return 0 }
-        let failure = errno
-        // Remove only our own placeholder: a name swapped out from under us is not ours to delete.
-        var current = stat()
-        if known, fstatat(d, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
-           current.st_dev == claimed.st_dev, current.st_ino == claimed.st_ino {
-            unlinkat(d, name, 0)
+    /// Claims a name on a volume without RENAME_EXCL: an exclusive create that an existing file
+    /// refuses with EEXIST. The descriptor is kept open until the bytes are written into it, so the
+    /// name is never renamed over. Returns the descriptor, or -errno.
+    private func claim(_ name: String) -> Int32 {
+        let fd = openat(directory.fileDescriptor, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        return fd >= 0 ? fd : -errno
+    }
+
+    /// Writes the verified bytes into the claimed name, then confirms the name still refers to that
+    /// file. A name taken during the write is left intact and reported as EEXIST, so the caller
+    /// tries the next name; the received bytes are never reported saved over it.
+    private func fill(_ name: String, _ fd: Int32) -> Int32 {
+        var mine = stat()
+        guard fstat(fd, &mine) == 0 else { return errno }
+        guard lseek(file.fileDescriptor, 0, SEEK_SET) >= 0, lseek(fd, 0, SEEK_SET) >= 0 else { return errno }
+        guard fcopyfile(file.fileDescriptor, fd, nil, copyfile_flags_t(COPYFILE_DATA)) == 0 else {
+            let failure = errno
+            removeIfOurs(name, fd)
+            return failure
         }
-        return failure
+        do { try finish(fd) } catch {
+            removeIfOurs(name, fd)
+            return EIO
+        }
+        var current = stat()
+        guard fstatat(directory.fileDescriptor, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
+              current.st_dev == mine.st_dev, current.st_ino == mine.st_ino else { return EEXIST }
+        return 0
+    }
+
+    /// Unlinks `name` only while it still names the file open at `fd`.
+    private func removeIfOurs(_ name: String, _ fd: Int32) {
+        var mine = stat(), current = stat()
+        guard fstat(fd, &mine) == 0,
+              fstatat(directory.fileDescriptor, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
+              current.st_dev == mine.st_dev, current.st_ino == mine.st_ino else { return }
+        unlinkat(directory.fileDescriptor, name, 0)
     }
 
     /// Called only by the current consent/connection owner, after verification. Never replaces a name.
-    func commit(placing: (_ rename: () -> Int32) -> Int32?) throws -> UploadWire.Receipt {
+    func commit(placing: (_ placement: Placement, _ operation: () -> Int32) -> Int32?) throws -> UploadWire.Receipt {
         var source = stat(), named = stat()
         guard Self.path(of: directory.fileDescriptor) == folder,
               Self.path(of: staging.fileDescriptor) == folder + "/" + Self.staging,
@@ -152,12 +179,28 @@ final class HostFileStore {
             guard error == nil else { return false }
             let receipt = UploadWire.Receipt(id: offer.id, savedFolder: folder, savedName: name)
             guard UploadWire.Frame.complete(receipt).encoded() != nil else { error = .cantSave; return false }
-            guard let first = placing({ self.renameExclusive(name) }) else { error = .cancelled; return false }
+            guard let first = placing(.exclusive, { self.renameExclusive(name) }) else { error = .cancelled; return false }
             var result = first
             if result == ENOTSUP || result == EOPNOTSUPP {
-                // The volume has no exclusive rename (exFAT, FAT32): reserve the name instead.
-                guard let second = placing({ self.renameReserved(name) }) else { error = .cancelled; return false }
-                result = second
+                // The volume has no exclusive rename (exFAT, FAT32): claim the name, then fill it.
+                var claimed: Int32 = -1
+                guard let claim = placing(.claim, { claimed = self.claim(name); return claimed < 0 ? -claimed : 0 }) else {
+                    if claimed >= 0 { self.removeIfOurs(name, claimed); close(claimed) }
+                    error = .cancelled
+                    return false
+                }
+                if claim == 0 {
+                    guard let filled = placing(.fill, { self.fill(name, claimed) }) else {
+                        self.removeIfOurs(name, claimed)
+                        close(claimed)
+                        error = .cancelled
+                        return false
+                    }
+                    close(claimed)
+                    result = filled
+                } else {
+                    result = claim
+                }
             }
             if result == 0 { return false }
             if result == EEXIST { return true }
