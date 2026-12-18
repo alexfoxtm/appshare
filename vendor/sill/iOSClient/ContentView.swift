@@ -251,6 +251,8 @@ struct ContentView: View {
             .sheet(item: phoneApprovalSheet) { request in
                 ApprovalSheet(comparison: request.comparison, onApprove: { client.approvePhone(request) },
                               onDecline: { client.declinePhone(request) })
+                    .approvalPage()
+                    .background(Color(hex: AppShareDesign.Neutral.canvas).ignoresSafeArea())
             }
             .fullScreenCover(item: Binding(get: { client.macSignIn }, set: { value in
                 if value == nil { client.closeMacSignIn() }

@@ -32,3 +32,28 @@ struct ApprovalSheet: View {
         .background(Color(hex: AppShareDesign.Neutral.canvas))
     }
 }
+
+/// Keeps the approval comparison and both choices together on one page clear of the Duo's active
+/// fold (`DuoPosture.overlayPage`). The closed cover has no fold, so the page is its whole window
+/// and the sheet stays one card.
+private struct ApprovalPageModifier: ViewModifier {
+    @Environment(\.duoEnvironment) private var duoEnvironment
+
+    func body(content: Content) -> some View {
+        GeometryReader { geometry in
+            let page = DuoPosture.read(geometry, duoEnvironment).overlayPage(in: geometry.size)
+            if !page.isEmpty {
+                content
+                    .frame(width: page.width, height: page.height)
+                    .clipped()
+                    .position(x: page.midX, y: page.midY)
+            }
+        }
+    }
+}
+
+extension View {
+    func approvalPage() -> some View {
+        modifier(ApprovalPageModifier())
+    }
+}
