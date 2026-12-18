@@ -38,6 +38,20 @@ enum PickerCardMetrics {
         return 1
     }
 
+    /// The one page a single-column picker keeps to when a fold is in the way.
+    /// Open flat and the cover have no band, so they keep the full width. The book pose
+    /// uses one of its two pages, and the laptop pose the lower page (or the upper one
+    /// when the keyboard crowds it), exactly as `DuoPosture.pickerLevels` places them.
+    static func page(in bounds: CGRect, fold: FoldInfo, levels: DuoPosture.PickerLevels) -> CGRect {
+        guard fold.band != nil else { return bounds }
+        switch levels {
+        case .stack(let page):
+            return page
+        case .beside(let list, let detail):
+            return list.width * list.height >= detail.width * detail.height ? list : detail
+        }
+    }
+
     /// A reload is due only while the grid is visible and the scene is active.
     static func shouldRefresh(visible: Bool, sceneActive: Bool, now: Date, last: Date?) -> Bool {
         guard visible, sceneActive else { return false }
