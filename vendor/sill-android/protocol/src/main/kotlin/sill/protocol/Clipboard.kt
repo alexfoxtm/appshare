@@ -77,7 +77,9 @@ class ClipboardClient {
     var hostLevel: Int? = null
         private set
 
-    private var lastSent: String? = null
+    private data class Sent(val text: String, val stamp: Long?)
+
+    private var lastSent: Sent? = null
     private val arrivals = ArrayList<Double>()
     private var receipt: ByteArray? = null
     private var receiptAt = 0.0
@@ -128,15 +130,16 @@ class ClipboardClient {
 
     /**
      * The person tapped Paste. [text] is what they already read from this device; this method
-     * does not read a pasteboard. [receiptToken] is 16 bytes the caller then pings.
+     * does not read a pasteboard. [receiptToken] is 16 bytes the caller then pings. [clipStamp]
+     * is the device clipboard's change stamp at that read, when the caller knows one.
      */
-    fun paste(text: String, now: Double, receiptToken: ByteArray): PasteResult {
+    fun paste(text: String, now: Double, receiptToken: ByteArray, clipStamp: Long? = null): PasteResult {
         if (!share) return PasteResult.OptIn
         if (!ClipboardWire.hostTakes(hostLevel)) return PasteResult.Unavailable
         if (text.isEmpty()) return PasteResult.Empty
         val payload = ClipboardWire.textPayload(text) ?: return PasteResult.TooLong
         if (!admit(now)) return PasteResult.Rate
-        lastSent = text
+        lastSent = Sent(text, clipStamp)
         subscribed = true
         if (receiptToken.size == ClipboardWire.RECEIPT_BYTES) {
             receipt = receiptToken.copyOf()
@@ -146,20 +149,20 @@ class ClipboardClient {
     }
 
     /**
-     * Text from the Mac to write on this device, or null. The echo of [paste] is null while it
-     * still matches what this device sent (this host does not echo; a peer that does must not
-     * bounce the text back onto the Mac).
+     * Text from the Mac to write on this device, or null. The echo of [paste] is null only while
+     * it still matches what this device sent and the device clipboard has not changed since
+     * ([clipStamp] equal to the stamp [paste] recorded). Once the clipboard's stamp moves, or when
+     * either stamp is unknown, the same text is written: the person copied something else and
+     * meant to have this one. A match is not forgotten.
      */
-    fun incoming(payload: ByteArray): String? {
+    fun incoming(payload: ByteArray, clipStamp: Long? = null): String? {
         if (!share || !ClipboardWire.hostTakes(hostLevel)) return null
         val clip = ClipboardWire.parse(payload) ?: return null
         if (clip.stop) return null
         val text = clip.text ?: return null
         if (text.isEmpty() || text.toByteArray(Charsets.UTF_8).size > ClipboardWire.MAX_TEXT_BYTES) return null
-        if (text == lastSent) {
-            lastSent = null
-            return null
-        }
+        val sent = lastSent
+        if (sent != null && sent.text == text && sent.stamp != null && sent.stamp == clipStamp) return null
         return text
     }
 

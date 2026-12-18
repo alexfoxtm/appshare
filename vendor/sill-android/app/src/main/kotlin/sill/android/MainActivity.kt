@@ -4925,8 +4925,13 @@ class MainActivity : Activity() {
         row.render(shown, chooseApp = chooseAgain)
     }
 
+    private fun clipStamp(): Long? {
+        val cm = getSystemService(ClipboardManager::class.java) ?: return null
+        return cm.primaryClipDescription?.timestamp?.takeIf { it != 0L }
+    }
+
     private fun writeIncomingClipboard(payload: ByteArray) {
-        val text = clipboard.incoming(payload) ?: return
+        val text = clipboard.incoming(payload, clipStamp()) ?: return
         val cm = getSystemService(ClipboardManager::class.java) ?: return
         val clip = ClipData.newPlainText("Text from Mac", text)
         clip.description.extras = android.os.PersistableBundle().apply {
@@ -4958,7 +4963,7 @@ class MainActivity : Activity() {
         val cm = getSystemService(ClipboardManager::class.java)
         val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
         val token = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        when (val result = clipboard.paste(text, nowSeconds(), token)) {
+        when (val result = clipboard.paste(text, nowSeconds(), token, clipStamp())) {
             is PasteResult.Send -> {
                 session?.send(Kind.CLIPBOARD, result.payload)
                 session?.send(Kind.PING, result.receipt)
