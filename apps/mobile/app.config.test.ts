@@ -385,7 +385,9 @@ it("refuses pairing links on the exact first-party alias set", async () => {
       registeredAndroid,
     );
     // The guard stays on exact hosts only, so unrelated schemes and non-pairing routes pass.
-    expect(generated.appDelegate).toContain('return host == "network-pair" || host == "pair"');
+    // iOS hands the T3 pair link to JavaScript; Android still refuses both hosts.
+    expect(generated.appDelegate).toContain('return host == "network-pair"');
+    expect(generated.appDelegate).not.toContain('host == "pair"');
     expect(generated.mainActivity).toContain('(host == "network-pair" || host == "pair")');
   }
 

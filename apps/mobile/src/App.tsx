@@ -15,6 +15,7 @@ import {
   installAppearanceRuntime,
   useAppearancePreferences,
 } from "./features/settings/appearance/AppearancePreferencesProvider";
+import { PairLinkIngress } from "./features/connection/PairLinkIngress";
 import { HomeTerminalHost } from "./features/terminal/HomeTerminalHost";
 import { I18nProvider } from "./i18n/I18nProvider";
 import {
@@ -91,6 +92,7 @@ function AppContent() {
                 <RootStack reconcileOrientation={reconcileOrientation} />
               </RootNavigationHost>
             </NavigationContainer>
+            <PairLinkIngress />
           </NativeLayoutMetricsProvider>
           <Dialog.Host />
           <OverlayPortalHost />

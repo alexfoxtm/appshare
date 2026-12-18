@@ -56,9 +56,10 @@ function getIosBundleScheme(config) {
   return bundleIdentifier.toLowerCase();
 }
 
-// Closed, explicit set of first-party schemes the native guard refuses. Android keeps the
-// dev-client alias even in production: MainActivity is exported, so an explicit-component
-// intent can carry exp+appshare://pair past the (removed) intent filter.
+// Closed, explicit set of first-party schemes the native guard inspects. iOS refuses
+// only the native AppShare Network pairing; the T3 pair link is read in JavaScript.
+// Android keeps the dev-client alias even in production: MainActivity is exported, so an
+// explicit-component intent can carry exp+appshare://pair past the (removed) intent filter.
 function pairingLinkAliases(config, platform) {
   if (platform !== "ios" && platform !== "android") {
     throw new Error(`${plugin}: unsupported platform ${platform}.`);
@@ -170,7 +171,10 @@ function applyAppDelegate(contents, schemes) {
   static func matches(_ url: URL?) -> Bool {
     guard let url, let scheme = url.scheme?.lowercased(), schemes.contains(scheme) else { return false }
     let host = url.host(percentEncoded: false)?.lowercased()
-    return host == "network-pair" || host == "pair"
+    // The native AppShare Network pairing is still refused. The T3 pair link
+    // (appshare://pair?pairingUrl=…) is read in JavaScript, which reports a
+    // malformed link and leaves a running pairing alone.
+    return host == "network-pair"
   }
 
   static func filter(
