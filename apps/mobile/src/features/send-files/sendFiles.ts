@@ -515,8 +515,11 @@ const STOP_SENTENCES: Record<SendStop, (macName: string) => string> = {
 
 function stopSentence(stop: SendStop, macName: string): string {
   // A newer Mac can name a stop this build does not know: say what happened in
-  // plain words, never show its wire code.
-  const sentence: ((macName: string) => string) | undefined = STOP_SENTENCES[stop];
+  // plain words, never show its wire code. The record is a plain object, so a
+  // name from its prototype chain ("toString", "__proto__") must count as unknown.
+  const sentence: ((macName: string) => string) | undefined = Object.hasOwn(STOP_SENTENCES, stop)
+    ? STOP_SENTENCES[stop]
+    : undefined;
   return sentence ? sentence(macName) : m(msg`The transfer stopped.`);
 }
 

@@ -220,6 +220,16 @@ describe("a stop is never shown as its code", () => {
     expect(shown.sentence).toBe("The transfer stopped.");
     expect(shown.sentence).not.toContain("noRoom");
   });
+
+  test("a stop named after an Object member is unknown too", () => {
+    for (const stop of ["toString", "constructor", "hasOwnProperty", "__proto__"]) {
+      const shown = view(
+        receive(createSendFilesModel(OWNER), event({ stop: stop as unknown as SendStop })),
+      );
+      expect(shown.state, stop).toBe("stopped");
+      expect(shown.sentence, stop).toBe("The transfer stopped.");
+    }
+  });
 });
 
 describe("time left", () => {
