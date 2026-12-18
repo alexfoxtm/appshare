@@ -86,6 +86,8 @@ object Json {
     }
 
     private class Parser(val s: String) {
+        private val NUMBER = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
+
         var i = 0
 
         fun skipWs() {
@@ -175,38 +177,59 @@ object Json {
                             't' -> sb.append('\t')
                             'u' -> {
                                 if (i + 4 > s.length) throw ParseError("bad \\u escape")
-                                var code = 0
-                                for (k in 0 until 4) {
-                                    val digit = when (val h = s[i + k]) {
-                                        in '0'..'9' -> h - '0'
-                                        in 'a'..'f' -> h - 'a' + 10
-                                        in 'A'..'F' -> h - 'A' + 10
-                                        else -> throw ParseError("bad \\u escape")
-                                    }
-                                    code = (code shl 4) or digit
-                                }
-                                sb.append(code.toChar())
+                                val code = hex4(i)
                                 i += 4
+                                when {
+                                    code in 0xD800..0xDBFF -> {
+                                        // A high surrogate is only valid as the first half of an
+                                        // escaped pair; a raw low surrogate is not accepted.
+                                        if (i + 6 > s.length || s[i] != '\\' || s[i + 1] != 'u') {
+                                            throw ParseError("lone high surrogate")
+                                        }
+                                        val low = hex4(i + 2)
+                                        if (low !in 0xDC00..0xDFFF) throw ParseError("lone high surrogate")
+                                        sb.append(code.toChar()).append(low.toChar())
+                                        i += 6
+                                    }
+                                    code in 0xDC00..0xDFFF -> throw ParseError("lone low surrogate")
+                                    else -> sb.append(code.toChar())
+                                }
                             }
                             else -> throw ParseError("bad escape \\$e")
                         }
                     }
-                    else -> sb.append(c)
+                    else -> {
+                        if (c < ' ') throw ParseError("raw control character in string")
+                        sb.append(c)
+                    }
                 }
             }
         }
 
+        /** Four ASCII hex digits at [at], or a ParseError. */
+        private fun hex4(at: Int): Int {
+            var code = 0
+            for (k in 0 until 4) {
+                val digit = when (val h = s[at + k]) {
+                    in '0'..'9' -> h - '0'
+                    in 'a'..'f' -> h - 'a' + 10
+                    in 'A'..'F' -> h - 'A' + 10
+                    else -> throw ParseError("bad \\u escape")
+                }
+                code = (code shl 4) or digit
+            }
+            return code
+        }
+
         private fun num(): Any {
             val start = i
-            if (s[i] == '-') i++
-            var isDouble = false
             while (i < s.length) {
                 val c = s[i]
-                if (c in '0'..'9') { i++; continue }
-                if (c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-') { isDouble = true; i++; continue }
-                break
+                if (c in '0'..'9' || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-') i++ else break
             }
             val t = s.substring(start, i)
+            if (!NUMBER.matches(t)) throw ParseError("bad number '$t'")
+            val isDouble = t.indexOfAny(charArrayOf('.', 'e', 'E')) >= 0
             return try {
                 if (isDouble) t.toDouble() else t.toLong()
             } catch (_: NumberFormatException) {
