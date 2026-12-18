@@ -26,6 +26,12 @@ MUTANTS = [
      "                self.sendScopedList(to: connection, switchFailed: true)",
      '                self.sessionLog.notice("bg.holdClaim.missingWindow win=\\(hold.windowID)")\n'
      "                self.cancelBackgroundHold()"),
+    ("a missing window strands the hold",
+     '                self.sessionLog.notice("bg.holdClaim.missingWindow win=\\(hold.windowID)")\n'
+     "                self.sendScopedList(to: connection, switchFailed: true)",
+     '                self.sessionLog.notice("bg.holdClaim.missingWindow win=\\(hold.windowID)")\n'
+     "                self.lastScopedGeneration = UUID()\n"
+     "                self.sendScopedList(to: connection, switchFailed: true)"),
     ("a successful grant keeps the hold",
      "            if ok {\n"
      "                if self.backgroundHold?.generation == hold.generation { self.cancelBackgroundHold() }\n"

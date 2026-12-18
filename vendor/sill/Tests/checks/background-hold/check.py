@@ -57,6 +57,10 @@ miss = at("bg.holdClaim.missingWindow")
 miss_return = body.find("return", miss)
 check("sendScopedList(to: connection, switchFailed: true)" in body[miss:miss_return],
       "a missing window is not reported to the device")
+# 3b. The miss leaves the hold claimable: the generation the claim guard reads is untouched, so
+# this device's next hello before the hold expires can try again.
+check("lastScopedGeneration" not in body[miss:miss_return],
+      "a missing window moves the generation a later hello claims under")
 
 # 4. A successful grant clears the hold; a refused one keeps it, reports, and gives it back.
 after_grant = body[grant : at("bg.holdClaim.done")]
