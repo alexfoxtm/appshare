@@ -350,17 +350,20 @@ struct PickerCardGrid: View {
     }
 
     private func picture(for item: PickerCardItem) -> UIImage? {
-        if let live = sessionImage(item) { return live }
+        // The choice id is exact; a name and title can belong to two windows.
         if let current = client.pickerPreviews[item.id] { return current }
+        if let live = sessionImage(item) { return live }
         return images[item.imageKey]
     }
 
     private func sessionImage(_ item: PickerCardItem) -> UIImage? {
         guard item.isWindow else { return nil }
-        guard let window = client.windows.first(where: {
+        let matches = client.windows.filter {
             SafeText.label($0.appName, limit: WindowPickerState.maxApp) == item.app
                 && SafeText.label($0.title, limit: WindowPickerState.maxTitle) == item.title
-        }) else { return nil }
+        }
+        // Two windows of one app can share a title; then neither owns this picture.
+        guard matches.count == 1, let window = matches.first else { return nil }
         return client.scopedThumbnails[window.id] ?? client.thumbnails[window.id]
     }
 
@@ -448,29 +451,43 @@ struct PickerCardGrid: View {
 
     private func captureImages() {
         guard let choices = client.windowPicker?.choices else { return }
+        let items = choices.map(PickerCardItem.init)
+        let unique = PickerCardBoard.uniqueImageKeys(items)
         var next = images
-        for choice in choices {
+        for (choice, item) in zip(choices, items) {
             if let image = client.pickerPreviews[choice.id] {
-                next[PickerCardItem(choice).imageKey] = image
+                next[item.imageKey] = image
             }
         }
+        // A shared key would show one window's picture on its same-titled twin.
+        for key in Set(items.map(\.imageKey)).subtracting(unique) { next[key] = nil }
         images = next
     }
 
     private func activate(_ item: PickerCardItem, allApps: Bool) async {
+        let rank = equalRank(item, allApps: allApps)
         if choose(item, allApps: allApps) { return }
         await load(allApps: allApps, previews: !allApps && item.isWindow)
-        if choose(item, allApps: allApps, matchKey: item.imageKey) { return }
+        if choose(item, allApps: allApps, matchKey: item.imageKey, rank: rank) { return }
         problem = "The app list changed or the connection is busy. Try again."
     }
 
-    private func choose(_ item: PickerCardItem, allApps: Bool, matchKey: String? = nil) -> Bool {
+    /// Where the tapped card sits among the cards that share its picture key.
+    /// Two windows of one app can share it, and a retry must reopen the same one.
+    private func equalRank(_ item: PickerCardItem, allApps: Bool) -> Int? {
+        let items = (allApps ? installed : running)?.items ?? []
+        let same = items.filter { $0.imageKey == item.imageKey }
+        return same.firstIndex { $0.id == item.id }
+    }
+
+    private func choose(_ item: PickerCardItem, allApps: Bool, matchKey: String? = nil, rank: Int? = nil) -> Bool {
         guard let picker = client.windowPicker, picker.state == .ready, let offer = picker.offer,
               (picker.catalog == WindowPickerState.installedCatalog) == allApps else { return false }
         let choices = picker.choices ?? []
         let match: WindowPickerState.Choice?
         if let matchKey {
-            match = choices.first { PickerCardItem($0).imageKey == matchKey }
+            let items = choices.map(PickerCardItem.init)
+            match = PickerCardBoard.retryIndex(items, key: matchKey, rank: rank).map { choices[$0] }
         } else {
             match = choices.first { $0.id == item.id }
         }

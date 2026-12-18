@@ -109,6 +109,27 @@ check("minimized is its own marker",
         && PickerCardBoard.marker(detail: "Off-screen") == .hidden
         && PickerCardBoard.rowDetail(notes, segment: .windows) == "Notes")
 
+let terminalOne = PickerCardItem(id: "t1", app: "Terminal", title: "zsh", kind: "window", detail: nil,
+                                bundleID: "com.apple.Terminal", appID: "app-terminal",
+                                iconPNG: nil, virtualDesktop: nil)
+var terminalTwo = terminalOne
+terminalTwo.id = "t2"
+check("two same-titled windows share one picture key", terminalOne.imageKey == terminalTwo.imageKey)
+check("a shared picture key is not a stable picture",
+      PickerCardBoard.uniqueImageKeys([terminalOne, terminalTwo, safari]) == [safari.imageKey])
+var terminalOneNext = terminalOne
+terminalOneNext.id = "t1-next"
+var terminalTwoNext = terminalTwo
+terminalTwoNext.id = "t2-next"
+let reloadedTerminals = [terminalOneNext, terminalTwoNext]
+check("a retry reopens the tapped same-titled window, not its twin",
+      PickerCardBoard.retryIndex(reloadedTerminals, key: terminalOne.imageKey, rank: 1) == 1)
+check("a retry falls back to the first match when the rank is gone",
+      PickerCardBoard.retryIndex(reloadedTerminals, key: terminalOne.imageKey, rank: nil) == 0
+        && PickerCardBoard.retryIndex(reloadedTerminals, key: terminalOne.imageKey, rank: 7) == 0)
+check("a retry with no match opens nothing",
+      PickerCardBoard.retryIndex(reloadedTerminals, key: "missing", rank: 0) == nil)
+
 if fails == 0 {
     print("picker-cards: all checks passed")
 } else {
