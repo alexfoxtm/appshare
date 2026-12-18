@@ -232,8 +232,8 @@ test("a full-height exclusion never leaves a tap inside the band", () => {
     },
   });
   expect(layout.fallback).toBe(true);
-  // The system keeps the band; the one 56 pt panel sits against the usable edge.
-  expect(layout.panel.x + layout.panel.width).toBeLessThanOrEqual(867);
+  // An occlusion never keeps the panel off the hardware edge: it reaches 951.
+  expect(layout.panel.x + layout.panel.width).toBe(951);
   expect(layout.contentReservation).toBe(140);
   for (const target of [layout.first, layout.footer!]) {
     expect(target.x + target.width + 2).toBeLessThanOrEqual(867);
@@ -247,7 +247,7 @@ test("a full-height exclusion never leaves a tap inside the band", () => {
     },
   });
   expect(wide.fallback).toBe(true);
-  expect(wide.panel).toEqual({ x: 744, y: 0, width: 56, height: 669 });
+  expect(wide.panel).toEqual({ x: 744, y: 0, width: 207, height: 669 });
   expect(wide.contentReservation).toBe(207);
   expect(wide.first.x).toBe(750);
   expect(wide.footer!.x).toBe(750);
@@ -296,7 +296,7 @@ test("a fallback never selects the band it could not confirm", () => {
     },
   });
   expect(kept.fallback).toBe(true);
-  expect(kept.panel).toEqual({ x: 839, y: 0, width: 56, height: 669 });
+  expect(kept.panel).toEqual({ x: 839, y: 0, width: 140, height: 669 });
 });
 
 test("an unconfirmed band keeps one flush surface and clears the photographed capsule", () => {

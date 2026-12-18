@@ -449,7 +449,15 @@ function extendToEdge(
   const from = edge === "left" ? 0 : panel.x + panel.width;
   const to = edge === "left" ? panel.x : ownerWidth;
   if (to - from <= 0) return panel;
-  if (regions.some((region) => region.x < to && region.x + region.width > from)) return panel;
+  // Only a division (hinge or split) stops the panel. An occlusion such as the
+  // status capsule sits over content and must not keep the panel off the edge.
+  if (
+    regions.some(
+      (region) => region.kind === "division" && region.x < to && region.x + region.width > from,
+    )
+  ) {
+    return panel;
+  }
   return edge === "left"
     ? { ...panel, x: 0, width: panel.x + panel.width }
     : { ...panel, width: ownerWidth - panel.x };
