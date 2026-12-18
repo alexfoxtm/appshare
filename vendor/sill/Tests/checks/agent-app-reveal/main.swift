@@ -157,6 +157,14 @@ check("verified document window and unknown live visibility block the menu",
 check("partial AX lookup without a visible window does not skip status reveal",
       canOpenWindow(hasAXWindows: nil, visibleIDs: visible))
 
+let onScreenIDs = Policy.visibleIDs(in: [onScreen], ownPID: 99)
+let secondOnScreen = window(3, title: "Réseau Notes", onScreen: true)
+check("an already visible window is not newly visible",
+      onScreenIDs == [onScreen.id] && Policy.newlyVisibleIDs(onScreenIDs, after: onScreenIDs).isEmpty)
+check("only the window that was not visible is newly visible",
+      Policy.newlyVisibleIDs(Policy.visibleIDs(in: [onScreen, secondOnScreen], ownPID: 99),
+                             after: onScreenIDs) == [secondOnScreen.id])
+
 @MainActor func appeared(_ stepThatShowsWindow: Policy.Step, late: Bool = false) async -> Policy.Step? {
     var chosenAt: Policy.Step?
     let prior = Policy.visibleIDs(in: late ? [] : [offScreen], ownPID: 99)
