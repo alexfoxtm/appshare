@@ -7,5 +7,5 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
 if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
-swiftc -O Sources/SillHost/MicrophoneReaders.swift Sources/SillHost/MicrophoneRoute.swift "$here/main.swift" -o "$out/check"
+swiftc -O -package-name sill -D MIC_KEEPER_CHECK Sources/SillHost/MicrophoneReaders.swift Sources/SillHost/MicrophoneRoute.swift Sources/SillHost/MicrophoneKeeper.swift "$here/main.swift" -o "$out/check"
 "$out/check"

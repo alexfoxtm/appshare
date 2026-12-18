@@ -1,2 +1,4 @@
 Sources/SillHost/MicrophoneReaders.swift
 Sources/SillHost/MicrophoneRoute.swift
+Sources/SillHost/MicrophoneKeeper.swift
+flags: -package-name sill -D MIC_KEEPER_CHECK
