@@ -20,6 +20,7 @@ import {
 import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
 import { MirrorMenuChoiceRow, MirrorMenuPanel, MirrorMenuRow } from "./MirrorChromeSurface";
 import type { MirrorRect } from "./mirrorLayout.ts";
+import type { CropEdge } from "./mirrorCropGeometry.ts";
 import { MirrorQualitySection } from "./MirrorQualitySection";
 import { qualitySummary } from "./mirrorQuality.ts";
 
@@ -50,7 +51,12 @@ export function MirrorOverflowMenu(props: {
     readonly onSelect: (mode: "fit" | "fill") => void;
     readonly onReset?: (() => void) | undefined;
     /** What a Fill crops and how to reach the rest, from the live viewport. */
-    readonly cropNote?: string | null;
+    readonly crop?: {
+      readonly scale: number;
+      readonly edges: readonly CropEdge[];
+      /** A one-finger drag pans here: iOS Direct Touch only. */
+      readonly dragPans: boolean;
+    } | null;
   };
   /** Match the Mac's display to this device, when the aspects are far apart. */
   readonly match?: { readonly onPress: () => void } | null;
@@ -118,16 +124,37 @@ export function MirrorOverflowMenu(props: {
     value === "auto" ? gt`Auto` : `${value} fps`;
   // The level lives here instead of over the picture: one decimal in the
   // locale's own digits and separator, and nothing to read at fit. In Fill it
-  // says what is cropped, not a bare number.
+  // says what is cropped, not a bare number, and keeps the exact factor: a
+  // 1.25 cover reads 1.25, never a rounded 1.3.
   const scale = props.scaling.scale;
   const scaleText = new Intl.NumberFormat(locale, {
     minimumFractionDigits: 1,
-    maximumFractionDigits: 1,
+    maximumFractionDigits: 2,
   }).format(scale);
+  const crop = props.scaling.crop ?? null;
+  const cropEdges =
+    crop === null
+      ? ""
+      : crop.edges.length === 1
+        ? `${crop.edges[0]} edge`
+        : `${crop.edges.slice(0, -1).join(", ")} and ${crop.edges[crop.edges.length - 1]} edges`;
+  const cropText =
+    crop === null
+      ? ""
+      : new Intl.NumberFormat(locale, {
+          minimumFractionDigits: 1,
+          maximumFractionDigits: 2,
+        }).format(crop.scale);
+  const cropNote =
+    crop === null
+      ? null
+      : crop.dragPans
+        ? gt`Cropped ${{ scale: cropText }}× · ${{ edges: cropEdges }} hidden. Drag to pan.`
+        : gt`Cropped ${{ scale: cropText }}× · ${{ edges: cropEdges }} hidden.`;
   const zoomNote = !props.scaling.enabled
     ? gt`Unavailable`
-    : props.scaling.mode === "fill" && props.scaling.cropNote
-      ? props.scaling.cropNote
+    : props.scaling.mode === "fill" && cropNote
+      ? cropNote
       : scale >= 1.05
         ? `${scaleText}×`
         : null;

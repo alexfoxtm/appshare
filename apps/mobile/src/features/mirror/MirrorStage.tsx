@@ -1246,20 +1246,18 @@ export function MirrorStage(props: {
           avoid: trackpadDeck !== null ? [trackpadDeck] : [],
         })
       : null;
-  // What Fill hides, in the sheet's words: the live viewport decides the
-  // edges, so a taller Mac reads top and bottom instead.
-  const hiddenEdges = zoom.visible !== null ? cropHiddenEdges(zoom.visible) : [];
-  const hiddenEdgesLabel =
-    hiddenEdges.length === 1
-      ? `${hiddenEdges[0]} edge`
-      : hiddenEdges.length > 1
-        ? `${hiddenEdges.slice(0, -1).join(", ")} and ${hiddenEdges[hiddenEdges.length - 1]} edges`
-        : "";
-  const cropNote =
-    zoom.mode === "fill" && hiddenEdges.length > 0
-      ? resolve(
-          msg`Cropped ${{ scale: zoom.scale.toFixed(1) }}× · ${{ edges: hiddenEdgesLabel }} hidden. Drag to pan.`,
-        )
+  // What Fill hides, for the sheet: the live viewport decides the edges, so a
+  // taller Mac reads top and bottom instead, and the sentence keeps the exact
+  // crop factor (1.25 never rounds to 1.3).
+  const crop =
+    zoom.mode === "fill" && zoom.visible !== null && isPictureCropped(zoom.visible)
+      ? {
+          scale: zoom.scale,
+          edges: cropHiddenEdges(zoom.visible),
+          dragPans:
+            Platform.OS === "ios" &&
+            (inputModeControlState?.mode ?? "directTouch") === "directTouch",
+        }
       : null;
   // Match is the one mode that fills the Duo with no crop and no bands: offer
   // it only when the Mac's shape is far enough from the stage's (over 10%).
@@ -2185,7 +2183,6 @@ export function MirrorStage(props: {
           onOverflow={openOverflow}
           keyboard={railKeyboard}
           inputMode={inputModeControl ?? null}
-          microphone={microphone}
         />
       ) : null}
       {/* Screen-reader order: controls first, then the picture. */}
@@ -2354,7 +2351,7 @@ export function MirrorStage(props: {
                 fillDisabled: !zoom.fillAvailable,
                 enabled: zoom.available,
                 onSelect: selectZoomMode,
-                cropNote,
+                crop,
                 onReset:
                   zoom.mode === "fit" && zoom.fitAvailable && zoom.scale > 1
                     ? () => void zoom.run("fit")

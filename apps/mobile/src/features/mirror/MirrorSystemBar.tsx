@@ -9,7 +9,6 @@ import { useGT } from "gt-react-native";
 
 import { Toolbar } from "../../components/ui/Toolbar";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
-import { microphoneDisabled, microphoneOn } from "./MicrophoneControl.ts";
 import type {
   MirrorChromeActions,
   MirrorInputModeToggle,
@@ -23,7 +22,7 @@ const ON_TINT = "#0A84FF";
 export function MirrorSystemBar(
   props: Pick<
     MirrorChromeActions,
-    "displayDisabled" | "onOpenDisplay" | "onDisconnect" | "onOverflow" | "microphone"
+    "displayDisabled" | "onOpenDisplay" | "onDisconnect" | "onOverflow"
   > & {
     /** False hides the bar: the stage then draws no session controls at all. */
     readonly shown: boolean;
@@ -37,9 +36,8 @@ export function MirrorSystemBar(
   },
 ) {
   const gt = useGT();
-  const { keyboard, inputMode, microphone } = props;
+  const { keyboard, inputMode } = props;
   const trackpad = inputMode?.mode === "touchpad";
-  const micOn = microphone ? microphoneOn(microphone.state) : false;
   const inert = props.inert === true;
   return (
     <>
@@ -93,15 +91,6 @@ export function MirrorSystemBar(
                 disabled={inputMode.disabled || inert}
                 onPress={() => inputMode.onSelect(trackpad ? "directTouch" : "touchpad")}
                 {...(trackpad ? { variant: "prominent" as const, tintColor: ON_TINT } : {})}
-              />
-            ) : null}
-            {microphone ? (
-              <Toolbar.Button
-                icon={micOn ? "mic.fill" : "mic"}
-                accessibilityLabel={micOn ? gt`Microphone on` : gt`Microphone`}
-                disabled={microphoneDisabled(microphone.state) || inert}
-                onPress={microphone.onPress}
-                {...(micOn ? { variant: "prominent" as const, tintColor: ON_TINT } : {})}
               />
             ) : null}
             <Toolbar.Button

@@ -293,6 +293,22 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private val baseFloor: Double get() =
     if (base == MirrorBaseScale.FILL) coverZoom else MirrorGeometry.MIN_ZOOM
 
+  /**
+   * Fill's base is a floor even when a touch stops its animation: the drawing
+   * lands on the cover instead of resting letterboxed while still reporting
+   * Fill. Fit is not held, so a Fit animation still stops where it is.
+   */
+  private fun holdBaseFloor() {
+    if (base != MirrorBaseScale.FILL) return
+    val picture = picture ?: return
+    if (!MirrorGeometry.isDrawable(pane, picture)) return
+    val floor = baseFloor
+    if (zoom >= floor) return
+    zoom = floor
+    val fitted = MirrorGeometry.fittedSize(pane, picture)
+    pan = MirrorGeometry.clampPan(pan, MirrorGeometry.panLimits(pane, fitted, floor))
+  }
+
   init {
     // The JavaScript chrome replaces this with its translated label when it
     // mounts; the native fallback keeps the picture from being an unnamed stop.
@@ -1271,8 +1287,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       }
       return true
     }
-    // A contact owns the drawing: a zoom command still moving stops here.
-    if (event.actionMasked == MotionEvent.ACTION_DOWN) cancelZoomAnimation()
+    // A contact owns the drawing: a zoom command still moving stops here, and
+    // a stopped Fill lands on its cover rather than a letterboxed frame.
+    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+      cancelZoomAnimation()
+      holdBaseFloor()
+    }
     when (event.actionMasked) {
       // This view owns the whole stream, multi-touch included: an ancestor
       // must not steal a pinch halfway (its ACTION_CANCEL would end it).

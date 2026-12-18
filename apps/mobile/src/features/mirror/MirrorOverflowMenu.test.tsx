@@ -749,15 +749,27 @@ it("labels a Fill crop and offers Match beside Fit and Fill", async () => {
         ...fullProps().scaling,
         mode: "fill",
         scale: 1.25,
-        cropNote: "Cropped 1.2× · left and right edges hidden. Drag to pan.",
+        crop: { scale: 1.25, edges: ["left", "right"], dragPans: true },
       },
       match: { onPress: onMatch },
     });
-    expect(ui.text()).toContain("Cropped 1.2× · left and right edges hidden. Drag to pan.");
+    // The exact factor survives: 1.25 is never rounded to 1.3.
+    expect(ui.text()).toContain("Cropped 1.25× · left and right edges hidden. Drag to pan.");
     const match = ui.row("Use the whole screen")!;
     expect(match.getAttribute("aria-valuetext")).toBe("Match this device");
     await act(async () => match.click());
     expect(onMatch).toHaveBeenCalledOnce();
+    // Trackpad (or Android) keeps the crop sentence but promises no drag.
+    await ui.render({
+      scaling: {
+        ...fullProps().scaling,
+        mode: "fill",
+        scale: 1.25,
+        crop: { scale: 1.25, edges: ["left", "right"], dragPans: false },
+      },
+    });
+    expect(ui.text()).toContain("Cropped 1.25× · left and right edges hidden.");
+    expect(ui.text()).not.toContain("Drag to pan.");
   } finally {
     await ui.dispose();
   }
