@@ -159,13 +159,14 @@ export function MirrorOverflowMenu(props: {
               onPress={() => setPage("spaces")}
             />
           ) : null}
-          {props.keys ? (
+          {/* A build with no key control draws no Keys row: a dead
+              "Unavailable" row never leads the menu. */}
+          {props.keys?.available ? (
             <MirrorMenuRow
               icon="keyboard"
               title={gt`Keys`}
-              value={!props.keys.available ? gt`Unavailable` : props.keys.open ? gt`On` : gt`Off`}
+              value={props.keys.open ? gt`On` : gt`Off`}
               checked={props.keys.open}
-              disabled={!props.keys.available}
               // The strip it opens lives at the bottom edge: dismiss to see it.
               onPress={() => {
                 props.keys?.onToggle();
