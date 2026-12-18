@@ -669,8 +669,8 @@ export function beginMirrorTextSelection(): Promise<boolean> {
 export type AppShareMirrorViewProps = ViewProps & {
   ref?: Ref<AppShareMirrorViewHandle>;
   /**
-   * Where a screen share starts. Default `'fit'`. A window share always
-   * starts at fit and ignores `'cover'`; the native side holds that rule.
+   * Where a screen share starts. Default `'fit'`; `'auto'` picks fit or cover from the shapes.
+   * A window share always starts at fit; the native side holds that rule.
    * Read once, when a share's first frame is drawn.
    */
   startAt?: StartAt;

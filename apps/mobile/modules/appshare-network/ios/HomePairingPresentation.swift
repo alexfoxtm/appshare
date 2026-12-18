@@ -113,12 +113,22 @@ final class HomePresentation: NSObject, ObservableObject {
 
     func text(_ key: String) -> String { request.copy[key] ?? "" }
 
+    /// The camera TCC alert is presented on this host, so it is a cover that
+    /// belongs to the request: while it is up the sheet is not detached.
+    /// `inactive()` already keeps the presentation for this phase; the
+    /// attachment checks must agree or the watchdog cancels underneath it.
+    private var requestingPermission: Bool {
+        if case .permission = phase { return true }
+        return false
+    }
+
     private var attached: Bool {
         guard !ended, request.lifetime.isCurrent, let window, !window.isHidden, let scene,
               window.windowScene === scene, let anchor, anchor.window === window, registered(),
               PairingAnchorMount.token(of: anchor) == request.mount, let controller,
               controller.viewIfLoaded?.window === window, controller.presentingViewController != nil,
-              !controller.isBeingDismissed, controller.presentedViewController == nil else { return false }
+              !controller.isBeingDismissed,
+              controller.presentedViewController == nil || requestingPermission else { return false }
         return selected?.isCurrent != false
     }
 
@@ -152,6 +162,9 @@ final class HomePresentation: NSObject, ObservableObject {
                 guard let self, !self.ended else { return }
                 if self.controller?.isBeingPresented == true && ContinuousClock.now < self.expires { continue }
                 guard self.attached else { self.cancel(); return }
+                // The permission alert can still be dismissing when activation
+                // arrives; retry the transition once it is gone.
+                if case .permission = self.phase, self.granted { self.resumePermission() }
                 if !self.scanningStarted && ContinuousClock.now >= self.expires {
                     self.fail(self.choices.isEmpty ? "none" : "expired")
                     return
@@ -212,7 +225,8 @@ final class HomePresentation: NSObject, ObservableObject {
     }
 
     @objc private func resumePermission() {
-        guard case .permission = phase, granted, active else { return }
+        guard case .permission = phase, granted, active,
+              controller?.presentedViewController == nil else { return }
         guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
               DataScannerViewController.isAvailable else { return fail("camera-unavailable") }
         phase = .scanning

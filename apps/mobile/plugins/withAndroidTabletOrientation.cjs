@@ -1,8 +1,8 @@
 const { AndroidConfig, withAndroidManifest, withMainActivity } = require("expo/config-plugins");
 
 // FULL_USER respects rotation lock. Foldables change smallestScreenWidthDp without recreating
-// the activity, so configuration changes re-evaluate only while Mirror is focused; onResume is
-// the one evaluation that also restores portrait after leaving Mirror.
+// the activity, so configuration changes re-evaluate while Mirror is focused or to release the
+// lock on a tablet-width window; onResume is the one evaluation that also restores portrait.
 
 const ORIENTATION_METHODS = `
   private val mirrorOrientation = expo.modules.t3nativecontrols.T3MirrorOrientation(::applyTabletOrientation)
@@ -19,7 +19,10 @@ const ORIENTATION_METHODS = `
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
-    if (expo.modules.t3nativecontrols.T3OrientationPolicy.appliesOnConfigurationChange(mirrorOrientation.focused)) {
+    if (expo.modules.t3nativecontrols.T3OrientationPolicy.appliesOnConfigurationChange(
+        focused = mirrorOrientation.focused,
+        smallestScreenWidthDp = newConfig.smallestScreenWidthDp,
+      )) {
       applyTabletOrientation()
     }
   }

@@ -323,6 +323,15 @@ function isBook(input: MirrorLayoutInput): boolean {
 }
 
 /**
+ * The page of a book fold the controls take. It follows the hinge centre against the window
+ * centre, not the safe-area x (a landscape cutout can push that past any threshold) or the
+ * wider usable width. Either side stays off the crease by construction.
+ */
+export function bookControlsSide(hinge: MirrorHinge, windowWidth: number): "left" | "right" {
+  return hinge.rect.x + hinge.rect.width / 2 >= windowWidth / 2 ? "left" : "right";
+}
+
+/**
  * `deriveMirrorLayout(input)`: flat keeps the zoom-1 fit inside the safe
  * area; laptop puts the picture above the hinge and docks the capsule in the
  * deck below it; book keeps one full picture and pushes the floating capsule
@@ -347,12 +356,7 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
     const hinge = input.hinge as MirrorHinge;
     const creaseLeft = hinge.rect.x - MIRROR_HINGE_CLEARANCE;
     const creaseRight = hinge.rect.x + hinge.rect.width + MIRROR_HINGE_CLEARANCE;
-    // The side follows the hinge centre against the window centre, not the safe-area x (a
-    // landscape cutout can push that past any threshold) or the wider usable width. Either
-    // side stays off the crease by construction; a cutout may leave the picked side
-    // narrower, never crossed.
-    const hingeCentre = hinge.rect.x + hinge.rect.width / 2;
-    const side: "left" | "right" = hingeCentre >= w / 2 ? "left" : "right";
+    const side = bookControlsSide(hinge, w);
     const leftWidth = clampNonNegative(creaseLeft - left);
     const rightWidth = clampNonNegative(w - right - creaseRight);
     const sideWidth = side === "left" ? leftWidth : rightWidth;

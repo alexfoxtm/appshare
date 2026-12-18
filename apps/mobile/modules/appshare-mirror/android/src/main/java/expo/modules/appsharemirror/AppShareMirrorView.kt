@@ -53,7 +53,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   var startAt: String = "fit"
     set(value) {
-      field = if (value == "cover") "cover" else "fit"
+      field = if (value == "cover" || value == "auto") value else "fit"
     }
   var pinchEnabled: Boolean = true
 
@@ -646,7 +646,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     picture = size
     this.target = target
     // A window share always starts at fit and ignores startAt.
-    base = if (target == MirrorSession.ShareTarget.WINDOW || startAt == "fit") {
+    base = if (
+      target == MirrorSession.ShareTarget.WINDOW || !MirrorGeometry.startsFilled(startAt, pane, size)
+    ) {
       MirrorBaseScale.FIT
     } else {
       MirrorBaseScale.FILL
@@ -1122,7 +1124,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   /** §5.5 state update without emission: the layout pass emits exactly once below. */
   private fun updatePane(next: MirrorGeometry.Size) {
-    // The animation froze the old pane; a resize supersedes it.
+    // A resize supersedes the animation's frozen pane, not its command: land
+    // on the target so Fit stays at 1 and Fill retargets the new cover.
+    // Stopping at the last frame would stick a Fit from Fill at, say, 1.4x.
+    zoomAnimation?.let { animation ->
+      zoom = animation.targetZoom
+      pan = animation.targetPan
+    }
     cancelZoomAnimation()
     val picture = picture
     val oldPane = pane
