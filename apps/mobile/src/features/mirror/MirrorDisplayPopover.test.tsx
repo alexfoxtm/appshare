@@ -2622,11 +2622,45 @@ it("fills the Duo inner display beside the right rail", async () => {
     expect(controlsRect).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
     expect(controlsRect.x).toBeGreaterThanOrEqual(679);
     // The picture fills the screen up to the rail, never under it. Fill under
-    // the hidden bar reaches the glass, so the home indicator's strip is covered.
-    expect(pictureRect).toEqual({ x: 0, y: 32, width: 1294, height: 868 });
+    // the hidden bar reaches the glass on the top and bottom too: no status
+    // band above and no home-indicator strip below.
+    expect(pictureRect).toEqual({ x: 0, y: 0, width: 1294, height: 900 });
     expect(pictureRect.x + pictureRect.width).toBeLessThanOrEqual(controlsRect.x);
   }
   expect(overlaps(pictureRect, controlsRect)).toBe(false);
+});
+
+it.skipIf(isAndroid)("fills a book-posture Duo to the glass around its top strip", async () => {
+  const window = { width: 673, height: 841 };
+  const insets = { top: 32, bottom: 20, left: 20, right: 20 };
+  await using ui = await openPopover({
+    window,
+    insets,
+    isPad: false,
+    metrics: {
+      ...window,
+      hasHinge: true,
+      horizontalSizeClass: "compact",
+      verticalBarEdge: "none",
+      safeArea: insets,
+      reservedRegions: [],
+    },
+    posture: {
+      orientation: "vertical",
+      bent: true,
+      rect: { x: 336, y: 0, width: 8, height: 841 },
+    },
+  });
+  await showPicture(ui);
+  const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
+  // Upright the Duo keeps the top strip, so its band stays; Fill takes the
+  // side safe area and the bottom band instead of letterboxing around them.
+  expect({
+    x: Number.parseFloat(picture.style.left || "0"),
+    y: Number.parseFloat(picture.style.top || "0"),
+    width: Number.parseFloat(picture.style.width || "0"),
+    height: Number.parseFloat(picture.style.height || "0"),
+  }).toEqual({ x: 0, y: 92, width: 673, height: 841 - 92 });
 });
 
 it("keeps the Display card on its side of a book fold", async () => {

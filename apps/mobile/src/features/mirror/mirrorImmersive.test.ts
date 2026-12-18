@@ -12,6 +12,7 @@ import {
   heldMirrorInsets,
   heldMirrorMetrics,
   mirrorBarsAway,
+  mirrorFillBounds,
   mirrorGeometryKey,
   mirrorPictureBottom,
   mirrorPictureRect,
@@ -245,6 +246,130 @@ test("a laptop hinge caps the extended picture; a book hinge does not", () => {
     ...picture,
     height: 390,
   });
+});
+
+test("the Duo's Fill bounds keep the rail column and a top strip", () => {
+  const picture = { x: 0, y: 92, width: 673, height: 673 };
+  const window = { width: 673, height: 841 };
+  // No rail, no strip: the whole window is glass.
+  expect(mirrorFillBounds({ picture, window, topBar: null, rail: null })).toEqual({
+    x: 0,
+    y: 0,
+    width: 673,
+    height: 841,
+  });
+  // A top strip owns the top edge; the picture already starts below it.
+  const topBar = { x: 0, y: 36, width: 673, height: 52 };
+  expect(mirrorFillBounds({ picture, window, topBar, rail: null })).toEqual({
+    x: 0,
+    y: 92,
+    width: 673,
+    height: 841 - 92,
+  });
+  // A right rail ends the glass at its left edge.
+  const rightRail = { x: 617, y: 0, width: 56, height: 841 };
+  expect(
+    mirrorFillBounds({
+      picture: { ...picture, width: 617 },
+      window,
+      topBar: null,
+      rail: rightRail,
+    }),
+  ).toEqual({
+    x: 0,
+    y: 0,
+    width: 617,
+    height: 841,
+  });
+  // A left rail starts it at its right edge.
+  const leftRail = { x: 0, y: 0, width: 56, height: 841 };
+  expect(
+    mirrorFillBounds({
+      picture: { ...picture, x: 56, width: 617 },
+      window,
+      topBar: null,
+      rail: leftRail,
+    }),
+  ).toEqual({
+    x: 56,
+    y: 0,
+    width: 673 - 56,
+    height: 841,
+  });
+});
+
+test("Fill takes the Duo glass on every unowned edge of each posture", () => {
+  const windowHeight = 841;
+  const base = {
+    windowHeight,
+    keyboardHeight: 0,
+    keyboardReservedHeight: 0,
+    fill: true,
+    barsAway: true,
+  };
+  // Bar posture: a vertical crease, no top strip, the rail on the right.
+  const barPicture = { x: 20, y: 24, width: 597, height: 700 };
+  const barBounds = mirrorFillBounds({
+    picture: barPicture,
+    window: { width: 673, height: windowHeight },
+    topBar: null,
+    rail: { x: 617, y: 0, width: 56, height: windowHeight },
+  });
+  expect(
+    mirrorPictureRect({
+      ...base,
+      picture: barPicture,
+      hinge: {
+        orientation: "vertical",
+        bent: null,
+        rect: { x: 336, y: 0, width: 8, height: windowHeight },
+      },
+      posture: "flat",
+      bounds: barBounds,
+    }),
+  ).toEqual({ x: 0, y: 0, width: 617, height: windowHeight });
+  // Hinge posture: the upper pane still reaches the glass sides and top, and
+  // stops at the hinge.
+  const hingePicture = { x: 20, y: 32, width: 597, height: 300 };
+  const hinge = {
+    orientation: "horizontal" as const,
+    bent: true,
+    rect: { x: 0, y: 420, width: 673, height: 12 },
+  };
+  expect(
+    mirrorPictureRect({
+      ...base,
+      picture: hingePicture,
+      hinge,
+      posture: "laptop",
+      bounds: mirrorFillBounds({
+        picture: hingePicture,
+        window: { width: 673, height: windowHeight },
+        topBar: null,
+        rail: null,
+      }),
+    }),
+  ).toEqual({ x: 0, y: 0, width: 673, height: 420 - MIRROR_HINGE_CLEARANCE });
+  // Book posture upright keeps the top strip, and reaches the glass below and beside it.
+  const bookPicture = { x: 20, y: 92, width: 633, height: 700 };
+  expect(
+    mirrorPictureRect({
+      ...base,
+      picture: bookPicture,
+      hinge: {
+        orientation: "vertical",
+        bent: true,
+        rect: { x: 336, y: 0, width: 8, height: windowHeight },
+      },
+      posture: "book",
+      bounds: mirrorFillBounds({
+        picture: bookPicture,
+        window: { width: 673, height: windowHeight },
+        topBar: { x: 0, y: 36, width: 673, height: 52 },
+        rail: null,
+      }),
+    }),
+  ).toEqual({ x: 0, y: 92, width: 673, height: windowHeight - 92 });
 });
 
 test("the hold names the bar away only while it keeps room the window lost", () => {

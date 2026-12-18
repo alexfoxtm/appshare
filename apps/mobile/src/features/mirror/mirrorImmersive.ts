@@ -128,12 +128,8 @@ export function mirrorBarsAway(hold: MirrorInsetHold | null, current: MirrorInse
 }
 
 /**
- * The picture's bottom edge while the bars are away: it reaches the glass,
- * cleared only by the IME and a laptop hinge. The IME's room is the larger
- * of its accepted height and the reserved slot, so a hide that zeroes the
- * height at once stays capped until its didHide. The chrome keeps the bar's
- * room; a bar the person swipes back in draws over the picture instead of
- * shrinking it.
+ * The picture's bottom while the bars are away: the glass, cleared by the IME
+ * (the larger of its height and reserved slot) and by a laptop hinge.
  */
 export function mirrorPictureBottom(input: {
   readonly windowHeight: number;
@@ -147,12 +143,32 @@ export function mirrorPictureBottom(input: {
 }
 
 /**
- * The picture slot with the glass extension applied: only Fill takes it, and
- * only while the bars are away. Fit keeps its planned slot (its letterbox is
- * the picture, not the frame), and a revealed bar or a stopped share returns
- * the untouched rect. A horizontal laptop hinge caps the bottom; a book hinge
- * (vertical) never does.
+ * The glass Fill may reach on a Duo: the window less the rail column and a
+ * top strip. A left rail keeps its right edge, a right rail its left edge.
  */
+export function mirrorFillBounds(input: {
+  readonly picture: MirrorRect;
+  readonly window: { readonly width: number; readonly height: number };
+  readonly topBar: MirrorRect | null;
+  readonly rail: MirrorRect | null;
+}): MirrorRect {
+  const { picture, window, topBar, rail } = input;
+  const railOnLeft = rail !== null && rail.x + rail.width <= picture.x;
+  const railOnRight = rail !== null && rail.x >= picture.x + picture.width;
+  const left = railOnLeft ? Math.max(0, Math.min(window.width, rail.x + rail.width)) : 0;
+  const right = railOnRight ? Math.max(left, Math.min(window.width, rail.x)) : window.width;
+  const top = topBar !== null ? Math.max(0, Math.min(window.height, picture.y)) : 0;
+  return {
+    x: left,
+    y: top,
+    width: Math.max(0, right - left),
+    height: Math.max(0, window.height - top),
+  };
+}
+
+/** Fill's glass extension: only Fill takes it, only while the bars are away, never past
+ * the IME or a laptop hinge. `bounds` excludes chrome (the Duo rail and top strip);
+ * without it only the bottom room is taken, as on an iPhone or iPad. */
 export function mirrorPictureRect(input: {
   readonly picture: MirrorRect;
   readonly windowHeight: number;
@@ -162,19 +178,29 @@ export function mirrorPictureRect(input: {
   readonly posture: MirrorPosture;
   readonly fill: boolean;
   readonly barsAway: boolean;
+  readonly bounds?: MirrorRect;
 }): MirrorRect {
   if (!input.barsAway || !input.fill) return input.picture;
+  const bounds = input.bounds ?? {
+    x: input.picture.x,
+    y: input.picture.y,
+    width: input.picture.width,
+    height: Math.max(0, input.windowHeight - input.picture.y),
+  };
   const hingeTop =
     input.hinge !== null && input.hinge.orientation === "horizontal" && input.posture === "laptop"
       ? input.hinge.rect.y - MIRROR_HINGE_CLEARANCE
       : null;
-  const bottom = mirrorPictureBottom({
-    windowHeight: input.windowHeight,
-    keyboardHeight: input.keyboardHeight,
-    keyboardReservedHeight: input.keyboardReservedHeight,
-    hingeTop,
-  });
-  return { ...input.picture, height: Math.max(0, bottom - input.picture.y) };
+  const bottom = Math.min(
+    bounds.y + bounds.height,
+    mirrorPictureBottom({
+      windowHeight: input.windowHeight,
+      keyboardHeight: input.keyboardHeight,
+      keyboardReservedHeight: input.keyboardReservedHeight,
+      hingeTop,
+    }),
+  );
+  return { ...bounds, height: Math.max(0, bottom - bounds.y) };
 }
 
 /** The native metrics to lay out with: the held report while the bar is away. */
