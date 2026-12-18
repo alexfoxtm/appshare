@@ -577,8 +577,7 @@ export function MirrorStage(props: {
   // Full screen in the horizontal grammar: the tuck policy has hidden the
   // chrome, so nothing is reserved and the picture takes the window. A Duo
   // rail never tucks away: its column is the only way back to the controls.
-  const chromeTucked =
-    showChrome && mountPicture && !chrome.visible && !reservedChrome.vertical;
+  const chromeTucked = showChrome && mountPicture && !chrome.visible && !reservedChrome.vertical;
   // What the picture slot is with the temporary bands gone: the size a Match
   // request asks for, never the IME-reduced one. Input keeps the live chrome.
   const restChrome = deriveMirrorChrome(restingChromeInput(chromeInput));
@@ -878,9 +877,8 @@ export function MirrorStage(props: {
       : undefined;
   // The Duo menu is planned inward of its rail and inside that free area, so
   // its height is the room on the side it actually uses. Every other grammar
-  // keeps the anchored top-bar card below.
-  // `deriveMirrorMenuRect` plans inward of a right rail. A left rail keeps the
-  // general anchored card, which is clamped between the rail and the safe edge.
+  // keeps the anchored top-bar card below; a left rail clamps it between the
+  // rail and the safe edge.
   const duoMenu =
     railChrome.duoRail !== null && railSide === "right"
       ? deriveMirrorMenuRect({
@@ -1153,11 +1151,7 @@ export function MirrorStage(props: {
   // clears the rail, bars and key row, and the planner adds the deck and fold.
   const zoomChipRect =
     // Below 1.05 it would read 1.0× while offering to fit.
-    showPicture &&
-    !chromeTucked &&
-    !waitingForWindow &&
-    !dropdownOpen &&
-    zoom.scale >= 1.05
+    showPicture && !chromeTucked && !waitingForWindow && !dropdownOpen && zoom.scale >= 1.05
       ? deriveZoomChipRect({
           picture: pictureRect,
           hinge,
@@ -1471,7 +1465,9 @@ export function MirrorStage(props: {
   useEffect(() => {
     const env = chromeEnvRef.current;
     dispatchChrome({
-      event: { type: "hold", key: "popover", on: pickerOpen || waitingForWindow },
+      // Every anchored dropdown holds the bar, not just the Display picker:
+      // More and Help would otherwise lose their anchor to the idle tuck.
+      event: { type: "hold", key: "popover", on: dropdownOpen || waitingForWindow },
       env,
       now: Date.now(),
     });
@@ -1485,7 +1481,7 @@ export function MirrorStage(props: {
       env,
       now: Date.now(),
     });
-  }, [pickerOpen, waitingForWindow, screenReader, session.disconnecting]);
+  }, [dropdownOpen, waitingForWindow, screenReader, session.disconnecting]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new share or Fit availability restarts the wait, as it did before
   useEffect(() => {
