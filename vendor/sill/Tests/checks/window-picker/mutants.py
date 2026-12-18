@@ -44,5 +44,14 @@ mutants = [
      "jpeg.count <= maxJPEGBytes, jpeg.starts(with: [0xff, 0xd8, 0xff])", "jpeg.count <= maxJPEGBytes"),
     ("ambiguous name", "Sources/SillHost/WindowPickerBroker.swift",
      ", group.allSatisfy({ source($0.id) == owner })", ""),
+    ("second device not asked", "Sources/SillHost/WindowPickerBroker.swift",
+     "singleWindow && !terminalConsent && (ownerElsewhere || shareElsewhere)",
+     "!terminalConsent && (ownerElsewhere || shareElsewhere)"),
+    ("terminal refused", "Sources/SillHost/WindowPickerBroker.swift",
+     "singleWindow && !terminalConsent && (ownerElsewhere || shareElsewhere)",
+     "singleWindow && (ownerElsewhere || shareElsewhere)"),
+    ("only when both", "Sources/SillHost/WindowPickerBroker.swift",
+     "singleWindow && !terminalConsent && (ownerElsewhere || shareElsewhere)",
+     "singleWindow && !terminalConsent && (ownerElsewhere && shareElsewhere)"),
 ]
 sys.exit(not module.mutate("window-picker", mutants, sys.argv[1]))

@@ -304,6 +304,23 @@ final class StreamServer {
         /// Plain home door: the listener that accepted it included peer-to-peer Wi-Fi (Direct
         /// Wireless on), so it may run over AWDL; the gate checks again as it admits one.
         var acceptedPeerToPeer = false
+        /// Why this connection is ending, for the "Client left" line: the Mac refused or ended it,
+        /// a newer connection replaced it, or the device closed it. Set before the close it names,
+        /// on the network queue.
+        enum Departure {
+            case rejected(String)
+            case replaced(String)
+            case closedByClient
+
+            var text: String {
+                switch self {
+                case .rejected(let why): return why.isEmpty ? "rejected" : "rejected: \(why)"
+                case .replaced(let why): return why.isEmpty ? "replaced" : "replaced: \(why)"
+                case .closedByClient: return "closed by the client"
+                }
+            }
+        }
+        var departure: Departure?
         /// A hello (kind 23) came on this connection: only the first counts.
         var helloSeen = false
         /// The Mac no longer serves it (`closeSessions`: its pairing removed, Remote Access or internet
@@ -1216,6 +1233,9 @@ final class StreamServer {
     private func disconnectOverPeerToPeer(_ c: NWConnection, device: String?) {
         let endpoint = "\(c.endpoint)"
         let who = device.map { "\($0) at \(endpoint)" } ?? endpoint
+        if let client = clients[ObjectIdentifier(c)], client.departure == nil {
+            client.departure = .rejected("Direct Wireless turned off")
+        }
         print("Direct wireless off: disconnecting \(who), which was connected over peer-to-peer Wi-Fi; it can reconnect over the network.")
         c.cancel()
     }
@@ -1407,6 +1427,8 @@ final class StreamServer {
                 }
             case .failed:
                 // Cancelled at once: a failed connection that is only forgotten keeps its socket.
+                // It was not the Mac that ended it, so its departure is the device's side.
+                if client.departure == nil { client.departure = .closedByClient }
                 connection.cancel()
                 self.unregister(id)
             case .cancelled:
@@ -1494,6 +1516,9 @@ final class StreamServer {
             guard let self else { return }
             switch state {
             case .failed:
+                // The connection failed under it (the device's side or the network): not a
+                // refusal this Mac made, so the departure says so.
+                if client.departure == nil { client.departure = .closedByClient }
                 connection.cancel()
                 self.unregister(id)
             case .cancelled:
@@ -1644,6 +1669,7 @@ final class StreamServer {
             }
             if reason == .windowClosed, client.revoked || client.evicted { return }
             client.revoked = true
+            if client.departure == nil { client.departure = .rejected(reason.message ?? reason.reason) }
             client.viewerForeground.withLock { $0 = nil }
             failPendingFileTransfers(for: client, result: .revoked)
             onClientRevoked?(connection)
@@ -1661,7 +1687,35 @@ final class StreamServer {
     /// whose connection the stream and the catalog share. A connection that was never registered
     /// closes with `closeWithGoodbye`. On `queue`.
     func goodbye(_ goodbye: Goodbye, to connection: NWConnection, within: TimeInterval = 0.25) {
+        if let client = clients[ObjectIdentifier(connection)], client.departure == nil {
+            client.departure = .rejected(goodbye.message ?? goodbye.reason)
+        }
         Self.sayGoodbye(payload: Wire.encode(goodbye), on: connection, queue: queue, within: within)
+    }
+
+    /// Refuses a registered device with an explicit goodbye (a second device while another holds the
+    /// Mac's one shared window): its departure is logged as rejected, it is told why, and it is
+    /// closed. Nothing of the session that holds the window changes. Thread-safe.
+    func refuseClient(_ connection: NWConnection, goodbye: Goodbye) {
+        queue.async { [self] in
+            guard let client = clients[ObjectIdentifier(connection)], client.connection === connection else {
+                connection.cancel()
+                return
+            }
+            if client.departure == nil { client.departure = .rejected(goodbye.message ?? goodbye.reason) }
+            self.goodbye(goodbye, to: connection)
+        }
+    }
+
+    /// Marks the older connection a newer one from the same device takes over from, so its
+    /// "Client left" line says replaced, before the caller cancels it. Thread-safe.
+    func markReplaced(_ connection: NWConnection, by successor: NWConnection) {
+        let successor = "\(successor.endpoint)"
+        queue.async { [self] in
+            guard let client = clients[ObjectIdentifier(connection)], client.connection === connection,
+                  client.departure == nil else { return }
+            client.departure = .replaced("by the newer connection from this device (\(successor))")
+        }
     }
 
     /// A kind 22 with this payload, then the close. On `queue`.
@@ -2243,7 +2297,7 @@ final class StreamServer {
         failPendingFileTransfers(for: client, result: client.revoked ? .revoked : .disconnected)
         heardLock.lock(); heardAt[id] = nil; heardLock.unlock()
         pointerWatch?.clientLeft(id)
-        print("Client left: \(client.connection.endpoint)")
+        print("Client left: \(client.connection.endpoint) (\((client.departure ?? .rejected("the Mac closed it")).text))")
         onClientDisconnected?(client.connection)
         onClientCountChanged?(clients.count)
         updateTicking()
@@ -2934,7 +2988,10 @@ final class StreamServer {
             guard let data, let header = StreamMessage.parseHeader(data) else {
                 // EOF or a read error: the client closed (or was killed). Nothing else would notice
                 // while no frames are being sent, so cancel here; the state handler prints and forgets it.
-                if isComplete || error != nil { c.cancel() }
+                if isComplete || error != nil {
+                    if client.departure == nil { client.departure = .closedByClient }
+                    c.cancel()
+                }
                 return
             }
             client.lastHeardAt = Date().timeIntervalSince1970
@@ -4561,6 +4618,7 @@ final class StreamServer {
         client.evicted = true
         client.viewerForeground.withLock { $0 = nil }
         failPendingFileTransfers(for: client, result: .disconnected)
+        if client.departure == nil { client.departure = .rejected(reason) }
         print("\(reason), dropping: \(client.connection.endpoint)")
         client.connection.cancel()
     }

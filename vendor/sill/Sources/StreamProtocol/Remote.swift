@@ -288,6 +288,10 @@ public struct Goodbye: Codable, Sendable, Equatable {
     /// Mac (same launchID), which grants the picked window to that reconnect only, within 20 s.
     public static let windowSwitch = "windowSwitch"
     public static let windowClosed = Goodbye(reason: "windowClosed", message: "The shared window closed.", reconnect: false)
+    /// AppShare: another device already holds this Mac's one shared window (or the pick that starts
+    /// it). Sent to a second device's hello, with a message a device shows, and never a reconnect:
+    /// the first session is kept.
+    public static let windowBusy = "windowBusy"
 
     public static let siblingFollow = "siblingFollow"
 

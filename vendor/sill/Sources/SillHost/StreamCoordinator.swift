@@ -2148,6 +2148,20 @@ package final class StreamCoordinator {
                 guard self.scopedWindowMode else { return }
                 if let modes {
                     self.viewerModes[id] = modes
+                    if WindowPickerGate.refusesHello(
+                        singleWindow: modes.supportsSingleWindow,
+                        terminalConsent: modes.supportsTerminalConsent,
+                        ownerElsewhere: self.viewerModeOwner.map { $0 != id } ?? false,
+                        shareElsewhere: self.scopedShare.map { $0.connection !== connection } ?? false) {
+                        // One device holds this Mac's one window share (or the pick that starts it):
+                        // the second is refused with words it can show, instead of a list offering
+                        // nothing that leaves it to hang up with no reason. The first is untouched.
+                        self.server.refuseClient(connection, goodbye: Goodbye(
+                            reason: Goodbye.windowBusy,
+                            message: "This Mac is already sharing a window with another device. Stop that share, then connect here.",
+                            reconnect: false))
+                        return
+                    }
                     if modes.supportsTerminalConsent {
                         // This Mac's Home door or its verified Tailscale ingress, paired and
                         // encrypted throughout; a general list already went means the socket
@@ -14763,7 +14777,9 @@ extension StreamCoordinator {
                             controlStopped: mirrorControlStopped(owner),
                             askedAt: independentMirrors[owner]?.askedAt ?? 0)) {
             moveMirrorOwnership(from: owner, to: id)
-            // The older connection is a leftover: nothing more may arrive on it.
+            // The older connection is a leftover: nothing more may arrive on it. Its departure
+            // line says it was replaced, not that the Mac refused it.
+            if let old = connections[owner] { server.markReplaced(old, by: connection) }
             connections[owner]?.cancel()
         }
         if request.mode == .mirror, viewerModeOwner != id,

@@ -195,6 +195,18 @@ precondition(!gate(policy: false) && !gate(other: true) && !gate(manual: true) &
 precondition(!WindowPickerGate.offers(scopedMode: false, policy: true, unlocked: true, shuttingDown: false, revoked: false,
                                       key: keyA, paired: true, otherRecipientLive: false, manualGrant: false,
                                       reservedByOther: false))
+// A second device's hello while another holds the one share (or its pick) is refused with a reason;
+// a device that may stay, and an independent Terminal consent link, are not.
+precondition(WindowPickerGate.refusesHello(singleWindow: true, terminalConsent: false,
+                                           ownerElsewhere: true, shareElsewhere: false))
+precondition(WindowPickerGate.refusesHello(singleWindow: true, terminalConsent: false,
+                                           ownerElsewhere: false, shareElsewhere: true))
+precondition(!WindowPickerGate.refusesHello(singleWindow: true, terminalConsent: false,
+                                            ownerElsewhere: false, shareElsewhere: false))
+precondition(!WindowPickerGate.refusesHello(singleWindow: false, terminalConsent: false,
+                                            ownerElsewhere: true, shareElsewhere: true))
+precondition(!WindowPickerGate.refusesHello(singleWindow: true, terminalConsent: true,
+                                            ownerElsewhere: true, shareElsewhere: true))
 
 // No per-choice confirmation: a trusted request is a lookup at once, and its fill is the list. No sheet, no answer.
 precondition(broker.state(for: a, key: keyA).state == .available)
