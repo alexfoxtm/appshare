@@ -470,38 +470,11 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         streamView?.stopGestures()
-        val list = windowList
-        val automaticChange = pendingMirrorChange?.takeIf {
-            activeViewerMode == ViewerMode.MIRROR && pendingViewerMode == null &&
-                it.bound === session && it.offer.mirror?.automaticControl == true
-        }
-        val rearm = automaticChange?.let { it.before.launchID to it.display }
-            ?: if (isViewerMirror(list) && list?.viewerModes?.mirror?.automaticControl == true &&
-                pendingViewerMode == null && pendingMirrorChange == null) {
-                MirrorCapture.from(list)?.let { it.launchID to it.display }
-            } else null
-        session?.setViewerModeForeground(false)
-        clearMirrorControl(resetAutomatic = false, keepDisplayChange = automaticChange != null)
-        automaticMirrorRearm = rearm
-        renderViewerMode()
-        soundCheckDialog?.dismiss()
-        quitForegroundEpoch++
-        dismissQuitConfirm()
-        val terminal = macTerminalPane
-        if (terminal?.persistent == true) terminal.setInputForeground(false) else closeMacTerminal()
-        decoder.setForeground(false)
-        pausePicker()
-        signInForeground = false
-        signIn?.clear(ScreenSignInLink.Cause.FOREGROUND)
-        syncSignIn()
-        galaxyUpdate.onBackground()
-        fileTransfer.onBackground()
-        audioForeground = false
-        audio?.setForeground(false)
+        // Split screen and pop-up pause this activity while it is still visible. Only transient
+        // input and microphone consent end on a pause; the leave work waits for onStop.
         // Background and lock end consent. Returning never resumes recording by itself.
         revokeMicConsent()
         mic?.setInForeground(false)
-        streamView?.setFieldForeground(false)
         streamView?.dismissTerminalKeyboard()
         super.onPause()
     }
@@ -653,8 +626,44 @@ class MainActivity : Activity() {
         tryRedeem()
     }
 
+    /**
+     * The real leave: Home, another app covering AppShare, or the system leaving the screen.
+     * Split screen and pop-up pause the activity without stopping it, so none of this runs
+     * from onPause.
+     */
+    private fun leaveForeground() {
+        val list = windowList
+        val automaticChange = pendingMirrorChange?.takeIf {
+            activeViewerMode == ViewerMode.MIRROR && pendingViewerMode == null &&
+                it.bound === session && it.offer.mirror?.automaticControl == true
+        }
+        val rearm = automaticChange?.let { it.before.launchID to it.display }
+            ?: if (isViewerMirror(list) && list?.viewerModes?.mirror?.automaticControl == true &&
+                pendingViewerMode == null && pendingMirrorChange == null) {
+                MirrorCapture.from(list)?.let { it.launchID to it.display }
+            } else null
+        session?.setViewerModeForeground(false)
+        clearMirrorControl(resetAutomatic = false, keepDisplayChange = automaticChange != null)
+        automaticMirrorRearm = rearm
+        renderViewerMode()
+        soundCheckDialog?.dismiss()
+        quitForegroundEpoch++
+        dismissQuitConfirm()
+        decoder.setForeground(false)
+        pausePicker()
+        signInForeground = false
+        signIn?.clear(ScreenSignInLink.Cause.FOREGROUND)
+        syncSignIn()
+        galaxyUpdate.onBackground()
+        fileTransfer.onBackground()
+        audioForeground = false
+        audio?.setForeground(false)
+        streamView?.setFieldForeground(false)
+    }
+
     override fun onStop() {
         super.onStop()
+        leaveForeground()
         closeMacTerminal()
         micPermission = null
         discovery.stop()
