@@ -282,6 +282,25 @@ class MirrorSamplePathSourceTest {
   }
 
   /**
+   * The drop's read grant belongs to the Activity, not to the view: a
+   * cross-app drag is readable only after it is requested, and a file drag
+   * that opens nothing must say so instead of looking dropped on the floor.
+   */
+  @Test
+  fun aDropKeepsItsGrantBeforeOpeningAndReportsAnEmptyOpen() {
+    val view = source(androidView)
+    val drop = body(view, "private fun dropFiles(")
+    val grant = drop.indexOf("requestDragAndDropPermissions(event)")
+    val open = drop.indexOf("AndroidHomeFileSource.open(")
+    assertTrue("the drop must request the URI grant", grant >= 0)
+    assertTrue("the grant must be requested before any open", open > grant)
+    assertTrue(
+      "a file drag that opens nothing must report it",
+      drop.contains("onDropFiles(mapOf(\"failed\" to true))"),
+    )
+  }
+
+  /**
    * The app switcher never keeps a Mac picture: both native Mac surfaces hold
    * one shared Recents protection, and Android 13+ hides only the Recents
    * picture so the person's own screenshots keep working.

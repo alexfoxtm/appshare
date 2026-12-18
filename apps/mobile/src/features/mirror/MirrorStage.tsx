@@ -1415,8 +1415,13 @@ export function MirrorStage(props: {
    * route, so Mirror leaves first, without a question - the drop was the
    * intent. The staged drop is adopted and sent by the send screen.
    */
-  const onDropFiles = (event: NativeSyntheticEvent<{ token: string }>) => {
-    const { token } = event.nativeEvent;
+  const onDropFiles = (event: NativeSyntheticEvent<{ token: string } | { failed: true }>) => {
+    const drop = event.nativeEvent;
+    if ("failed" in drop) {
+      Dialog.alert(gt`Files not sent`, gt`The dropped files could not be opened.`);
+      return;
+    }
+    const { token } = drop;
     if (dropInFlightRef.current) {
       discardHomeFileDrop(token);
       return;

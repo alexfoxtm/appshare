@@ -466,14 +466,33 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val uris = (0 until clip.itemCount).map { index -> clip.getItemAt(index).uri?.toString() }
     val files = MirrorDrop.fileUris(uris)
     if (files.isEmpty()) return false
-    val sources = files.mapNotNull { uri ->
+    // A cross-app drag grants read only for the drop: keep that grant while
+    // the files are opened, as the composer does, and give it back after.
+    val permissions = try {
+      appContext.currentActivity?.requestDragAndDropPermissions(event)
+    } catch (_: Exception) {
+      null
+    }
+    val sources = if (permissions == null) {
+      emptyList()
+    } else {
       try {
-        AndroidHomeFileSource.open(context, Uri.parse(uri))
-      } catch (_: Exception) {
-        null
+        files.mapNotNull { uri ->
+          try {
+            AndroidHomeFileSource.open(context, Uri.parse(uri))
+          } catch (_: Exception) {
+            null
+          }
+        }
+      } finally {
+        runCatching { permissions.release() }
       }
     }
-    if (sources.isEmpty()) return false
+    if (sources.isEmpty()) {
+      // The drag carried files, so silence would read as a lost drop.
+      onDropFiles(mapOf("failed" to true))
+      return false
+    }
     val token = MirrorDropStaging.stage(sources)
     onDropFiles(mapOf("token" to token))
     return true
