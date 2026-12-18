@@ -590,6 +590,12 @@ class AppShareMirrorModule : Module() {
       AsyncFunction("zoomBy") { view: AppShareMirrorView, factor: Double, options: Map<String, Any?>? ->
         view.zoomBy(factor, anchorOf(options), MirrorZoomAnimation.animatedOf(options))
       }
+      // The Flex control surface's samples: surface dp in, frame fractions
+      // through the same Touchpad interpreter the picture's touches use.
+      AsyncFunction("trackpadEvent") {
+        view: AppShareMirrorView, phase: String, time: Double, surfaceWidth: Double, x: Double, y: Double ->
+        view.trackpadEvent(phase, time, surfaceWidth, x, y)
+      }.runOnQueue(Queues.MAIN)
     }
 
     // MARK: - Send files (§ files)

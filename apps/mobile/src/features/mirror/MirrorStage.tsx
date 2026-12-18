@@ -162,6 +162,7 @@ import {
 } from "./popoverDismiss.ts";
 import { FoldFadeView, useFoldTransition } from "./useFoldTransition";
 import { useMirrorPosture } from "./useMirrorPosture";
+import { MirrorTouchpad } from "./MirrorTouchpad";
 import { useMirrorZoomAccess } from "./mirrorZoomAccess.ts";
 import { MirrorSystemBar } from "./MirrorSystemBar";
 import { MirrorCropMap } from "./MirrorCropMap";
@@ -863,6 +864,8 @@ export function MirrorStage(props: {
   const railChrome = chromeTucked
     ? deriveMirrorChrome({ ...chromeInput, tucked: true })
     : reservedChrome;
+  // The Flex control surface's touchpad: the lower page above the action row.
+  const flexTouchpad = railChrome.fold?.posture === "flex" ? railChrome.fold.touchpad : null;
   // The system bar folds items into its own overflow; it never drops Help.
   // The Duo's system bar draws Help no more: it belongs in More there.
   const helpButtonVisible = railChrome.vertical ? false : railChrome.topBarHelp;
@@ -2293,6 +2296,14 @@ export function MirrorStage(props: {
           accessibilityElementsHidden={dropdownOpen}
           importantForAccessibility={dropdownOpen ? "no-hide-descendants" : "auto"}
         >
+          {flexTouchpad !== null && showPicture ? (
+            <MirrorTouchpad
+              rect={flexTouchpad}
+              forward={zoom.trackpadEvent}
+              disabled={dropdownOpen}
+            />
+          ) : null}
+
           {showChrome ? (
             <MirrorRegion region="toolbar">
               <FoldFadeView

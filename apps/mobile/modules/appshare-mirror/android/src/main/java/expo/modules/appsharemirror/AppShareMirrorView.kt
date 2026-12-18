@@ -1678,6 +1678,48 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     sendPointerEvents(events, lease)
   }
 
+  // MARK: - Flex control surface
+
+  /**
+   * One sample from the Flex control surface, the lower page's touchpad. The
+   * point is surface-local dp and the surface's width is the isotropic
+   * divisor, so the sample never depends on where the picture sits. The
+   * interpreter, the lease and the hold timer are the ones a finger on the
+   * picture uses; the surface is a touchpad by nature, so it does not wait for
+   * the picture's own mode to say Touchpad.
+   */
+  fun trackpadEvent(
+    phase: String,
+    time: Double,
+    surfaceWidth: Double,
+    x: Double,
+    y: Double,
+  ) {
+    val picture = picture
+    val point = MirrorTouchpadSurface.relative(MirrorGeometry.Point(x, y), surfaceWidth)
+      ?: return
+    when (phase) {
+      "begin" -> {
+        if (trackpadActive) discardTrackpad()
+        val lease = currentLease() ?: return
+        trackpadActive = true
+        trackpadLease = lease
+        lease.pendingFieldTap = null
+        sendTrackpad(trackpad.begin(point, picture, time))
+        scheduleTrackpadHold()
+      }
+      "move" -> if (trackpadActive) sendTrackpad(trackpad.move(point, picture, time))
+      "end" -> {
+        if (!trackpadActive) return
+        sendTrackpad(trackpad.end(point, picture, time))
+        cancelTrackpadHold()
+        trackpadLease = null
+        trackpadActive = false
+      }
+      else -> discardTrackpad()
+    }
+  }
+
   private fun sendPointerEvents(events: List<MirrorTrackpadEvent>, lease: MirrorControlLease) {
     for (event in events) {
       when (event) {

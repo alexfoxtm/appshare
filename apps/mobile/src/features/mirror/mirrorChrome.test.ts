@@ -512,38 +512,58 @@ describe("Galaxy fold pages", () => {
       (rect): rect is MirrorRect => rect !== null,
     );
 
-  test("Flex: the stream takes the top page, the bar docks below the crease", () => {
+  test("Flex: the stream takes the top page, the action row its bottom edge", () => {
     const hinge = horizontalHinge(420, 712);
     const chrome = deriveMirrorChrome(base({ hinge }));
     expect(chrome.content).toEqual({ x: 0, y: 24, width: 712, height: 388 });
-    // The deck's own top pad: the Display card's deck plan lines up under the bar.
-    expect(chrome.topBar).toEqual({ x: 0, y: 448, width: 712, height: 56 });
-    expect(chrome.keyboardButton).toEqual({ x: 652, y: 776, width: 48, height: 48 });
+    // One row on the controls page's bottom edge: Keyboard is in it, not in a corner.
+    expect(chrome.topBar).toEqual({ x: 0, y: 772, width: 712, height: 56 });
+    expect(chrome.keyboardButton).toBeNull();
+    expect(chrome.keyboardInTopBar).toBe(true);
+    // The touchpad fills what the crease and the row leave.
     expect(chrome.fold).toEqual({
       posture: "flex",
       picturePage: chrome.content,
       controlsPage: { x: 0, y: 436, width: 712, height: 392 },
       glass: { x: 0, y: 0, width: 712, height: 412 },
+      actionRow: { x: 0, y: 772, width: 712, height: 56 },
+      touchpad: { x: 0, y: 436, width: 712, height: 332 },
     });
     for (const rect of drawn(chrome)) expect(overlap(rect, crease(hinge))).toBe(false);
     expect(overlap(chrome.content, chrome.topBar!)).toBe(false);
   });
 
-  test("Flex with the IME under the bar keeps the dock; one over it falls back", () => {
+  test("Flex: the key row sits between the touchpad and the action row", () => {
+    const chrome = deriveMirrorChrome(base({ hinge: horizontalHinge(420, 712), keysOpen: true }));
+    expect(chrome.keysStrip).toEqual({ x: 0, y: 720, width: 712, height: 48 });
+    expect(chrome.fold?.posture).toBe("flex");
+    if (chrome.fold?.posture !== "flex") throw new Error("expected a Flex plan");
+    expect(chrome.fold.touchpad).toEqual({ x: 0, y: 436, width: 712, height: 280 });
+  });
+
+  test("Flex with the IME under the row keeps the dock; one over it falls back", () => {
     const hinge = horizontalHinge(420, 712);
     const docked = deriveMirrorChrome(base({ hinge, keyboardReservedHeight: 300 }));
     expect(docked.fold?.posture).toBe("flex");
-    expect(docked.topBar).toEqual({ x: 0, y: 448, width: 712, height: 56 });
-    // No room for the key row between the bar and the IME: the bar owns Keyboard.
+    // The row rides the IME's top; the touchpad keeps the least real height.
+    expect(docked.topBar).toEqual({ x: 0, y: 488, width: 712, height: 56 });
+    // No room for the key row between the crease and the row: the bar owns Keyboard.
     expect(docked.keysStrip).toBeNull();
     expect(docked.keyboardInTopBar).toBe(true);
     expect(docked.content).toEqual({ x: 0, y: 24, width: 712, height: 388 });
 
-    // The IME reaches the bar: the flat grammar keeps the bar in view above the crease.
+    // The IME reaches the crease: the flat grammar keeps the bar in view above it.
     const covered = deriveMirrorChrome(base({ hinge, keyboardReservedHeight: 400 }));
     expect(covered.fold).toBeNull();
     expect(covered.topBar).toEqual({ x: 0, y: 24, width: 712, height: 56 });
     expect(covered.content).toEqual({ x: 0, y: 84, width: 712, height: 328 });
+  });
+
+  test("Flex: a page too short for a touchpad and the row falls back to the flat grammar", () => {
+    // Crease bottom 736 leaves 32 pt above the row: under the least touchpad.
+    const chrome = deriveMirrorChrome(base({ hinge: horizontalHinge(720, 712) }));
+    expect(chrome.fold).toBeNull();
+    expect(chrome.topBar).toEqual({ x: 0, y: 24, width: 712, height: 56 });
   });
 
   test("book: the controls take one page, the stream the other", () => {
