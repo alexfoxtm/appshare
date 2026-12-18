@@ -186,6 +186,19 @@ check("the laptop pose: the header over the upper page's column, beside Done",
       laptopL.header.x == 34.5 && laptopL.header.width == 600 && laptopL.headerWords == nil)
 check("the laptop pose: the upper page ends at the fold's top, the lower begins at its foot",
       laptopL.mac.maxY == 455.5 && laptopL.device.minY == 495.5 && laptopL.device.maxY == 951 && laptopL.band == laptopFold)
+// A windowed iPad: iPadOS draws the system window buttons over the window's leading edge, 64 pt in
+// (ScopedHeaderLayout.windowButtonsInset). The header's words start clear of them, 64 pt from the screen's
+// leading edge, however far in the column starts; full screen, the window covering the screen, keeps the
+// ordinary 4 pt (issue 154).
+let windowButtonsInset: CGFloat = 64
+for w in [320, 507, 678, 720] as [CGFloat] {
+    let l = Layout(size: size(w, 1000), bottomInset: 20, fold: .inferred)
+    let words = l.header.x + l.headerLeadingInset(windowButtonsInset: windowButtonsInset)
+    check("an iPad window \(Int(w)) pt wide: the header's words 64 pt from the screen's leading edge, clear of the window buttons (at \(String(format: "%.1f", Double(words))))",
+          near(words, windowButtonsInset))
+    check("an iPad \(Int(w)) pt wide, full screen: the header keeps its 4 pt inset",
+          l.headerLeadingInset(windowButtonsInset: 0) == Layout.headerInset)
+}
 // A fold whose pages could not hold the columns is not kept to (no device has one).
 check("a book band whose pages hold columns of 274 pt: not kept to, one column as without a fold",
       Layout(size: size(652, 500), bottomInset: 0, fold: .known(rect(306, 0, 40, 500))).arrangement == .oneColumn

@@ -162,6 +162,16 @@ enum SettingsPane {
         /// The header's own inset at each end (HostSettingsPanel: its words and Done 4 pt in from the span).
         static let headerInset: CGFloat = 4
 
+        /// The header's leading inset: `headerInset` from the column, except where iPadOS draws the system
+        /// window buttons over the window's leading edge (a window that does not cover the screen). There the
+        /// words start clear of them, `windowButtonsInset` from the screen's leading edge, as the scoped
+        /// session pill's do (`ScopedHeaderLayout.windowButtonsInset`), however far in the column starts; pass
+        /// 0 when the window covers the screen. The trailing inset stays `headerInset`, so Done keeps the
+        /// trailing edge.
+        func headerLeadingInset(windowButtonsInset: CGFloat) -> CGFloat {
+            max(Self.headerInset, windowButtonsInset - header.x)
+        }
+
         /// The room under Disconnect, which ends the Mac's part (HostSettingsPanel's `withDisconnect`): at the
         /// screen's foot the home indicator's (`bottom`), 16 pt at least; on the laptop pose's upper page 12 pt
         /// over the fold. So Disconnect is never in the home indicator's room, nor on the fold.
