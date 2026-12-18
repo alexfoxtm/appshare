@@ -34,6 +34,7 @@ describe("describeCloseGuidance", () => {
       "pairingRequired",
       "updateRequired",
       "refused",
+      "remoteAccessOff",
       "macLocked",
       "macSessionUnavailable",
       "moduleInactive",
@@ -48,6 +49,7 @@ describe("describeCloseGuidance", () => {
     }
     expect(describeCloseGuidance(null)).toBeNull();
     expect(describeCloseReason("windowClosed")).toBe("The shared window closed.");
+    expect(describeCloseReason("remoteAccessOff")).toBe("Remote Access is off on the Mac.");
     expect(describeCloseReason("futureReason")).toBe("The connection closed.");
   });
 
