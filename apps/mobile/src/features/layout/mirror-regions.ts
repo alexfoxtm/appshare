@@ -1,48 +1,46 @@
 /**
- * The named regions of the Mirror phone layout, in VoiceOver reading order.
- *
- * A region is a landmark, not a control: it names the part of the screen a
- * person is in ("Picture", "Toolbar", ...) while the controls inside keep their
- * own accessibility elements. The labels stay short fixed tokens because they
- * are landmarks, not sentences built from screen state.
+ * The named Mirror phone regions, in the order the stage draws them. A region
+ * is a container, not a control: VoiceOver speaks its name on entry while the
+ * controls inside keep their own elements. Short fixed labels name a part of
+ * the screen, never state.
  */
+
+import { msg } from "gt-react-native";
+
+import { m } from "../../i18n/messages";
+
 export const MIRROR_PHONE_REGIONS = [
-  "picture",
   "toolbar",
-  "windows",
   "modifierKeys",
+  "picture",
   "trackpad",
+  "windows",
   "apps",
 ] as const;
 
 export type MirrorPhoneRegion = (typeof MIRROR_PHONE_REGIONS)[number];
 
-export const MIRROR_REGION_LABELS = {
-  picture: "Picture",
-  toolbar: "Toolbar",
-  windows: "Windows",
-  modifierKeys: "Modifier keys",
-  trackpad: "Trackpad",
-  apps: "Apps",
+export const MIRROR_REGION_MESSAGES = {
+  picture: msg("Picture"),
+  toolbar: msg("Toolbar"),
+  windows: msg("Windows"),
+  modifierKeys: msg("Modifier keys"),
+  trackpad: msg("Trackpad"),
+  apps: msg("Apps"),
 } as const satisfies Record<MirrorPhoneRegion, string>;
 
 export function mirrorRegionLabel(region: MirrorPhoneRegion): string {
-  return MIRROR_REGION_LABELS[region];
+  return m(MIRROR_REGION_MESSAGES[region]);
 }
 
 /**
- * Accessibility props for a region root. `summary` is the one React Native role
- * that describes a landmark rather than a control. A region that holds several
- * controls stays non-`accessible`, so they remain separate stops; only a
- * region that draws one surface passes `singleSurface` and becomes one element.
+ * Accessibility props for a region root. The root stays a non-element: no
+ * `accessible`, so iOS keeps the controls inside as separate stops. A landmark
+ * container type is what makes VoiceOver speak the label on entry.
  */
-export function mirrorRegionAccessibility(
-  region: MirrorPhoneRegion,
-  options: { readonly singleSurface?: boolean } = {},
-) {
+export function mirrorRegionAccessibility(region: MirrorPhoneRegion) {
   return {
-    accessibilityRole: "summary" as const,
     accessibilityLabel: mirrorRegionLabel(region),
-    ...(options.singleSurface === true ? { accessible: true } : {}),
+    accessibilityContainerType: "landmark" as const,
   };
 }

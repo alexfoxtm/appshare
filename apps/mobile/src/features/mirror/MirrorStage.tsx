@@ -28,7 +28,7 @@ import {
   useWindowDimensions,
   type ViewStyle,
 } from "react-native";
-import type { ElementRef, ReactNode, RefObject } from "react";
+import type { ElementRef, RefObject } from "react";
 import { useNavigation } from "@react-navigation/native";
 import Constants from "expo-constants";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -51,7 +51,7 @@ import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index
 import type { ViewIntent } from "../connection/savedMacs";
 import { readLocalNetworkAccess } from "../../connection/homePairing";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { mirrorRegionAccessibility, type MirrorPhoneRegion } from "../layout/mirror-regions";
+import { MirrorRegion } from "../layout/MirrorRegion";
 import { isConnectionActionable, isDisplayOpeningBlocked } from "./mirrorGuards.ts";
 import {
   MIRROR_CAPSULE_HEIGHT,
@@ -210,29 +210,6 @@ function controlTag(control: RefObject<ElementRef<typeof Pressable> | null>): nu
   } catch {
     return null;
   }
-}
-
-/**
- * One named region of the phone layout. A region is a landmark for VoiceOver,
- * not a control: it carries the region name while the controls inside keep
- * their own elements, so nothing is merged into one stop.
- */
-function MirrorRegion(props: {
-  readonly region: MirrorPhoneRegion;
-  readonly style?: ViewStyle;
-  readonly children?: ReactNode;
-}) {
-  return (
-    <View
-      collapsable={false}
-      pointerEvents="box-none"
-      testID={`mirror-region-${props.region}`}
-      style={props.style ?? { position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
-      {...mirrorRegionAccessibility(props.region)}
-    >
-      {props.children}
-    </View>
-  );
 }
 
 /** What the Mac published about the phone microphone. */
@@ -880,11 +857,10 @@ export function MirrorStage(props: {
           hinge: pictureHinge,
         })
       : undefined;
-  // The Duo menu is planned inward of its rail and inside that free area, so
-  // its height is the room on the side it actually uses. Every other grammar
-  // keeps the anchored top-bar card below.
-  // `deriveMirrorMenuRect` plans inward of a right rail. A left rail keeps the
-  // general anchored card, which is clamped between the rail and the safe edge.
+  // The Duo menu is planned inward of its rail, so its height is the room on
+  // the side it uses. Every other grammar keeps the anchored top-bar card.
+  // `deriveMirrorMenuRect` plans inward of a right rail; a left rail keeps the
+  // general card, clamped between the rail and the safe edge.
   const duoMenu =
     railChrome.duoRail !== null && railSide === "right"
       ? deriveMirrorMenuRect({
@@ -2046,10 +2022,6 @@ export function MirrorStage(props: {
               />
             </MirrorRegion>
           ) : null}
-
-          {/* The gesture deck's slot: its producer owns the surface, the
-              region names it for VoiceOver. Absent in this lane, so nothing draws. */}
-          {trackpadDeck !== null ? <MirrorRegion region="trackpad" style={trackpadDeck} /> : null}
         </View>
 
         {helpOpen ? (
@@ -2239,7 +2211,7 @@ export function MirrorStage(props: {
         ) : null}
 
         {pickerOpen && showChrome && panelReachable && opening !== null ? (
-          <MirrorRegion region="windows">
+          <>
             <MirrorDismissLayer
               testID="mirror-display-scrim"
               onDismiss={() => {
@@ -2339,14 +2311,14 @@ export function MirrorStage(props: {
                 if (opening !== null) closePopover(opening);
               }}
             />
-          </MirrorRegion>
+          </>
         ) : null}
       </View>
 
-      <View
-        collapsable={false}
+      <MirrorRegion
+        region="picture"
+        pointerEvents={dropdownOpen ? "none" : "auto"}
         testID="mirror-picture"
-        {...mirrorRegionAccessibility("picture")}
         style={{
           position: "absolute",
           left: pageRect.x,
@@ -2356,52 +2328,57 @@ export function MirrorStage(props: {
         }}
       >
         {mountPicture && MirrorView ? (
-          // oxlint-disable-next-line react/static-components -- getOptionalAppShareMirrorView returns the one native view, memoized for the stage's life
-          <MirrorView
-            key={zoom.key}
-            ref={zoom.ref}
-            startAt="fit"
-            pointerEvents={dropdownOpen || waitingForWindow ? "none" : "auto"}
-            pinchEnabled
-            {...streamPreferences}
-            matchRequestSize={matchSize ?? undefined}
-            accessible={!waitingForWindow && !dropdownOpen}
-            accessibilityElementsHidden={waitingForWindow || dropdownOpen}
-            importantForAccessibility={
-              waitingForWindow || dropdownOpen ? "no-hide-descendants" : "auto"
-            }
-            accessibilityLabel={
-              waitingForWindow
-                ? waitingLabel
-                : currentWindowLabel
-                  ? resolve(msg`Mac window, ${{ title: currentWindowLabel }}`)
-                  : shareTitle
-                    ? resolve(msg`Mac screen, ${{ shareTitle }}`)
-                    : resolve(msg("Mac screen"))
-            }
-            accessibilityRole="image"
-            accessibilityValue={zoom.value}
-            accessibilityActions={
-              session.control.hold === "taken"
-                ? [
-                    ...(zoom.actions ?? []),
-                    { name: "takeControl", label: resolve(msg("Take control")) },
-                  ]
-                : zoom.actions
-            }
-            onAccessibilityAction={(event) =>
-              void (event.nativeEvent.actionName === "takeControl"
-                ? session.control.take()
-                : zoom.run(event.nativeEvent.actionName))
-            }
-            onTakeControl={() => {
-              if (!dropdownOpen) void session.control.take();
-            }}
-            onNotice={(event) => setNotice(event.nativeEvent.message)}
-            onTextSelectionChange={(event) => setTextSelecting(event.nativeEvent.selecting)}
-            onViewportChange={(event) => zoom.record(event.nativeEvent)}
-            style={{ flex: 1 }}
-          />
+          <MirrorRegion
+            region="trackpad"
+            pointerEvents={dropdownOpen || waitingForWindow ? "none" : "box-none"}
+          >
+            {/* oxlint-disable-next-line react/static-components -- getOptionalAppShareMirrorView returns the one native view, memoized for the stage's life */}
+            <MirrorView
+              key={zoom.key}
+              ref={zoom.ref}
+              startAt="fit"
+              pointerEvents={dropdownOpen || waitingForWindow ? "none" : "auto"}
+              pinchEnabled
+              {...streamPreferences}
+              matchRequestSize={matchSize ?? undefined}
+              accessible={!waitingForWindow && !dropdownOpen}
+              accessibilityElementsHidden={waitingForWindow || dropdownOpen}
+              importantForAccessibility={
+                waitingForWindow || dropdownOpen ? "no-hide-descendants" : "auto"
+              }
+              accessibilityLabel={
+                waitingForWindow
+                  ? waitingLabel
+                  : currentWindowLabel
+                    ? resolve(msg`Mac window, ${{ title: currentWindowLabel }}`)
+                    : shareTitle
+                      ? resolve(msg`Mac screen, ${{ shareTitle }}`)
+                      : resolve(msg("Mac screen"))
+              }
+              accessibilityRole="image"
+              accessibilityValue={zoom.value}
+              accessibilityActions={
+                session.control.hold === "taken"
+                  ? [
+                      ...(zoom.actions ?? []),
+                      { name: "takeControl", label: resolve(msg("Take control")) },
+                    ]
+                  : zoom.actions
+              }
+              onAccessibilityAction={(event) =>
+                void (event.nativeEvent.actionName === "takeControl"
+                  ? session.control.take()
+                  : zoom.run(event.nativeEvent.actionName))
+              }
+              onTakeControl={() => {
+                if (!dropdownOpen) void session.control.take();
+              }}
+              onNotice={(event) => setNotice(event.nativeEvent.message)}
+              onTextSelectionChange={(event) => setTextSelecting(event.nativeEvent.selecting)}
+              onViewportChange={(event) => zoom.record(event.nativeEvent)}
+              style={{ flex: 1 }}
+            />
+          </MirrorRegion>
         ) : (
           <InactiveMirrorPanel
             notice={dropdownOpen ? null : actionLine}
@@ -2437,36 +2414,40 @@ export function MirrorStage(props: {
           />
         )}
         {(waitingForWindow || windowRestart !== null) && (showPicture || windowRestart !== null) ? (
-          <MirrorWindowChooser
-            state={chooserState}
-            label={waitingLabel}
-            choosing={session.choosing}
-            choices={choices}
-            artworkOfferId={
-              choices === null || session.choosing ? null : (session.pendingOffer?.offerId ?? null)
-            }
-            connection={session.connection}
-            disconnecting={session.disconnecting}
-            restarting={session.restarting}
-            onRestart={session.restartWindow}
-            padding={deriveChooserPadding({
-              window: { width, height },
-              safeArea: insets,
-              slot: pageRect,
-              topBar: railChrome.topBar,
-              rail: railChrome.duoRail,
-              bottom:
-                layout.capsule.mode === "floating"
-                  ? layout.capsule.bottom + MIRROR_CAPSULE_HEIGHT + 12
-                  : 12,
-            })}
-            width={width}
-            fontScale={fontScale}
-            onChoose={(choiceId) => void session.chooseWindow(choiceId)}
-            onCancel={session.cancelWindow}
-          />
+          <MirrorRegion region="windows">
+            <MirrorWindowChooser
+              state={chooserState}
+              label={waitingLabel}
+              choosing={session.choosing}
+              choices={choices}
+              artworkOfferId={
+                choices === null || session.choosing
+                  ? null
+                  : (session.pendingOffer?.offerId ?? null)
+              }
+              connection={session.connection}
+              disconnecting={session.disconnecting}
+              restarting={session.restarting}
+              onRestart={session.restartWindow}
+              padding={deriveChooserPadding({
+                window: { width, height },
+                safeArea: insets,
+                slot: pageRect,
+                topBar: railChrome.topBar,
+                rail: railChrome.duoRail,
+                bottom:
+                  layout.capsule.mode === "floating"
+                    ? layout.capsule.bottom + MIRROR_CAPSULE_HEIGHT + 12
+                    : 12,
+              })}
+              width={width}
+              fontScale={fontScale}
+              onChoose={(choiceId) => void session.chooseWindow(choiceId)}
+              onCancel={session.cancelWindow}
+            />
+          </MirrorRegion>
         ) : null}
-      </View>
+      </MirrorRegion>
 
       {/* Posture observers take no touches. They mount at the stage root, never in the picture
           slot the hinge resizes, so a fold cannot shift the origin of the next report. */}

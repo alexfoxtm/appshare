@@ -2603,7 +2603,7 @@ it("fills the Duo inner display beside the right rail", async () => {
   await act(async () => ui.share(sharing));
   await act(async () => ui.emitViewport(viewport));
   const controls = ui.controls()!;
-  const picture = ui.container.querySelector('[role="img"]')!.parentElement!;
+  const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
   const controlsRect = chromeRect(controls);
   const pictureRect = {
     x: Number.parseFloat(picture.style.left || "0"),
@@ -4711,8 +4711,8 @@ duoOnly("draws the one Duo column on first show, never a floating toolbar", asyn
   });
   const fit = { ...viewport, zoom: 1, isFit: true, isCover: false, fitAvailable: false };
   await showPicture(ui, fit);
-  const picture = ui.container.querySelector<HTMLElement>('[role="img"]')!;
-  const frame = () => anchoredRect(picture.parentElement!);
+  const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
+  const frame = () => anchoredRect(picture);
   // The column is the one control set from the first frame: full height on
   // the reported edge, never replaced by the bottom floating toolbar.
   const rail = chromeRect(ui.controls()!);
