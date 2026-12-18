@@ -71,6 +71,55 @@ export function filterSavedMacRows(
   });
 }
 
+/** The grid's gutter, shared with the rendered rows. */
+export const SAVED_MACS_GRID_GAP = 20;
+/** A card narrower than this is not worth a column: its caption and actions crowd. */
+export const SAVED_MACS_GRID_MIN_CARD_WIDTH = 240;
+/**
+ * Regular width, where the list and the selected Mac's detail share the screen.
+ * Width against height only, never the idiom: a phone in landscape is still
+ * too short for two readable panes, while the Duo inner display and an iPad
+ * in either orientation are not.
+ */
+export const SAVED_MACS_SPLIT_MIN_WIDTH = 700;
+export const SAVED_MACS_SPLIT_MIN_HEIGHT = 500;
+
+export function isSavedMacsSplitWidth(input: {
+  readonly width: number;
+  readonly height: number;
+}): boolean {
+  return input.width >= SAVED_MACS_SPLIT_MIN_WIDTH && input.height >= SAVED_MACS_SPLIT_MIN_HEIGHT;
+}
+
+/**
+ * How many cards share a grid row. The count follows the width (an adaptive
+ * minimum), is kept even so cards pair across a fold and no odd column is left
+ * over, and falls to one for a lone card so it owns the row instead of leaving
+ * half the width empty.
+ */
+export function savedMacsGridColumns(input: {
+  readonly availableWidth: number;
+  readonly cardCount: number;
+  readonly layout: SavedMacsLayout;
+}): number {
+  if (input.layout === "list" || input.cardCount <= 1) return 1;
+  // Unmeasured: pair them rather than stack them.
+  if (!(input.availableWidth > 0)) return 2;
+  const fit = Math.floor(
+    (input.availableWidth + SAVED_MACS_GRID_GAP) /
+      (SAVED_MACS_GRID_MIN_CARD_WIDTH + SAVED_MACS_GRID_GAP),
+  );
+  if (fit < 2) return 1;
+  return fit - (fit % 2);
+}
+
+/** One card's width in a grid of `columns`, or undefined before the width is known. */
+export function savedMacsCardWidth(availableWidth: number, columns: number): number | undefined {
+  if (!(availableWidth > 0)) return undefined;
+  if (columns <= 1) return Math.floor(availableWidth);
+  return Math.floor((availableWidth - SAVED_MACS_GRID_GAP * (columns - 1)) / columns);
+}
+
 /** One saved row may say Online now only when its own peer ID is in the live
  * set, never a name. No peer, a non-saved row or a cleared set shows nothing. */
 export function isOnlineNow(

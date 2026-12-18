@@ -482,6 +482,38 @@ afterEach(() => {
   vi.mocked(confirm).mockReset();
 });
 
+it("selects a Mac into a split detail at regular width instead of leaving the list", async () => {
+  harness.rows = [studio];
+  harness.dimensions.width = 1024;
+  harness.dimensions.height = 768;
+  using section = await setup({ layout: "grid" });
+
+  await act(async () => section.labelled("Start screen mirror · Mac Studio")!.click());
+  // The press fills the detail column; it does not push the Mirror route.
+  expect(harness.navigation.navigate).not.toHaveBeenCalled();
+  expect(section.text()).toContain("Windows");
+  expect(section.text()).not.toContain("Select a Mac to see its details.");
+
+  await act(async () => section.button("Choose a window")!.click());
+  expect(harness.navigation.navigate).toHaveBeenCalledTimes(1);
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ macId: studio.macId, intent: "window" }),
+  });
+});
+
+it("keeps the card press navigating on a phone", async () => {
+  harness.rows = [studio];
+  harness.dimensions.width = 375;
+  harness.dimensions.height = 667;
+  using section = await setup({ layout: "grid" });
+
+  await act(async () => section.labelled("Start screen mirror · Mac Studio")!.click());
+  expect(harness.navigation.navigate).toHaveBeenCalledTimes(1);
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ macId: studio.macId, intent: "screen" }),
+  });
+});
+
 it("shows one instruction and Add Mac immediately below Saved Macs when nothing is saved", async () => {
   using section = await setup();
   expect(section.text()).toContain("Saved Macs");
@@ -836,7 +868,7 @@ it("reads status only while the list has a peer row, and stops on blur", async (
   vi.useFakeTimers();
   try {
     harness.rows = [{ ...studio, source: "network" }];
-    using noPeer = await setup();
+    using _noPeer = await setup();
     expect(harness.peerReads).toBe(0);
     await act(async () => {
       vi.advanceTimersByTime(30_000);
@@ -844,7 +876,7 @@ it("reads status only while the list has a peer row, and stops on blur", async (
     expect(harness.peerReads).toBe(0);
 
     harness.rows = [{ ...studio, source: "network", peer: "peer-one" }];
-    using withPeer = await setup();
+    using _withPeer = await setup();
     expect(harness.peerReads).toBe(1);
     await act(async () => {
       vi.advanceTimersByTime(15_000);

@@ -1,6 +1,15 @@
 import { expect, it } from "vite-plus/test";
 
-import { beginView, consumeView, deviceFavoriteKey, filterSavedMacRows, isOnlineNow } from "./savedMacs";
+import {
+  beginView,
+  consumeView,
+  deviceFavoriteKey,
+  filterSavedMacRows,
+  isOnlineNow,
+  isSavedMacsSplitWidth,
+  savedMacsCardWidth,
+  savedMacsGridColumns,
+} from "./savedMacs";
 
 const row = {
   macId: "0123456789ABCDEF",
@@ -101,6 +110,41 @@ it("hides a saved nonfavorite from a favorites search miss", () => {
       favorites: new Set([deviceFavoriteKey(studio)]),
     }),
   ).toEqual([studio]);
+});
+
+it("pairs cards in an even, adaptive grid and gives a lone card the row", () => {
+  const grid = (availableWidth: number, cardCount: number) =>
+    savedMacsGridColumns({ availableWidth, cardCount, layout: "grid" });
+  // The wide inner display: two cards share it, one card owns it.
+  expect(grid(835, 2)).toBe(2);
+  expect(grid(835, 1)).toBe(1);
+  // Wider rows add columns two at a time, never an odd one.
+  expect(grid(1400, 4)).toBe(4);
+  expect(grid(1400, 3)).toBe(4);
+  expect(grid(1120, 3)).toBe(4);
+  // A narrow column keeps one.
+  expect(grid(420, 3)).toBe(1);
+  expect(grid(520, 3)).toBe(2);
+  // Unmeasured pairs instead of stacking.
+  expect(grid(0, 3)).toBe(2);
+  // The list is always one column.
+  expect(savedMacsGridColumns({ availableWidth: 835, cardCount: 3, layout: "list" })).toBe(1);
+});
+
+it("sizes a card from the columns that fit, and nothing before a measurement", () => {
+  expect(savedMacsCardWidth(835, 2)).toBe(407);
+  expect(savedMacsCardWidth(835, 1)).toBe(835);
+  expect(savedMacsCardWidth(0, 2)).toBeUndefined();
+});
+
+it("splits only where both panes stay readable: a regular, tall enough window", () => {
+  // The Duo inner display and an iPad in either orientation.
+  expect(isSavedMacsSplitWidth({ width: 951, height: 669 })).toBe(true);
+  expect(isSavedMacsSplitWidth({ width: 1024, height: 768 })).toBe(true);
+  expect(isSavedMacsSplitWidth({ width: 768, height: 1024 })).toBe(true);
+  // A phone, portrait or landscape, stays one column.
+  expect(isSavedMacsSplitWidth({ width: 375, height: 667 })).toBe(false);
+  expect(isSavedMacsSplitWidth({ width: 852, height: 393 })).toBe(false);
 });
 
 it("shows Online now only for the row's own peer, never a name", () => {
