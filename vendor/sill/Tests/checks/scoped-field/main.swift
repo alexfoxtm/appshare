@@ -4,7 +4,7 @@ import Foundation
 enum ScopedFieldCheck {
     enum Node: Int {
         case root, editor, textLeaf, otherField, otherWindow, otherWindowField
-        case foreignWindow, foreignField, passwordBox, secureChild
+        case foreignWindow, foreignField, passwordBox, secureChild, foreignOwned
     }
 
     @MainActor
@@ -14,6 +14,10 @@ enum ScopedFieldCheck {
         var epoch: UInt64 = 0
         var writes: [(Node, String)] = []
         var verified = true
+        var verifyMisses = 0
+        var verifyCalls = 0
+        var acceptsFocus = true
+        var writeResult = true
         var canInsert = true
         var unavailableRole: Node?
         var collapsed: [Node] = []
@@ -21,7 +25,7 @@ enum ScopedFieldCheck {
 
         func makeEditor() -> Editor {
             Editor(window: .root, pid: 100, accessibility: .init(
-                owner: { $0 == .foreignField || $0 == .foreignWindow ? 200 : 100 },
+                owner: { $0 == .foreignField || $0 == .foreignWindow || $0 == .foreignOwned ? 200 : 100 },
                 parent: { node in
                     switch node {
                     case .editor, .otherField, .passwordBox: .root
@@ -29,16 +33,18 @@ enum ScopedFieldCheck {
                     case .otherWindowField: .otherWindow
                     case .foreignField: .foreignWindow
                     case .secureChild: .passwordBox
+                    case .foreignOwned: .root
                     default: nil
                     }
                 },
                 isUnprotected: { $0 != .passwordBox },
                 isEditor: {
                     guard $0 != self.unavailableRole else { return nil }
-                    return [.editor, .otherField, .otherWindowField, .foreignField, .secureChild].contains($0)
+                    return [.editor, .otherField, .otherWindowField, .foreignField, .secureChild, .foreignOwned].contains($0)
                 },
                 focused: { self.focused },
                 focus: {
+                    guard self.acceptsFocus else { return false }
                     self.focused = $0
                     self.epoch += 1
                     return true
@@ -46,10 +52,17 @@ enum ScopedFieldCheck {
                 focusEpoch: { self.epoch },
                 writeMode: { _ in self.canInsert ? .selectedText(at: 0, previousLength: 0) : nil },
                 write: {
-                    self.writes.append(($0, $2))
-                    return true
+                    if self.writeResult { self.writes.append(($0, $2)) }
+                    return self.writeResult
                 },
-                verified: { _, _, _ in self.verified },
+                verified: { _, _, _ in
+                    self.verifyCalls += 1
+                    if self.verifyMisses > 0 {
+                        self.verifyMisses -= 1
+                        return false
+                    }
+                    return self.verified
+                },
                 collapseSelection: { self.collapsed.append($0) },
                 onBindingChange: { self.boundTrack.append($0?.field) }
             ))
@@ -73,10 +86,33 @@ enum ScopedFieldCheck {
             steps += 1
             return node + 1
         })
-        precondition(exceeded == nil)
+        precondition(exceeded == nil && steps == 25)
+        var cycleCalls = 0
+        let shortCycle = ScopedAXPath.resolve(from: 0, through: 9, withinBudget: { true },
+                                              allowed: { _ in true }, parent: { node in
+            cycleCalls += 1
+            return node == 2 ? 0 : node + 1
+        })
+        precondition(shortCycle == nil && cycleCalls == 3)
+        var rootBudgetCalls = 0
+        let lateDenied = ScopedAXPath.resolve(from: 0, through: 1, withinBudget: {
+            rootBudgetCalls += 1
+            return rootBudgetCalls < 3
+        }, allowed: { _ in true }, parent: { $0 + 1 })
+        precondition(lateDenied == nil && rootBudgetCalls == 3)
+        precondition(ScopedFieldEdit.isValidToken(UUID().uuidString.lowercased()))
+        precondition(!ScopedFieldEdit.isValidToken(UUID().uuidString))
+        precondition(!ScopedFieldEdit.isValidText(""))
+        precondition(ScopedFieldEdit.isValidText(String(repeating: "a", count: 8 * 1024)))
+        precondition(!ScopedFieldEdit.isValidText(String(repeating: "a", count: 8 * 1024 + 1)))
+        precondition(!ScopedFieldEdit.isValidText("a\u{7f}b"))
+        precondition(!ScopedFieldEdit.isValidText("a\u{2028}b"))
+        precondition(ScopedFieldEdit.isValidText("Exact 🪟"))
 
         let graph = TestAccessibility()
         let editor = graph.makeEditor()
+        editor.select(.textLeaf, allowsAction: { true })
+        precondition(!editor.hasFieldSelection && graph.focused == .otherField)
         guard case .editor(let field) = editor.editor(at: .textLeaf), field == .editor else {
             fatalError("An exact nested editor was refused")
         }
@@ -121,6 +157,17 @@ enum ScopedFieldCheck {
         precondition(ScopedFieldTap.decision(in: missingScope, expectedScope: fieldTapScope) == .reject)
         let staleScope = UUID().uuidString.lowercased()
         precondition(ScopedFieldTap.decision(in: tapJSON, expectedScope: staleScope) == .reject)
+        let scopeOnly = Data("{\"pointer\":{\"_0\":\"leftUp\",\"x\":0.4,\"y\":0.5,\"fieldTapScope\":\"\(fieldTapScope)\"}}".utf8)
+        precondition(ScopedFieldTap.decision(in: scopeOnly, expectedScope: fieldTapScope) == .reject)
+        let badTap = Data("{\"pointer\":{\"_0\":\"leftUp\",\"x\":0.4,\"y\":0.5,\"fieldTap\":\"not-a-token\",\"fieldTapScope\":\"\(fieldTapScope)\"}}".utf8)
+        precondition(ScopedFieldTap.decision(in: badTap, expectedScope: fieldTapScope) == .reject)
+        let badScope = Data("{\"pointer\":{\"_0\":\"leftUp\",\"x\":0.4,\"y\":0.5,\"fieldTap\":\"\(fieldTap)\",\"fieldTapScope\":\"NOT-A-TOKEN\"}}".utf8)
+        precondition(ScopedFieldTap.decision(in: badScope, expectedScope: "NOT-A-TOKEN") == .reject)
+        let mirrorRelease = InputEvent.pointer(.leftUp, x: 0.25, y: 0.75)
+        let taggedMirror = ScopedFieldTap.taggedMirrorRelease(mirrorRelease, fieldTap: fieldTap, scope: fieldTapScope)
+        precondition(taggedMirror.flatMap { ScopedFieldTap.decision(in: $0, expectedScope: fieldTapScope) } == .accepted(fieldTap))
+        precondition(ScopedFieldTap.taggedMirrorRelease(.pointer(.rightUp, x: 0.25, y: 0.75),
+                                                         fieldTap: fieldTap, scope: fieldTapScope) == nil)
         editor.select(field, fieldTap: fieldTap, allowsAction: { true })
         precondition(editor.hasFieldSelection && editor.token == nil && editor.fieldTap == nil && focusAtSelection == [.otherField])
         try? await Task.sleep(for: .milliseconds(150))
@@ -137,7 +184,7 @@ enum ScopedFieldCheck {
         let duplicate = await editor.receive(request, allowsAction: { true })
         precondition(duplicate?.outcome == .refused && duplicate?.nextToken == nil && graph.writes.count == 1)
 
-        for hit: Node in [.otherWindowField, .foreignField, .secureChild] {
+        for hit: Node in [.otherWindowField, .foreignField, .secureChild, .foreignOwned] {
             guard case .blocked = editor.editor(at: hit) else { fatalError("Unapproved hit was accepted") }
         }
         // Even returning to the original focus does not restore its old grant.
@@ -188,6 +235,122 @@ enum ScopedFieldCheck {
         graph.epoch += 1
         try? await Task.sleep(for: .milliseconds(140))
         precondition(editor.token != nil && editor.fieldTap == adoptTap && graph.boundTrack.last == .some(.editor))
+
+        // Wire guards, refresh, refusal paths, retry and window adoption.
+        let wireGraph = TestAccessibility()
+        let wireEditor = wireGraph.makeEditor()
+        let validToken = UUID().uuidString.lowercased()
+        let wrongKind = StreamMessage(kind: .input, timestamp: 0, isKeyframe: false,
+                                      payload: Wire.encode(ScopedFieldEdit(token: validToken, text: "x")))
+        let wrongKindReply = await wireEditor.receive(wrongKind, allowsAction: { true })
+        precondition(wrongKindReply == nil)
+        let malformed = StreamMessage(kind: .scopedFieldEdit, timestamp: 0, isKeyframe: false,
+                                      payload: Data("not json".utf8))
+        let malformedReply = await wireEditor.receive(malformed, allowsAction: { true })
+        precondition(malformedReply == nil)
+        let badTokenReply = await wireEditor.receive(message(token: UUID().uuidString, text: "x"),
+                                                      allowsAction: { true })
+        precondition(badTokenReply == nil)
+        let medium = message(token: validToken, text: String(repeating: "a", count: 17 * 1024))
+        precondition(medium.payload.count > 16 * 1024 && medium.payload.count <= 18 * 1024)
+        let mediumReply = await wireEditor.receive(medium, allowsAction: { true })
+        precondition(mediumReply?.outcome == .refused && wireGraph.writes.isEmpty)
+        let oversized = message(token: validToken, text: String(repeating: "a", count: 18 * 1024))
+        precondition(oversized.payload.count > 18 * 1024)
+        let oversizedReply = await wireEditor.receive(oversized, allowsAction: { true })
+        precondition(oversizedReply == nil)
+
+        let replaceGraph = TestAccessibility()
+        let replaceEditor = replaceGraph.makeEditor()
+        var replaceCleared = 0
+        replaceEditor.select(.editor, allowsAction: { true })
+        try? await Task.sleep(for: .milliseconds(150))
+        let firstToken = replaceEditor.token
+        replaceEditor.onCleared = { replaceCleared += 1 }
+        replaceEditor.select(.editor, allowsAction: { true })
+        precondition(replaceCleared == 1 && replaceEditor.token == nil && replaceEditor.hasFieldSelection)
+        try? await Task.sleep(for: .milliseconds(150))
+        let secondToken = replaceEditor.token
+        precondition(firstToken != nil && secondToken != nil && secondToken != firstToken)
+        let oldWrite = await replaceEditor.receive(message(token: firstToken!, text: "old"), allowsAction: { true })
+        precondition(oldWrite?.outcome == .refused && replaceGraph.writes.isEmpty)
+
+        let focusFailGraph = TestAccessibility()
+        let focusFailEditor = focusFailGraph.makeEditor()
+        focusFailGraph.acceptsFocus = false
+        focusFailEditor.select(.editor, allowsAction: { true })
+        precondition(!focusFailEditor.hasFieldSelection && focusFailGraph.focused == .otherField)
+
+        let gateGraph = TestAccessibility()
+        let gateEditor = gateGraph.makeEditor()
+        let focusGraph = TestAccessibility()
+        let focusEditor = focusGraph.makeEditor()
+        let writeFailGraph = TestAccessibility()
+        let writeFailEditor = writeFailGraph.makeEditor()
+        let noOfferGraph = TestAccessibility()
+        let noOfferEditor = noOfferGraph.makeEditor()
+        let retryGraph = TestAccessibility()
+        let retryEditor = retryGraph.makeEditor()
+        let refreshGateGraph = TestAccessibility()
+        let refreshGateEditor = refreshGateGraph.makeEditor()
+        let refreshFocusGraph = TestAccessibility()
+        let refreshFocusEditor = refreshFocusGraph.makeEditor()
+        let refreshEpochGraph = TestAccessibility()
+        let refreshEpochEditor = refreshEpochGraph.makeEditor()
+        for fresh in [gateEditor, focusEditor, writeFailEditor, noOfferEditor, retryEditor,
+                      refreshGateEditor, refreshFocusEditor, refreshEpochEditor] {
+            fresh.select(.editor, allowsAction: { true })
+        }
+        try? await Task.sleep(for: .milliseconds(150))
+        precondition(refreshGateEditor.token != nil && refreshFocusEditor.token != nil
+                     && refreshEpochEditor.token != nil)
+
+        let gated = await gateEditor.receive(message(token: gateEditor.token!, text: "blocked"),
+                                             allowsAction: { false })
+        precondition(gated?.outcome == .refused && gateGraph.writes.isEmpty && gateEditor.token == nil)
+        focusGraph.focused = .otherField
+        let unfocused = await focusEditor.receive(message(token: focusEditor.token!, text: "blocked"),
+                                                  allowsAction: { true })
+        precondition(unfocused?.outcome == .refused && focusGraph.writes.isEmpty)
+        writeFailGraph.writeResult = false
+        let failedWrite = await writeFailEditor.receive(message(token: writeFailEditor.token!, text: "unsure"),
+                                                        offersContinuation: true, allowsAction: { true })
+        precondition(failedWrite?.outcome == .unknown && failedWrite?.nextToken == nil
+                     && writeFailEditor.token == nil && writeFailGraph.writes.isEmpty
+                     && writeFailGraph.verifyCalls == 0)
+        let noOfferToken = noOfferEditor.token!
+        let noOffer = await noOfferEditor.receive(message(token: noOfferToken, text: "once"),
+                                                  allowsAction: { true })
+        precondition(noOffer?.outcome == .inserted && noOffer?.nextToken == nil
+                     && noOfferEditor.token != nil && noOfferEditor.token != noOfferToken)
+        retryGraph.verifyMisses = 1
+        let retried = await retryEditor.receive(message(token: retryEditor.token!, text: "retry"),
+                                                allowsAction: { true })
+        precondition(retried?.outcome == .inserted && retryGraph.verifyCalls == 2
+                     && retryGraph.writes.count == 1)
+
+        refreshGateEditor.refresh(allowsAction: { false })
+        precondition(refreshGateEditor.token == nil && !refreshGateEditor.hasFieldSelection)
+        refreshFocusGraph.focused = .otherField
+        refreshFocusEditor.refresh(allowsAction: { true })
+        precondition(refreshFocusEditor.token == nil && !refreshFocusEditor.hasFieldSelection)
+        refreshEpochGraph.epoch += 1
+        precondition(refreshEpochEditor.token == nil)
+        refreshEpochEditor.refresh(allowsAction: { true })
+        precondition(!refreshEpochEditor.hasFieldSelection)
+
+        let adoptGateGraph = TestAccessibility()
+        let adoptGateEditor = adoptGateGraph.makeEditor()
+        adoptGateEditor.adoptFocusedAfterPress(previous: .root, allowsAction: { false })
+        precondition(!adoptGateEditor.hasFieldSelection && adoptGateGraph.boundTrack.isEmpty)
+
+        let sameEditorGraph = TestAccessibility()
+        let sameEditor = sameEditorGraph.makeEditor()
+        sameEditorGraph.focused = .editor
+        sameEditor.adoptFocusedAfterPress(previous: .textLeaf, fieldTap: UUID().uuidString.lowercased(),
+                                          allowsAction: { true })
+        try? await Task.sleep(for: .milliseconds(500))
+        precondition(sameEditor.token == nil && !sameEditor.hasFieldSelection && sameEditorGraph.writes.isEmpty)
 
         print("Scoped field exact insertion, receipt, replay, secure/foreign targets and focus loss passed.")
     }
