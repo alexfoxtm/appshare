@@ -309,6 +309,8 @@ class MainActivity : Activity() {
     private var switchRetry: Runnable? = null
     private val pickerClock = Runnable { onPickerClock() }
     private var resumeOnStart = false
+    /** The Mac's hold deadline for a session Android recreated this activity around. 0 when none. */
+    private var resumeDeadline = 0L
     private var backgroundHoldSince = 0L
     private var resumeGraceUntil = 0L
     private var resumeOverlayClear: Runnable? = null
@@ -366,6 +368,7 @@ class MainActivity : Activity() {
         }
         buildConnectScreen()
         setContentView(connectRoot)
+        restoreRecreatedSession()
         work.execute {
             store.identity
             for (mac in store.pairedMacs()) {
@@ -381,6 +384,52 @@ class MainActivity : Activity() {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
         }
         handleLink(intent)
+    }
+
+    /**
+     * Android recreated this activity for a configuration change it does not handle
+     * (font size, bold text, language, layout direction). The old instance was destroyed,
+     * so dial the Mac again inside its background hold and show the same viewer mode.
+     * Nothing comes back after process death: that path has no retained instance.
+     */
+    private fun restoreRecreatedSession() {
+        val returned = lastNonConfigurationInstance as? SessionReturn ?: return
+        if (returned.expired(SystemClock.elapsedRealtime())) {
+            setStatus("The session ended while AppShare was recreated. Pick the Mac again.")
+            return
+        }
+        current = Connection(returned.target, returned.name, returned.mac, returned.nodeID)
+        userEnded = false
+        autoHold = returned.autoHold
+        // A held reconnect stays held: returning is not a new dial.
+        if (autoHold) return
+        resumeDeadline = returned.holdDeadline
+        reconnectAttempt = maxOf(1, reconnectAttempt)
+        resumeOnStart = true
+        returned.viewerModeToResume()?.let { viewerModeResume = it }
+        setStatus("Reconnecting to ${returned.name}…")
+    }
+
+    /**
+     * The one thing carried across an Android recreation: what to dial again and how to show it.
+     * The live [Session], decoder and executor stay with the old instance, which [onDestroy] closes.
+     */
+    @Suppress("DEPRECATION")
+    override fun onRetainNonConfigurationInstance(): Any? {
+        val c = current ?: return null
+        return SessionReturn.of(
+            sessionActive = session != null || connectPending,
+            userEnded = userEnded,
+            name = c.name,
+            target = c.target,
+            mac = c.mac,
+            nodeID = c.nodeId,
+            viewerMode = activeViewerMode ?: pendingViewerMode?.mode ?: viewerModeResume?.second,
+            holdStartedAt = backgroundHoldSince,
+            now = SystemClock.elapsedRealtime(),
+            holdMs = BACKGROUND_HOLD_MS,
+            autoHold = autoHold,
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -668,7 +717,6 @@ class MainActivity : Activity() {
         micPermission = null
         discovery.stop()
         found = emptyList()
-        if (isChangingConfigurations) return
         inForeground = false
         if (cover == Cover.AUTH) {
             // Browser sign-in only. The QR scanner is a normal stop: Home from it must not leave the node up.
@@ -732,17 +780,19 @@ class MainActivity : Activity() {
         detachAudio()
         if (::galaxyUpdate.isInitialized) galaxyUpdate.shutdown()
         if (::fileTransfer.isInitialized) fileTransfer.shutdown()
-        if (!isChangingConfigurations) {
-            clearOffer()
-            releaseBridge()
-            foldWatch?.stop()
-            foldWatch = null
-            stopMic()
-            stopWindowSwitch()
-            session?.close()
-            decoder.shutdown()
-            work.shutdownNow()
-        }
+        // A recreation is still a destroy. The new instance dials again, so this one must not
+        // leave its session, decoder or executor behind for the Mac to keep talking to.
+        clearOffer()
+        releaseBridge()
+        foldWatch?.stop()
+        foldWatch = null
+        stopMic()
+        stopWindowSwitch()
+        val ending = session
+        session = null
+        ending?.close()
+        decoder.shutdown()
+        work.shutdownNow()
         if (::discovery.isInitialized) discovery.close()
         hub.detach(this)
         super.onDestroy()
@@ -2243,6 +2293,7 @@ class MainActivity : Activity() {
     }
 
     private fun startSession(c: Connection, retry: Boolean = false, networkFallback: Boolean = false) {
+        if (!retry) resumeDeadline = 0L
         val node = c.nodeId
         if (node != null) {
             val mac = c.mac
@@ -2368,6 +2419,7 @@ class MainActivity : Activity() {
     /** Binds [session] and drops fit state from the previous one, including a stale window list. */
     private fun noteSession(next: Session?) {
         if (next != null && session === next) return
+        if (next != null) resumeDeadline = 0L
         if (next != null) clearPendingNetwork()
         stopPickerPreviews(notifyHost = false)
         clearPendingViewerMode()
@@ -3017,6 +3069,14 @@ class MainActivity : Activity() {
         val c = current ?: return
         if (!inForeground || stopped || busy || session != null || userEnded || autoHold || reconnectRunnable != null) return
         if (reconnectAttempt == 0) return
+        // A redial after recreation stops with the Mac's hold instead of retrying forever.
+        if (resumeDeadline > 0L && SystemClock.elapsedRealtime() >= resumeDeadline) {
+            resumeDeadline = 0L
+            resumeOnStart = false
+            reconnectAttempt = 0
+            setStatus("The session ended. Pick the Mac again.")
+            return
+        }
         if (c.nodeId != null && !embeddedReady(c) && localReconnectTarget(c, reconnectAttempt == 1) == null) {
             setStatus("Waiting for ${c.name}…")
             return
@@ -3048,6 +3108,7 @@ class MainActivity : Activity() {
     private fun holdReconnect() {
         autoHold = true
         cancelReconnect()
+        resumeDeadline = 0L
         reconnectAttempt = 0
         resumeOnStart = false
         waitingFor = null
@@ -3067,6 +3128,7 @@ class MainActivity : Activity() {
 
     private fun endSession(byUser: Boolean, quiet: Boolean = false, notifyHost: Boolean = byUser) {
         cancelBackgroundHold()
+        resumeDeadline = 0L
         if (byUser) {
             resumeOnStart = false
             viewerModeResume = null

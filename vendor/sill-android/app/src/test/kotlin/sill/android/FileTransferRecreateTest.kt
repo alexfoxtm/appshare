@@ -155,7 +155,7 @@ class FileTransferRecreateTest {
             macName = { "Fixture Mac" },
             isForeground = { true },
             isLocked = { false },
-            tell = { messages.add(it) },
+            tell = { messages.add(it); null },
             updateVersion = { null },
             onProgressChanged = {},
             dialogPane = { null },
