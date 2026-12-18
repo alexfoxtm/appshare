@@ -965,7 +965,7 @@ final class HomeFileSession {
               guard attempt < 3 else {
                 update(id) { $0.state = .failed; $0.reason = .refused }
                 activeItem = nil
-                return .next
+                return .stop(.rateLimited)
               }
               // activeItem stays: a lost link during this wait returns it to ready.
               try? await Task.sleep(for: .seconds(1))

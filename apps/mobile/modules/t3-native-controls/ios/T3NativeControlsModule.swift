@@ -64,6 +64,16 @@ public final class T3NativeControlsModule: Module {
       ViewName("ScrollEdgeBleed")
     }
 
+    View(T3AccessibilityRegionView.self) {
+      ViewName("AccessibilityRegion")
+      Prop("accessibilityLabel") { (view: T3AccessibilityRegionView, value: String?) in
+        view.regionLabel = value
+      }
+      Prop("accessibilityContainerType") { (view: T3AccessibilityRegionView, value: String?) in
+        view.containerType = value ?? "landmark"
+      }
+    }
+
     AsyncFunction("generateDpopKey") { T3DpopKeys.generate() }
 
     AsyncFunction("dpopKeyMatches") { (privateKey: Data, publicKey: Data) in

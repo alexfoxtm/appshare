@@ -12,37 +12,46 @@ export function ListRow(
     readonly interactionClassName?: string;
     /** Marks the row as the chosen option while it still navigates. */
     readonly selected?: boolean;
+    /** `onDark` keeps the row readable inside the always-dark Mirror chrome. */
+    readonly tone?: "default" | "onDark";
+    readonly accessibilityHint?: string;
   },
 ) {
   const rippleStyle = useResolveClassNames("bg-subtle-strong");
+  const { accessibilityHint, interactionClassName, onPress, selected, tone, ...content } = props;
+  const onDark = tone === "onDark";
   return (
     <RowPressable
       accessibilityRole="button"
-      accessibilityLabel={[props.label, props.description, props.detail].filter(Boolean).join(", ")}
+      accessibilityHint={accessibilityHint}
+      accessibilityLabel={[content.label, content.description, content.detail]
+        .filter(Boolean)
+        .join(", ")}
       accessibilityState={{
-        disabled: Boolean(props.disabled),
-        ...(props.selected === undefined ? {} : { checked: props.selected }),
+        disabled: Boolean(content.disabled),
+        ...(selected === undefined ? {} : { checked: selected }),
       }}
-      disabled={props.disabled}
-      interactionClassName={props.interactionClassName}
-      onPress={props.onPress}
-      android_ripple={{ color: rippleStyle.backgroundColor }}
+      disabled={content.disabled}
+      interactionClassName={interactionClassName}
+      onPress={onPress}
+      android_ripple={onDark ? undefined : { color: rippleStyle.backgroundColor }}
       unstable_pressDelay={Platform.OS === "android" ? 50 : undefined}
-      className="bg-grouped-card"
+      className={onDark ? "bg-[#2C2C2E]" : "bg-grouped-card"}
     >
       <ListRowLayout
-        {...props}
+        {...content}
+        tone={tone}
         accessory={
           <View className="flex-row items-center gap-3">
-            {props.selected === undefined ? null : (
+            {selected === undefined ? null : (
               <View
                 accessibilityElementsHidden
                 importantForAccessibility="no-hide-descendants"
                 className="size-6 items-center justify-center"
               >
                 {Platform.OS === "android" ? (
-                  <RadioIndicator selected={props.selected} />
-                ) : props.selected ? (
+                  <RadioIndicator selected={selected} />
+                ) : selected ? (
                   <SymbolView
                     name="checkmark"
                     size={18}
@@ -56,7 +65,7 @@ export function ListRow(
             <SymbolView
               name="chevron.right"
               size={16}
-              tintColorClassName="accent-chevron"
+              tintColorClassName={onDark ? "accent-white/60" : "accent-chevron"}
               type="monochrome"
               weight="semibold"
             />

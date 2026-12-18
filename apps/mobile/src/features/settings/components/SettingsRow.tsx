@@ -19,6 +19,9 @@ export function SettingsRow(props: {
   readonly valuePosition?: "below" | "trailing";
   readonly target?: SettingsPageTarget;
   readonly onPress?: () => void;
+  /** `onDark` keeps the row readable inside the always-dark Mirror chrome. */
+  readonly tone?: "default" | "onDark";
+  readonly accessibilityHint?: string;
 }) {
   const navigation = useNavigation();
   const { fontScale } = useWindowDimensions();
@@ -54,13 +57,23 @@ export function SettingsRow(props: {
         accessibilityState={{ disabled: Boolean(props.disabled), selected }}
         disabled={props.disabled}
         onPress={onPress}
-        className={cn("rounded-2xl", selected && "bg-thread-selected")}
+        className={cn(
+          "rounded-2xl",
+          props.tone === "onDark" && "bg-[#2C2C2E]",
+          selected && "bg-thread-selected",
+        )}
       >
-        <ListRowLayout {...content} />
+        <ListRowLayout {...content} tone={props.tone} />
       </RowPressable>
     );
   }
   return (
-    <ListRow {...content} onPress={onPress} interactionClassName={props.interactionClassName} />
+    <ListRow
+      {...content}
+      onPress={onPress}
+      interactionClassName={props.interactionClassName}
+      tone={props.tone}
+      accessibilityHint={props.accessibilityHint}
+    />
   );
 }
