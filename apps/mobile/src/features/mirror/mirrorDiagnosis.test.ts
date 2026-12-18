@@ -451,6 +451,12 @@ describe("a Windows press is answered in window terms", () => {
     ).toBeNull();
   });
 
+  test("a Mac offering a window is never called a dead end", () => {
+    expect(
+      classify({ ...pressed, sources: { ...pressed.sources!, window: { offered: true } } }),
+    ).toBeNull();
+  });
+
   test("without the Windows press, the same publication is not a window problem", () => {
     expect(classify({ ...pressed, windowIntent: undefined })).toBeNull();
   });

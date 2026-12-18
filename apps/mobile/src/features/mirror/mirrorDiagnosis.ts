@@ -359,12 +359,14 @@ function windowListProblemState(input: MirrorProblemInput): WindowListState | nu
   const closed = shareEnded === "windowClosed";
   const target = input.share !== null && "target" in input.share && input.share.target === "window";
   // A Windows press that has not started a share yet is still a window
-  // request. A Mac publishing neither a picker nor a window offer has nothing
-  // for it, so the screen list must not be the only answer.
+  // request. A Mac that publishes no window at all - no offered picture, no
+  // picker, no list - has nothing for it, so the screen list must not be the
+  // only answer. An offered window is never called a dead end.
   const pressed =
     input.windowIntent === true &&
     (input.share === null || input.share.phase === "none") &&
     input.sources !== null &&
+    input.sources.window.offered === false &&
     input.sources.window.devicePicker !== true &&
     input.sources.window.offer === undefined;
   if (!target && !closed && !pressed) return null;
