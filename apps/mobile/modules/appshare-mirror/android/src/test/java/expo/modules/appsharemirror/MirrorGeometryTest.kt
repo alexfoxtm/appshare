@@ -24,6 +24,51 @@ class MirrorGeometryTest {
     assertFalse(MirrorGeometry.startsFilled("fit", MirrorGeometry.Size(1024.0, 768.0), mac))
   }
 
+  @Test
+  fun autoStartFillsTheGalaxyInnerScreenButNotItsCover() {
+    val mac = MirrorGeometry.Size(1440.0, 900.0)
+    // The near-square inner screen: a fit leaves a quarter of the height
+    // black above and below, and a fill cuts only the Mac's sides.
+    val inner = MirrorGeometry.Size(752.0, 800.0)
+    assertEquals(1.7021, r4(MirrorGeometry.coverZoom(inner, mac)), 0.0)
+    assertTrue(MirrorGeometry.cropsSidesOnly(inner, mac))
+    assertTrue(MirrorGeometry.startsFilled("auto", inner, mac))
+    // The narrow cover display would lose most of the Mac's width: it fits.
+    val cover = MirrorGeometry.Size(360.0, 650.0)
+    assertEquals(2.8889, r4(MirrorGeometry.coverZoom(cover, mac)), 0.0)
+    assertTrue(MirrorGeometry.cropsSidesOnly(cover, mac))
+    assertFalse(MirrorGeometry.startsFilled("auto", cover, mac))
+    // A tall phone: the same side crop, past the limit.
+    assertFalse(MirrorGeometry.startsFilled("auto", MirrorGeometry.Size(393.0, 660.0), mac))
+  }
+
+  @Test
+  fun autoStartKeepsTheConservativeLimitWhenFillingWouldCropTheMenuBar() {
+    val mac = MirrorGeometry.Size(1440.0, 900.0)
+    // Wider than the picture: a fill crops top and bottom, where the Mac's
+    // menu bar and Dock live. 1.2 stays the limit.
+    val wide = MirrorGeometry.Size(1600.0, 800.0)
+    assertFalse(MirrorGeometry.cropsSidesOnly(wide, mac))
+    assertEquals(1.25, r4(MirrorGeometry.coverZoom(wide, mac)), 0.0)
+    assertEquals(MirrorGeometry.AUTO_FILL_COVER, MirrorGeometry.autoFillCover(wide, mac), 0.0)
+    assertFalse(MirrorGeometry.startsFilled("auto", wide, mac))
+    // The same shape under the threshold still fills.
+    assertTrue(
+      MirrorGeometry.startsFilled("auto", MirrorGeometry.Size(1376.0, 944.0), mac),
+    )
+    // A side-only crop fills well past the sliver: 1.6 here, and the exact
+    // 2.0 side limit still fills; past it, fits.
+    val sides = MirrorGeometry.Size(800.0, 800.0)
+    assertEquals(1.6, r4(MirrorGeometry.coverZoom(sides, mac)), 0.0)
+    assertTrue(MirrorGeometry.startsFilled("auto", sides, mac))
+    val atLimit = MirrorGeometry.Size(640.0, 800.0)
+    assertEquals(2.0, r4(MirrorGeometry.coverZoom(atLimit, mac)), 0.0)
+    assertTrue(MirrorGeometry.startsFilled("auto", atLimit, mac))
+    val past = MirrorGeometry.Size(400.0, 1000.0)
+    assertEquals(4.0, r4(MirrorGeometry.coverZoom(past, mac)), 0.0)
+    assertFalse(MirrorGeometry.startsFilled("auto", past, mac))
+  }
+
   private fun r1(value: Double): Double = round(value * 10) / 10
   private fun r4(value: Double): Double = round(value * 10000) / 10000
 

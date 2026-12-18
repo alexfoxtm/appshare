@@ -16,6 +16,7 @@ const scrollHandlers = vi.hoisted(() => ({
     onLayout?: (event: unknown) => void;
     onContentSizeChange?: (width: number) => void;
     onScroll?: (event: unknown) => void;
+    contentContainerStyle?: { paddingRight?: number };
   },
 }));
 vi.mock("expo-clipboard", () => ({ getStringAsync: () => clipboardRead() }));
@@ -47,6 +48,7 @@ vi.mock("react-native", () => ({
     onLayout?: (event: unknown) => void;
     onContentSizeChange?: (width: number) => void;
     onScroll?: (event: unknown) => void;
+    contentContainerStyle?: { paddingRight?: number };
   }) => {
     scrollHandlers.props = props;
     return <div data-scroll="true">{props.children}</div>;
@@ -585,6 +587,8 @@ test("fades only the edge the row can still scroll toward", async () => {
   const fade = screen.fade.bind(screen);
   try {
     await screen.mount();
+    // The trailing pad keeps the last key whole at the end of the row.
+    expect(scrollHandlers.props.contentContainerStyle?.paddingRight).toBe(18);
     // Before a measurement nothing claims a key is hidden past an edge.
     expect(fade("left")).toBeNull();
     expect(fade("right")).toBeNull();
@@ -592,15 +596,16 @@ test("fades only the edge the row can still scroll toward", async () => {
       scrollHandlers.props.onLayout?.({ nativeEvent: { layout: { width: 320 } } });
       scrollHandlers.props.onContentSizeChange?.(900);
     });
-    // Content wider than the viewport: only the right edge hides keys.
+    // Content wider than the viewport: only the right edge hides keys, and
+    // its chevron says which way the row continues.
     expect(fade("left")).toBeNull();
-    expect(fade("right")).not.toBeNull();
+    expect(fade("right")?.textContent).toBe("›");
     await act(async () => {
       scrollHandlers.props.onScroll?.({ nativeEvent: { contentOffset: { x: 120 } } });
     });
     // Partway in, both edges continue the row.
-    expect(fade("left")).not.toBeNull();
-    expect(fade("right")).not.toBeNull();
+    expect(fade("left")?.textContent).toBe("‹");
+    expect(fade("right")?.textContent).toBe("›");
     await act(async () => {
       scrollHandlers.props.onScroll?.({ nativeEvent: { contentOffset: { x: 580 } } });
     });

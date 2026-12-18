@@ -1,10 +1,10 @@
 # Mirror controls
 
-Watch the Mac's shared screen from your phone. The controls live in reserved bands around the picture — never on top of it — so the Mac's screen stays fully visible inside its frame.
+Watch the Mac's shared screen from your phone. The controls sit around the picture — in reserved bands on iPhone and iPad, and floating over it on the Galaxy, where the picture takes the whole window so the Mac's screen is never shrunk into a box.
 
 When the controls sit in the top bar, they tuck away after a few seconds without use and the picture takes the whole screen. A round handle at the top-left brings them back; it stays put so the interface is never out of reach. The side bar on a folding iPhone tucks away the same way, and the handle at its top corner brings it back.
 
-When a share starts, the picture fills the frame if that crops only a sliver of the Mac's screen, and fits it whole otherwise. Folding or unfolding the phone, or resizing the window enough to change its layout, makes that choice again for the new frame.
+When a share starts, the picture fills the frame if that crops only a sliver of the Mac's screen, and fits it whole otherwise. On the Galaxy's inner screen a fill that cuts only the Mac's sides is preferred, so a near-square screen never sits in black bands top and bottom; on the cover screen, where a fill would lose most of the width, the picture fits. Folding or unfolding the phone, or resizing the window enough to change its layout, makes that choice again for the new frame.
 
 ## Top bar
 
@@ -25,7 +25,7 @@ One anchored panel, never a centered dialog. Every row shows its current value; 
 - **Keys** — turn the key strip on or off.
 - **Gestures & help** — open the gesture cheat sheet.
 - **Input** — **Trackpad** (slide to move the Mac pointer, tap to click) or **Direct Touch** (tap where you point).
-- **Mac audio** / **Phone mic for Codex** — where offered, turn the Mac's audio into your phone or your phone's mic into a Codex input.
+- **Mac audio** / **Use phone mic on the Mac** — where offered, turn the Mac's audio into your phone or your phone's mic into the Mac's audio input.
 - **Gather windows on Match** — pull the Mac's windows onto the display you're watching.
 - **Scaling** — **Fit** the whole picture inside its frame, **Fill screen**, or **Reset zoom**; the current zoom level is shown here.
 - **Split at fold** — on a folding phone bent like a laptop, split the layout at the crease or keep everything on one half.
@@ -46,7 +46,7 @@ A control notice, such as **Another device is using this Mac**, is a compact ban
 
 ## Key strip
 
-**Keys** in the overflow menu adds a scrollable key row that docks above the keyboard: modifiers (Cmd, Ctrl, Option, Shift), Esc, Tab, arrows, Return, Home/End, Page Up/Down and Forward Delete. A latched modifier applies to the next key only. The strip's hide button stays pinned at the right, and it only appears when there is room for it.
+**Keys** in the overflow menu adds a scrollable key row that docks above the keyboard: modifiers (Cmd, Ctrl, Option, Shift), Esc, Tab, arrows, Return, Home/End, Page Up/Down and Forward Delete. A latched modifier applies to the next key only. The strip's hide button stays pinned at the right, outside the scrolling row, and it only appears when there is room for it. A fade with a chevron marks the edge the row continues past, and trailing padding keeps the last key whole.
 
 ## Gestures
 
