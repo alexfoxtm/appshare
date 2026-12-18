@@ -17,6 +17,8 @@ MUTANTS = [
     ("reverify too soon", "now - at >= Self.reverifyAfter", "true"),
     ("reverify while preflight true", "guard !preflight, inFlight == nil,", "guard inFlight == nil,"),
     ("late eligible count applied", "guard token == epoch, verdict.accessGranted else { return }", "guard verdict.accessGranted else { return }"),
+    ("stale ready not kept for display", "return preflight && verdict.accessGranted ? verdict : .unchecked", "return .unchecked"),
+    ("stale refusal shown with a grant", "preflight && verdict.accessGranted", "preflight"),
 ]
 def compile_check(swift_path, exe):
     return subprocess.run(

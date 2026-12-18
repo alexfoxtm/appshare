@@ -28,7 +28,8 @@ expect(g.verdict == .ready(eligibleWindows: 3), "ready with eligible count")
 expect(g.admit(preflight: false, now: 101) == .allowed, "fresh SCK grant admits despite false preflight")
 expect(g.admit(preflight: false, now: 100 + CaptureAccessGate.lifetime) == .allowed, "still fresh at the lifetime")
 expect(g.admit(preflight: false, now: 100.01 + CaptureAccessGate.lifetime) == .notAllowed, "stale grant fails closed")
-expect(g.current(now: 200) == .unchecked, "stale reads unchecked")
+expect(g.current(preflight: false, now: 200) == .unchecked, "a stale grant reads unchecked when preflight is false")
+expect(g.current(preflight: true, now: 200) == .ready(eligibleWindows: 3), "a stale grant still reads verified while preflight is true")
 expect(g.admit(preflight: false, now: 99) == .notAllowed, "a clock that went back is not fresh")
 
 // No eligible windows: access fine, count 0.
@@ -56,7 +57,7 @@ g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
 g.finishProbe(.timedOut, token: t, explicit: true, now: 0)
 expect(g.verdict == .unavailable(.timedOut), "explicit timeout is unavailable")
 expect(g.admit(preflight: false, now: 1) == .notAllowed, "timeout is not allowed")
-expect(g.current(now: 1000) == .unavailable(.timedOut), "unavailable stays until asked again")
+expect(g.current(preflight: true, now: 1000) == .unavailable(.timedOut), "unavailable stays until asked again")
 
 // Background timeout while a live share stands on a fresh ready: the ready ages out on its own.
 g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
@@ -111,5 +112,32 @@ expect(!g.finishProbe(.content(windows: 3), token: late, explicit: false, now: 2
 // Display effective access mirrors admission without recording a transition.
 g = CaptureAccessGate()
 expect(g.effectiveAccess(preflight: true, now: 0) && !g.effectiveAccess(preflight: false, now: 0), "effective access")
+
+// What the Mac shows after the answer ages out (the pane reads it once a second, issue #210): a
+// ready that macOS still grants stays verified, so the row keeps "Access granted" and the
+// checklist keeps Step 3 instead of falling back to "Not checked" and Step 2.
+g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
+g.finishProbe(.content(windows: 5), token: t, explicit: true, now: 0)
+g.setEligible(2, token: t)
+let stale = CaptureAccessGate.lifetime + 1
+expect(g.current(preflight: true, now: 0) == .ready(eligibleWindows: 2), "a fresh ready is verified")
+expect(g.current(preflight: true, now: stale) == .ready(eligibleWindows: 2),
+       "an aged-out ready stays verified while preflight is true")
+expect(g.current(preflight: false, now: stale) == .unchecked,
+       "an aged-out ready is unchecked once preflight is false")
+expect(g.admit(preflight: false, now: stale) == .notAllowed, "display keeps the grant to itself: admission still fails closed")
+
+// A refusal is never dressed up as verified, and it shows at once while fresh.
+g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
+g.finishProbe(.refused, token: t, explicit: true, now: 0)
+expect(g.current(preflight: true, now: 1) == .denied, "a fresh refusal shows at once")
+expect(g.current(preflight: true, now: stale) == .unchecked, "an aged-out refusal is not shown as verified")
+
+// Preflight true→false drops the verdict, so display cannot resurrect it with preflight true again.
+g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
+g.finishProbe(.content(windows: 3), token: t, explicit: true, now: 0)
+_ = g.admit(preflight: true, now: 1)
+_ = g.admit(preflight: false, now: 2)
+expect(g.current(preflight: true, now: 3) == .unchecked, "a revoked verdict stays unchecked for display")
 
 if failures == 0 { print("capture-readiness: every case passed") } else { print("capture-readiness: \(failures) failed"); exit(1) }

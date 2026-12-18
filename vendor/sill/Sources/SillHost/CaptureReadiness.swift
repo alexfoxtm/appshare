@@ -145,10 +145,14 @@ package struct CaptureAccessGate: Sendable {
         return now - at >= 0 && now - at <= Self.lifetime
     }
 
-    /// The verdict as it stands at `now`: an aged-out answer reads `.unchecked`.
-    package func current(now: TimeInterval) -> CaptureReadiness {
+    /// The verdict as it stands at `now` for display: an aged-out answer reads `.unchecked`, except
+    /// a `.ready` while preflight still reports access, which stays verified so the Mac never says
+    /// AppShare has not asked right after it did. A fresh refusal still shows at once, and preflight
+    /// going false drops the aged-out grant. Admission is `effectiveAccess`, not this.
+    package func current(preflight: Bool, now: TimeInterval) -> CaptureReadiness {
         if case .unavailable = verdict { return verdict }
-        return fresh(now) ? verdict : .unchecked
+        if fresh(now) { return verdict }
+        return preflight && verdict.accessGranted ? verdict : .unchecked
     }
 
     /// Effective access for display: preflight or a fresh `.ready`, never over a fresh refusal.
