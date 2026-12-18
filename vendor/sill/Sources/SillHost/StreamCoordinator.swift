@@ -20220,7 +20220,14 @@ extension StreamCoordinator {
     private func clearMirrorMic(_ id: ObjectIdentifier) {
         mirrorMicApp = nil
         micStates[id] = nil
-        if let connection = connections[id] { phoneMicrophoneDisarm(connection) }
+        // The phone's session mic is a Mirror's microphone now (design v2.1): a Mirror stop ends
+        // it as the Mac's Stop does, so the phone is told and the default input comes back
+        // (issue #124). A connection that is not the feeding session only disarms.
+        if phoneMicrophoneSession != nil {
+            phoneMicrophoneStop()
+        } else if let connection = connections[id] {
+            phoneMicrophoneDisarm(connection)
+        }
         microphone?.fence()
         bindShareMicrophone(.none)
         if let connection = connections[id] { microphone?.revoked(connection) }
@@ -20233,7 +20240,7 @@ extension StreamCoordinator {
         if mic {
             mirrorAudio?.mic = .off
             mirrorAudio?.micRequest = nil
-            if mirrorMicApp != nil { clearMirrorMic(mirror.recipient) }
+            if mirrorMicApp != nil || phoneMicrophoneSession != nil { clearMirrorMic(mirror.recipient) }
             publishSettings()
         } else {
             mirrorAudio?.sound = .off
