@@ -2265,6 +2265,35 @@ it("says once that another device has control, and takes it from the picture onl
   }
 });
 
+it("settles the other-device line into a chip on the bar", async () => {
+  vi.useFakeTimers();
+  try {
+    await using ui = await openPopover();
+    const held = (controlHold: "taken" | "stopped"): Sources => ({
+      ...screens,
+      screen: { ...screens.screen, canControl: false, controlHold },
+    });
+    const banner = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice"]');
+    const chip = () =>
+      ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice-chip"]');
+    const taken = "Another device is using this Mac. Tap to take control.";
+    await startSharedControl(ui);
+    await act(async () => ui.emit(held("taken")));
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(banner()?.textContent).toBe(taken);
+    expect(chip()).toBeNull();
+    // The banner starts at the top of the stream, never the bottom.
+    expect(Number.parseFloat(banner()!.style.top)).toBeLessThan(844 / 2);
+
+    await act(async () => vi.advanceTimersByTimeAsync(4_000));
+    expect(banner()).toBeNull();
+    expect(chip()?.textContent).toBe("Another device has control");
+    expect(Number.parseFloat(chip()!.style.top)).toBeLessThan(844 / 2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("names Accessibility on the picture and in Display without requesting control", async () => {
   await using ui = await openPopover({ openDisplay: false });
   await act(async () => {

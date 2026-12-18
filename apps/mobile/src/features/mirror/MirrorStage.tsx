@@ -1742,6 +1742,14 @@ export function MirrorStage(props: {
         : session.sources.deniedPermission === "accessibility"
           ? (problem?.steps[0]?.label ?? null)
           : null;
+  // The settled chip keeps the control state short; the banner and the
+  // announcement keep the full sentence.
+  const controlChip =
+    session.control.hold === "taken"
+      ? mirrorStatusCopy.controlTakenChip()
+      : session.control.hold === "stopped"
+        ? mirrorStatusCopy.controlStoppedChip()
+        : null;
   const update = useMirrorUpdate({
     // Without a picture the panel shows the error and the session speaks it.
     action:
@@ -2369,6 +2377,15 @@ export function MirrorStage(props: {
               rail: null,
             })}
             bottom={height}
+            chip={update.kind === "control" ? controlChip : null}
+            safeTop={insets.top}
+            bar={
+              railChrome.topBar !== null
+                ? { edge: "top", rect: railChrome.topBar }
+                : railChrome.sideBar !== null
+                  ? { edge: railSide, rect: railChrome.sideBar }
+                  : null
+            }
           />
         ) : null}
 
