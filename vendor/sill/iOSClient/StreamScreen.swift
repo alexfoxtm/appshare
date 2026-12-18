@@ -458,6 +458,7 @@ struct StreamScreen: View {
                         ApprovalSheet(comparison: request.comparison, onApprove: { client.approvePhone(request) },
                                       onDecline: { client.declinePhone(request) })
                             .padding(AppShareDesign.Space.lg)
+                            .approvalPage()
                     }
                 }
             }
