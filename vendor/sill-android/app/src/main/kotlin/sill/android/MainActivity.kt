@@ -310,6 +310,8 @@ class MainActivity : Activity() {
     private val pickerClock = Runnable { onPickerClock() }
     private var resumeOnStart = false
     private var backgroundHoldSince = 0L
+    /** The Mac's hold deadline for a resume, 0 when none. A redial stops with it. */
+    private var resumeDeadline = 0L
     private var resumeGraceUntil = 0L
     private var resumeOverlayClear: Runnable? = null
     private var backgroundHoldTimeout: Runnable? = null
@@ -366,6 +368,7 @@ class MainActivity : Activity() {
         }
         buildConnectScreen()
         setContentView(connectRoot)
+        restoreBackgroundHold(savedInstanceState)
         work.execute {
             store.identity
             for (mac in store.pairedMacs()) {
@@ -381,6 +384,38 @@ class MainActivity : Activity() {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
         }
         handleLink(intent)
+    }
+
+    /**
+     * Android ended the process during the five-minute hold. The Mac may still hold the shared
+     * app, so dial the same saved Mac over the same route kind and ask for the same viewer mode.
+     * Past the hold, or with no saved Mac left, the connect screen says the session ended
+     * instead of showing the Mac as connected.
+     */
+    private fun restoreBackgroundHold(savedInstanceState: Bundle?) {
+        val held = BackgroundHoldReturn.fromBundle(savedInstanceState?.getBundle(STATE_BACKGROUND_HOLD)) ?: return
+        val mac = store.pairedMacs().firstOrNull { it.macID == held.macID } ?: return
+        if (!held.liveAt(SystemClock.elapsedRealtime())) {
+            setStatus("The session to ${mac.name} ended. Pick the Mac again.")
+            return
+        }
+        val node = if (held.embedded) mac.nodeID?.takeIf { EmbeddedIds.isStable(it) } else null
+        if (held.embedded && node == null) {
+            setStatus("The session to ${mac.name} ended. Pick the Mac again.")
+            return
+        }
+        current = if (node != null) {
+            Connection(Target("embedded", 1, mac.fingerprint), mac.name, mac, node)
+        } else {
+            Connection(Target(mac.lastHost.orEmpty(), mac.lastPort ?: 7455, mac.fingerprint), mac.name, mac)
+        }
+        userEnded = false
+        resumeOnStart = true
+        resumeDeadline = held.deadline
+        backgroundHoldSince = held.startedAt
+        reconnectAttempt = maxOf(1, reconnectAttempt)
+        held.viewerMode?.let { id -> ViewerMode.fromId(id) }?.let { viewerModeResume = mac to it }
+        setStatus("Reconnecting to ${mac.name}…")
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -594,8 +629,13 @@ class MainActivity : Activity() {
         val live = session
         if (hadBackgroundHold && !holdValid) {
             resumeOnStart = false
+            resumeDeadline = 0L
             resumeGraceUntil = 0L
-            if (live != null || connectPending) endSession(byUser = false, quiet = true, notifyHost = true)
+            if (live != null || connectPending) {
+                endSession(byUser = false, quiet = true, notifyHost = true)
+            } else {
+                current?.let { setStatus("The session to ${it.name} ended. Pick the Mac again.") }
+            }
         } else if (live != null && !live.isEnded) {
             resumeOnStart = false
             if (hadBackgroundHold) {
@@ -618,6 +658,9 @@ class MainActivity : Activity() {
                     } else if (!autoHold) {
                         userEnded = false
                         reconnectAttempt = maxOf(1, reconnectAttempt)
+                        // A restored hold keeps its route kind: dial the embedded peer, never
+                        // silently turn it into a LAN session just because the Mac is nearby.
+                        if (resumeDeadline > 0L) c.mac?.let { startEmbedded(it, c.nodeId, explicit = false) }
                     }
                 }
             }
@@ -694,6 +737,7 @@ class MainActivity : Activity() {
             releaseSignIn(ScreenSignInLink.Cause.FOREGROUND)
             resumeOnStart = routeLookup == null
             backgroundHoldSince = SystemClock.elapsedRealtime()
+            resumeDeadline = 0L
             cancelReconnect()
             backgroundHoldTimeout?.let { main.removeCallbacks(it) }
             val timeout = Runnable {
@@ -719,6 +763,19 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         if (::fileTransfer.isInitialized) fileTransfer.onSaveInstanceState(outState)
+        // A configuration change keeps its instance; only a real stop can lose the hold to
+        // process death, and only that hold is worth carrying in the saved state.
+        if (!isChangingConfigurations) {
+            BackgroundHoldReturn.capture(
+                macID = current?.mac?.macID,
+                embedded = current?.nodeId != null,
+                viewerMode = (activeViewerMode ?: pendingViewerMode?.mode ?: viewerModeResume?.second)?.id,
+                startedAt = backgroundHoldSince,
+                holdMs = BACKGROUND_HOLD_MS,
+                userEnded = userEnded,
+                autoHold = autoHold,
+            )?.let { outState.putBundle(STATE_BACKGROUND_HOLD, it.toBundle()) }
+        }
     }
 
     override fun onDestroy() {
@@ -2243,6 +2300,7 @@ class MainActivity : Activity() {
     }
 
     private fun startSession(c: Connection, retry: Boolean = false, networkFallback: Boolean = false) {
+        if (!retry) resumeDeadline = 0L
         val node = c.nodeId
         if (node != null) {
             val mac = c.mac
@@ -2368,7 +2426,10 @@ class MainActivity : Activity() {
     /** Binds [session] and drops fit state from the previous one, including a stale window list. */
     private fun noteSession(next: Session?) {
         if (next != null && session === next) return
-        if (next != null) clearPendingNetwork()
+        if (next != null) {
+            resumeDeadline = 0L
+            clearPendingNetwork()
+        }
         stopPickerPreviews(notifyHost = false)
         clearPendingViewerMode()
         clearMirrorControl()
@@ -3017,7 +3078,19 @@ class MainActivity : Activity() {
         val c = current ?: return
         if (!inForeground || stopped || busy || session != null || userEnded || autoHold || reconnectRunnable != null) return
         if (reconnectAttempt == 0) return
-        if (c.nodeId != null && !embeddedReady(c) && localReconnectTarget(c, reconnectAttempt == 1) == null) {
+        // A resume only lives as long as the Mac's hold. Stop before dialing past it, so a
+        // dead route cannot look connected forever.
+        if (resumeDeadline > 0L && SystemClock.elapsedRealtime() >= resumeDeadline) {
+            resumeDeadline = 0L
+            resumeOnStart = false
+            reconnectAttempt = 0
+            setStatus("The session to ${c.name} ended. Pick the Mac again.")
+            return
+        }
+        // A restored hold keeps its route kind until it lands or runs out.
+        val keepRoute = resumeDeadline > 0L && c.nodeId != null
+        if (c.nodeId != null && !embeddedReady(c) &&
+            (keepRoute || localReconnectTarget(c, reconnectAttempt == 1) == null)) {
             setStatus("Waiting for ${c.name}…")
             return
         }
@@ -3026,11 +3099,18 @@ class MainActivity : Activity() {
         val r = Runnable {
             reconnectRunnable = null
             if (!inForeground || stopped || busy || session != null || userEnded || autoHold || current !== c) return@Runnable
+            if (resumeDeadline > 0L && SystemClock.elapsedRealtime() >= resumeDeadline) {
+                resumeDeadline = 0L
+                resumeOnStart = false
+                reconnectAttempt = 0
+                setStatus("The session to ${c.name} ended. Pick the Mac again.")
+                return@Runnable
+            }
             if (c.mac != null && store.pairedMacs().none { it.macID == c.mac.macID && it.fingerprint.contentEquals(c.mac.fingerprint) }) {
                 holdReconnect()
                 return@Runnable
             }
-            val local = localReconnectTarget(c, reconnectAttempt == 1)
+            val local = if (keepRoute) null else localReconnectTarget(c, reconnectAttempt == 1)
             if (local == null && c.nodeId != null && !embeddedReady(c)) return@Runnable
             reconnectAttempt = minOf(reconnectAttempt + 1, 5)
             val next = if (local == null) c else c.copy(target = local, nodeId = null)
@@ -3048,6 +3128,7 @@ class MainActivity : Activity() {
     private fun holdReconnect() {
         autoHold = true
         cancelReconnect()
+        resumeDeadline = 0L
         reconnectAttempt = 0
         resumeOnStart = false
         waitingFor = null
@@ -3067,6 +3148,7 @@ class MainActivity : Activity() {
 
     private fun endSession(byUser: Boolean, quiet: Boolean = false, notifyHost: Boolean = byUser) {
         cancelBackgroundHold()
+        resumeDeadline = 0L
         if (byUser) {
             resumeOnStart = false
             viewerModeResume = null
@@ -5642,6 +5724,8 @@ class MainActivity : Activity() {
         private const val LAN_HOLD_MS = 15_000L
         private const val OFFER_MS = 90_000L
         private const val BACKGROUND_HOLD_MS = 300_000L
+        /** Saved-state key for [BackgroundHoldReturn], the held session process death may forget. */
+        private const val STATE_BACKGROUND_HOLD = "sill.backgroundHold"
     }
 }
 
