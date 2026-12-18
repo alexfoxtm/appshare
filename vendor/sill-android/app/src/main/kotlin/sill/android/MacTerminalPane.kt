@@ -59,10 +59,13 @@ internal class MacTerminalPane(
     val session: Session,
     private val attachment: MacTerminal.Attachment?,
     private val onExited: (MacTerminalPane) -> Unit,
-    onChangeView: (() -> Unit)? = null,
+    private val onChangeView: (() -> Unit)? = null,
     private val onFinished: (MacTerminalPane, MacTerminal.EndReason?) -> Unit,
 ) : LinearLayout(context) {
     private val requestId = UUID.randomUUID()
+    private val macName: String
+        get() = session.windowList?.macName?.trim()
+            ?.takeIf { it.isNotEmpty() && it != "No project" } ?: "Mac"
     private val resumable = session.canResumeMacTerminal()
     val persistent = attachment != null
     private var inputForeground = true
@@ -85,7 +88,7 @@ internal class MacTerminalPane(
         visibility = GONE
     }
     private val sessionStatus = TextView(context).apply {
-        text = if (attachment?.reattach == true) "Restoring…" else "Opening…"
+        text = if (attachment?.reattach == true) "$macName · Restoring…" else "$macName · Opening…"
         textSize = 12f
         setTextColor(DesignTokens.Neutral.SUPPORTING)
         isSingleLine = true
@@ -93,6 +96,8 @@ internal class MacTerminalPane(
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private val keyboardButton: ImageButton
+    private val trashButton: ImageButton
+    private var fontSp = DEFAULT_FONT_SP
     private val terminal = TerminalDisplay(context)
     private val target = dp(DesignTokens.MinTarget.ANDROID)
     private var requestedSize: MacTerminal.Size? = null
@@ -124,7 +129,7 @@ internal class MacTerminalPane(
     init {
         orientation = VERTICAL
         isClickable = true
-        setBackgroundColor(DesignTokens.Neutral.CANVAS)
+        setBackgroundColor(DesignTokens.Neutral.SURFACE)
         accessibilityPaneTitle = "Terminal"
         val header = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -133,14 +138,24 @@ internal class MacTerminalPane(
             setPadding(dp(DesignTokens.Space.SM_DP), dp(DesignTokens.Space.XS_DP),
                 dp(DesignTokens.Space.SM_DP), dp(DesignTokens.Space.XS_DP))
         }
-        val close = Button(context).apply {
-            text = if (resumable) "Hide" else "Close"
-            GalaxyChrome.action(this, GalaxyChrome.Tone.TEXT)
-            contentDescription = if (resumable) "Hide Terminal and keep it running on the Mac"
-                else "Close Terminal and return to AppShare"
-            isSingleLine = true
-            setOnClickListener { onFinished(this@MacTerminalPane, null) }
+        fun action(parent: LinearLayout, glyph: ViewerGlyph, label: String, click: (View) -> Unit): ImageButton {
+            val button = ImageButton(context).apply {
+                contentDescription = label
+                tooltipText = label
+                val face = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(DesignTokens.Neutral.CONTROL)
+                }
+                background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY),
+                    InsetDrawable(face, dp(DesignTokens.Space.XS_DP)), null)
+                scaleType = android.widget.ImageView.ScaleType.CENTER
+                setImageDrawable(ViewerIcon(glyph, dp(DesignTokens.Space.XL_DP)))
+                setOnClickListener { click(it) }
+            }
+            parent.addView(button, LayoutParams(target, target))
+            return button
         }
+        action(header, ViewerGlyph.BACK, "Back") { onFinished(this@MacTerminalPane, null) }
         val title = TextView(context).apply {
             text = "Terminal"
             textSize = 18f
@@ -157,12 +172,14 @@ internal class MacTerminalPane(
             addView(title)
             addView(sessionStatus)
         }
-        header.addView(close, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         header.addView(titleColumn, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        trashButton = action(header, ViewerGlyph.TRASH, "Clear Terminal") { clearTerminal() }
+        action(header, ViewerGlyph.MORE, "Terminal actions") { showTextActions(it) }
         addView(header, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(View(context).apply { setBackgroundColor(DesignTokens.Neutral.DIVIDER) },
-            LayoutParams(LayoutParams.MATCH_PARENT, dp(DesignTokens.Layout.HAIRLINE_DP)))
-        addView(terminal, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(terminal, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
+            leftMargin = dp(DesignTokens.Space.SM_DP)
+            rightMargin = dp(DesignTokens.Space.SM_DP)
+        })
         val bar = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(DesignTokens.Neutral.SURFACE)
@@ -200,32 +217,9 @@ internal class MacTerminalPane(
         for (number in 1..12) {
             addKey("F$number", "F$number") { terminal.specialKey(KeyEvent.KEYCODE_F1 + number - 1) }
         }
-        fun action(glyph: ViewerGlyph, label: String, click: (View) -> Unit): ImageButton {
-            val button = ImageButton(context).apply {
-                contentDescription = label
-                tooltipText = label
-                val face = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(DesignTokens.Neutral.CONTROL)
-                }
-                background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY),
-                    InsetDrawable(face, dp(DesignTokens.Space.XS_DP)), null)
-                scaleType = android.widget.ImageView.ScaleType.CENTER
-                setImageDrawable(ViewerIcon(glyph, dp(DesignTokens.Space.XL_DP)))
-                setOnClickListener { click(it) }
-            }
-            header.addView(button, LayoutParams(target, target))
-            return button
-        }
-        keyboardButton = action(ViewerGlyph.KEYBOARD, "Toggle Terminal keyboard") {
+        keyboardButton = action(bar, ViewerGlyph.KEYBOARD, "Toggle Terminal keyboard") {
             if (!terminal.hideKeyboard()) terminal.showKeyboard()
         }
-        if (onChangeView != null) {
-            action(ViewerGlyph.VIEWS, context.getString(R.string.viewer_change_view)) { onChangeView() }
-        }
-        action(ViewerGlyph.MORE, "Terminal text actions") { showTextActions(it) }
-        addView(View(context).apply { setBackgroundColor(DesignTokens.Neutral.DIVIDER) },
-            LayoutParams(LayoutParams.MATCH_PARENT, dp(DesignTokens.Layout.HAIRLINE_DP)))
         addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         updateControl()
         terminal.requestFocus()
@@ -319,7 +313,7 @@ internal class MacTerminalPane(
                     // all replay is consumed, then process live output with the shell attached.
                     if (replay.isNotEmpty()) terminal.append(replay)
                     opened = true
-                    sessionStatus.text = if (resumable) "Running on your Mac" else "Connected"
+                    sessionStatus.text = macName
                     terminal.contentDescription = "Terminal"
                     terminal.invalidate()
                     main.removeCallbacks(openTimeout)
@@ -354,8 +348,9 @@ internal class MacTerminalPane(
                     terminal.hideKeyboard()
                     rail.visibility = GONE
                     keyboardButton.visibility = INVISIBLE
+                    trashButton.visibility = GONE
                     endLabel.visibility = VISIBLE
-                    sessionStatus.text = "Session ended"
+                    sessionStatus.text = "$macName · Session ended"
                 } else onFinished(this, event.reason)
             }
         }
@@ -458,7 +453,7 @@ internal class MacTerminalPane(
             setPadding(dp(DesignTokens.Space.SM_DP), 0, dp(DesignTokens.Space.SM_DP), dp(DesignTokens.Space.SM_DP))
         }
         var sheet: AlertDialog? = null
-        fun action(label: String, enabled: Boolean = true, run: () -> Unit) {
+        fun action(label: String, enabled: Boolean = true, keep: Boolean = false, run: () -> Unit): Button {
             val row = Button(context).apply {
                 text = label
                 contentDescription = label
@@ -466,11 +461,12 @@ internal class MacTerminalPane(
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 isEnabled = enabled
                 setOnClickListener {
-                    sheet?.dismiss()
+                    if (!keep) sheet?.dismiss()
                     if (textActionsAllowed()) run()
                 }
             }
             column.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            return row
         }
         if (selecting) action("Copy") { copySelection() }
         else action("Select") { selectAtCursor() }
@@ -481,6 +477,21 @@ internal class MacTerminalPane(
         }
         action("Paste", enabled = !session.hasMacTerminalExited(requestId)) { pasteClipboard() }
         action("Links…") { chooseLink() }
+        var decrease: Button? = null
+        var increase: Button? = null
+        fun syncFontActions() {
+            decrease?.isEnabled = fontSp > MIN_FONT_SP
+            increase?.isEnabled = fontSp < MAX_FONT_SP
+        }
+        decrease = action("A-", enabled = fontSp > MIN_FONT_SP, keep = true) {
+            setFontSize(fontSp - FONT_STEP)
+            syncFontActions()
+        }
+        increase = action("A+", enabled = fontSp < MAX_FONT_SP, keep = true) {
+            setFontSize(fontSp + FONT_STEP)
+            syncFontActions()
+        }
+        if (onChangeView != null) action("Change View") { onChangeView?.invoke() }
         if (resumable && !session.hasMacTerminalExited(requestId)) {
             column.addView(View(context).apply { setBackgroundColor(DesignTokens.Neutral.DIVIDER) },
                 LayoutParams(LayoutParams.MATCH_PARENT, dp(DesignTokens.Layout.HAIRLINE_DP)).apply {
@@ -712,6 +723,19 @@ internal class MacTerminalPane(
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
 
+    /** Font size lives only while this pane is open. */
+    fun setFontSize(sp: Int) {
+        val next = sp.coerceIn(MIN_FONT_SP, MAX_FONT_SP)
+        if (next == fontSp) return
+        fontSp = next
+        terminal.applyFontSize()
+    }
+
+    private fun clearTerminal() {
+        if (closed || session.hasMacTerminalExited(requestId)) return
+        terminal.clearTranscript()
+    }
+
     private inner class TerminalDisplay(context: Context) : View(context) {
         private var renderer = terminalRenderer()
         private val inset get() = dp(DesignTokens.Space.SM_DP)
@@ -755,7 +779,11 @@ internal class MacTerminalPane(
         init {
             isFocusableInTouchMode = true
             isClickable = true
-            setBackgroundColor(DesignTokens.Neutral.CANVAS)
+            background = GradientDrawable().apply {
+                setColor(DesignTokens.Neutral.CANVAS)
+                cornerRadius = dp(DesignTokens.Layout.CARD_RADIUS_DP).toFloat()
+            }
+            clipToOutline = true
             contentDescription = "Connecting to Terminal"
             accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
         }
@@ -785,8 +813,26 @@ internal class MacTerminalPane(
         }
 
         private fun terminalRenderer(): TerminalRenderer {
-            val size = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
+            val size = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, fontSp.toFloat(), resources.displayMetrics)
             return TerminalRenderer(size.roundToInt().coerceAtLeast(1), Typeface.MONOSPACE)
+        }
+
+        fun applyFontSize() {
+            renderer = terminalRenderer()
+            removeCallbacks(updateSize)
+            post(updateSize)
+        }
+
+        fun clearTranscript() {
+            if (!textActionsAllowed()) return
+            clearSelection()
+            symbolKey("\u000c")
+            engine = null
+            historyRow = 0
+            screenEpoch++
+            removeCallbacks(updateSize)
+            post(updateSize)
+            invalidate()
         }
 
         override fun onConfigurationChanged(newConfig: Configuration) {
@@ -1424,5 +1470,9 @@ internal class MacTerminalPane(
         const val OPEN_TIMEOUT_MS = 10_000L
         const val OUTPUT_PER_FRAME = 32 * 1024
         const val MAX_QUEUED_OUTPUT = 256 * 1024
+        const val DEFAULT_FONT_SP = 14
+        const val MIN_FONT_SP = 10
+        const val MAX_FONT_SP = 24
+        const val FONT_STEP = 2
     }
 }
