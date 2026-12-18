@@ -4980,8 +4980,9 @@ package final class StreamCoordinator {
                                     share.captureResumePending = .init(lostEpoch: captureEpoch)
                                     self.sessionLog.notice("share.windowWaiting win=\(share.window.windowID, privacy: .public)")
                                 } else {
-                                    // The exact window moved: its frozen choice ends, as the watch does.
-                                    self.resetViewerMode(share.publication.recipient, presence: presence)
+                                    // The exact window moved: its frozen choice ends, as the watch
+                                    // does, but the device keeps its connection.
+                                    self.retireMovedSingleWindow(share, presence: presence)
                                 }
                             } else {
                                 self.resetViewerMode(share.publication.recipient, presence: presence)
@@ -9446,7 +9447,11 @@ extension StreamCoordinator {
                    pending.width >= 1, pending.height >= 1 {
                     share.captureResumePending = nil
                     if share.captureEpoch == resume.lostEpoch {
-                        if pending != share.frame {
+                        if pending != share.frame, share.publication.singleWindowID != nil {
+                            // A frozen exact choice never follows a move. End it, but keep the
+                            // device so it can choose the window again where it is now.
+                            self.retireMovedSingleWindow(share, presence: presence)
+                        } else if pending != share.frame {
                             self.rebindScopedBounds(share)
                         } else {
                             // The window is back where the share is bound: give the interrupted
@@ -13453,6 +13458,16 @@ extension StreamCoordinator {
         }
         if mirrorOwnerElsewhere { return [.mirror] }
         return offersTerminal ? [.mirror, .windows, .terminal] : [.mirror, .windows]
+    }
+
+    /// Ends a frozen single-window choice whose exact window moved, without dropping the device:
+    /// the connection stays and the window is offered again beside the note, as retry exhaustion does.
+    private func retireMovedSingleWindow(_ share: ScopedWindowShare, presence: CatalogWindows.ScopedPresence) {
+        let id = share.publication.recipient
+        let note = "The shared window moved. Choose the window again."
+        resetViewerMode(id, note: note, presence: presence, keepingConnection: true)
+        self.note(note, owner: .picker(id))
+        publishPicker(id)
     }
 
     private func resetViewerMode(_ id: ObjectIdentifier, note: String? = nil, presence: CatalogWindows.ScopedPresence? = nil,

@@ -361,6 +361,9 @@ check(watchSource?.contains("CatalogWindows.keepsSelectedWindow(presence)") == t
         && watchSource?.contains("share.captureResumePending") == true
         && watchSource?.contains("rebindScopedBounds(share)") == true,
       "the liveness watch keeps an off-screen or unknown window, resumes at its frame and rebinds a moved one")
+check(watchSource?.contains("pending != share.frame, share.publication.singleWindowID != nil") == true
+        && watchSource?.contains("self.retireMovedSingleWindow(share, presence: presence)") == true,
+      "a returning single window that moved retires its choice and keeps the device")
 
 let lossSource = body(coordinator, from: "let onUnavailable: ((WindowCapture.ScopedLoss) -> Void)? = scopedGeneration.map",
                       to: "let streamStart = ProcessInfo.processInfo.systemUptime")
@@ -374,7 +377,15 @@ check(singleLoss?.contains("CatalogWindows.keepsSelectedWindow(presence)") == tr
       "the single-window loss retries a still-open window and waits for an off-screen one")
 check(singleLoss?.contains("presence.liveBounds == share.frame") == true
         && singleLoss?.contains("resetViewerMode(share.publication.recipient, presence: presence)") == true,
-      "a moved, closed or refused single window still ends the frozen choice")
+      "a closed or refused single window still ends the frozen choice")
+check(singleLoss?.contains("self.retireMovedSingleWindow(share, presence: presence)") == true,
+      "a moved single window retires its choice through the kept-device path")
+let movedSingle = body(coordinator, from: "private func retireMovedSingleWindow(",
+                       to: "private func resetViewerMode(")
+check(movedSingle?.contains("keepingConnection: true)") == true
+        && movedSingle?.contains("self.note(note, owner: .picker(id))") == true
+        && movedSingle?.contains("publishPicker(id)") == true,
+      "a moved single window keeps the device, its note and the list that offers the window again")
 
 let publication = try! String(contentsOfFile: "Sources/SillHost/ScopedPublication.swift", encoding: .utf8)
 let endCapture = body(publication, from: "func endCapture(", to: "/// Stop delivery for a reserved generation")
