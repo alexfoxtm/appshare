@@ -120,4 +120,35 @@ class ProtocolTest {
         assertNull(Address.parse("", 7455))
         assertEquals("ab", SafeText.label("a\u0000b\n"))
     }
+
+    @Test fun safeTextLabel() {
+        assertEquals("abcd", SafeText.label("a\u202Bb\u2067c\u2069\u200Bd"))
+        assertEquals("abcdefghi", SafeText.label("a\u2066b\u2067c\u2068d\u2069e\u202Af\u202Bg\u202Ch\u202Di"))
+        assertEquals("abcde", SafeText.label("a\u202Db\u202Ec\u200Ed\u200F\u200Ce"))
+        assertEquals("a b c", SafeText.label("a\nb\tc"))
+        assertEquals("a b c", SafeText.label("a\r\n\u2028b\u00A0\u3000c"))
+        assertEquals("iP[31ma d", SafeText.label("i\u0007P\u001B[31ma\u0085d\u009B"))
+        assertEquals("iPad mini", SafeText.label("  iPad \u00A0\u3000  mini  "))
+        assertEquals("", SafeText.label("\u202E\u0000\n "))
+        // A cut keeps a surrogate-pair emoji whole (at most 64 grapheme clusters).
+        val kept = SafeText.label("a".repeat(63) + "\uD83D\uDE00")
+        assertEquals("a".repeat(63) + "\uD83D\uDE00", kept)
+        assertFalse(kept.hasSurrogateGap())
+        assertEquals("a".repeat(64), SafeText.label("a".repeat(64) + "\uD83D\uDE00", 64))
+    }
+
+    private fun String.hasSurrogateGap(): Boolean {
+        var i = 0
+        while (i < length) {
+            val c = this[i]
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 >= length || !Character.isLowSurrogate(this[i + 1])) return true
+                i += 2
+            } else {
+                if (Character.isLowSurrogate(c)) return true
+                i++
+            }
+        }
+        return false
+    }
 }

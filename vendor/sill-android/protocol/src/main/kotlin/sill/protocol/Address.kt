@@ -1,5 +1,8 @@
 package sill.protocol
 
+import java.text.BreakIterator
+import java.util.Locale
+
 /** `host`, `host:port`, `[ipv6]` or `[ipv6]:port` (AddressParser.swift's forms), and a bare IPv6. */
 object Address {
     fun parse(text: String, defaultPort: Int): Pair<String, Int>? {
@@ -24,8 +27,47 @@ object Address {
     }
 }
 
-/** Text from a Mac or a link, safe to show: no control characters, at most [limit] characters. */
+/** Text from a Mac or a link, safe to show: one line of at most [limit] characters (SafeText.swift). */
 object SafeText {
-    fun label(s: String, limit: Int = 64): String =
-        s.filter { !it.isISOControl() && it != '\u202E' && it != '\u202D' }.trim().take(limit)
+    fun label(s: String, limit: Int = 64): String {
+        val kept = StringBuilder()
+        var pendingSpace = false
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            i += Character.charCount(cp)
+            if (isWhitespace(cp)) {
+                pendingSpace = kept.isNotEmpty()
+                continue
+            }
+            when (Character.getType(cp)) {
+                Character.CONTROL.toInt(), Character.FORMAT.toInt(), Character.SURROGATE.toInt(),
+                Character.PRIVATE_USE.toInt(), Character.UNASSIGNED.toInt() -> continue
+            }
+            if (pendingSpace) {
+                kept.append(' ')
+                pendingSpace = false
+            }
+            kept.appendCodePoint(cp)
+        }
+        val out = kept.toString()
+        if (limit <= 0) return ""
+        val boundary = BreakIterator.getCharacterInstance(Locale.ROOT)
+        boundary.setText(out)
+        var end = boundary.first()
+        var count = 0
+        while (count < limit) {
+            val next = boundary.next()
+            if (next == BreakIterator.DONE) return out
+            end = next
+            count++
+        }
+        if (end >= out.length) return out
+        var cut = out.substring(0, end)
+        while (cut.endsWith(" ")) cut = cut.dropLast(1)
+        return cut
+    }
+
+    private fun isWhitespace(cp: Int): Boolean =
+        Character.isWhitespace(cp) || Character.isSpaceChar(cp) || cp == 0x85
 }
