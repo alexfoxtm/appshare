@@ -201,6 +201,36 @@ describe("reserved bands and picture slot", () => {
     }
   });
 
+  test("Duo landscape: the stream centres between the insets, deeper one on both ends", () => {
+    const window = { width: 951, height: 669 };
+    // The real Duo's inner display in landscape: no status area above, the home
+    // indicator below, and the system bar's column on the right.
+    const safeArea = { top: 0, bottom: 34, left: 0, right: 84 };
+    const chrome = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        window,
+        safeArea,
+        duo: true,
+        hinge: null,
+        metrics: {
+          ...window,
+          safeArea,
+          hasHinge: true,
+          horizontalSizeClass: "regular",
+          verticalBarEdge: "right",
+        },
+      }),
+    );
+    // One inset on both ends, so the slot's centre is the window's: a Fit picture
+    // inside it has the same black band above and below, never a top offset.
+    expect(chrome.content.y).toBe(34);
+    expect(chrome.content.y + chrome.content.height).toBe(669 - 34);
+    expect(chrome.content.y + chrome.content.height / 2).toBe(669 / 2);
+    // The bar's own lane still starts at the true safe top.
+    expect(chrome.sideBarItems?.y).toBe(0);
+  });
+
   test("Duo upright with a vertical crease: the strip until the system reports its bar", () => {
     const window = { width: 900, height: 1350 };
     const safeArea = { top: 32, bottom: 20, left: 0, right: 56 };

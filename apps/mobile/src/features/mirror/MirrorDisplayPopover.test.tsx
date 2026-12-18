@@ -5070,12 +5070,14 @@ duoOnly("keeps the system bar's column from the first show, never a floating too
   const rail = { x: 867, y: 0, width: 84, height: window.height };
   expect(ui.controls()).toBeNull();
   expect(ui.container.querySelector('[data-testid="mirror-dock-handle"]')).toBeNull();
-  // The picture takes the rest, never under the column.
+  // The picture takes the rest, never under the column. It centres between the
+  // safe edges: one inset on both ends (the deeper), never hung from the top
+  // one, so a Fit picture has the same black band above and below.
   expect(frame()).toEqual({
     x: 0,
-    y: 0,
+    y: insets.bottom,
     width: window.width - insets.right,
-    height: window.height - insets.bottom,
+    height: window.height - insets.bottom * 2,
   });
   const expectInward = (panel: HTMLElement) => {
     const rect = anchoredRect(panel);
@@ -5112,9 +5114,9 @@ duoOnly("keeps the system bar's column from the first show, never a floating too
   await ui.rerender();
   expect(frame()).toEqual({
     x: 0,
-    y: 0,
+    y: insets.bottom,
     width: window.width - insets.right,
-    height: window.height - insets.bottom,
+    height: window.height - insets.bottom * 2,
   });
   expect(captured.viewAttaches).toBe(1);
 });

@@ -464,6 +464,11 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       keysStrip = { x: contentLeft, y: stripY, width: stripWidth, height: keyStripHeight };
       contentBottom = Math.min(contentBottom, stripY - CHROME_GAP);
     }
+    // One inset on both ends of the free axis (the deeper one) centres the
+    // stream, so a Fit picture keeps equal bands. Hung from the top inset it
+    // sits high whenever the floor inset is the deeper one (the Duo's home
+    // indicator against its status area).
+    const contentTop = Math.min(contentBottom, Math.max(top, bottom));
     return {
       device,
       vertical: true,
@@ -484,9 +489,9 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       },
       content: {
         x: contentLeft,
-        y: top,
+        y: contentTop,
         width: Math.max(0, contentRight - contentLeft),
-        height: Math.max(0, contentBottom - top),
+        height: Math.max(0, contentBottom - contentTop),
       },
       topBarScoped: false,
       fold: null,
