@@ -1,6 +1,9 @@
 #!/bin/bash
+#   Tests/checks/keychain-startup/run.sh             compile and run the check
+#   Tests/checks/keychain-startup/run.sh --mutants   one-line mutants of the checked sources; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
+if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
 mkdir -p "$HOME/orca/tmp"
 stage="$(mktemp -d "$HOME/orca/tmp/appshare-keychain-check.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
