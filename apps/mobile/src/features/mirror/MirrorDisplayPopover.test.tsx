@@ -1613,6 +1613,36 @@ it("keeps the native picture mounted through a foreground interruption", async (
   }
 });
 
+it("keeps the App Windows sheet up through a foreground interruption", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(macOffer));
+  await ui.dismissPicker();
+  await ui.openWindow();
+  const sheet = () => ui.container.querySelector('[aria-label="Window"]');
+  expect(sheet()).not.toBeNull();
+  try {
+    // Control Centre / the notification panel: the scene is inactive but the
+    // sheet is not a gesture, so it keeps the same list.
+    environment.active = false;
+    environment.foreground = true;
+    await ui.rerender();
+    expect(sheet()).not.toBeNull();
+
+    environment.active = true;
+    await ui.rerender();
+    expect(sheet()).not.toBeNull();
+
+    // A real background still dismisses it.
+    environment.active = false;
+    environment.foreground = false;
+    await ui.rerender();
+    expect(sheet()).toBeNull();
+  } finally {
+    environment.active = true;
+    environment.foreground = true;
+  }
+});
+
 /**
  * The screen stays on only for a live, in-front Mirror, and only for ten
  * minutes past the last touch: the stage holds its own tag, drops it at the
