@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Build and install
+    url: https://github.com/alexfoxtm/appshare/blob/main/docs/BUILD.md
+    about: Toolchain, signing, and the package commands a release uses
