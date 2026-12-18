@@ -1,0 +1,2 @@
+Sources/SillHost/InstalledApps.swift
+Sources/SillHost/InstalledOfferCatalog.swift
