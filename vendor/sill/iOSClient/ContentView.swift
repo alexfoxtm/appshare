@@ -1091,9 +1091,13 @@ struct ContentView: View {
     private var mirrorScreenStack: some View {
         ZStack {
             NavigationStack {
-                Color.clear
+                // Black to every edge: beside the picture the system's bar draws no glass, so this is
+                // what shows from the picture's edge to the hardware edge.
+                Palette.panel
+                    .ignoresSafeArea()
                     .toolbar { mirrorRailItems }
                     .toolbar(mirrorBarPlacement == .verticalBar ? .visible : .hidden, for: .navigationBar)
+                    .toolbarBackground(.hidden, for: .navigationBar)
                     .navigationBarTitleDisplayMode(.inline)
                     .modifier(SystemVerticalBarReader(available: $mirrorSystemVerticalBar))
             }
@@ -1117,15 +1121,15 @@ struct ContentView: View {
         #endif
     }
 
-    /// The top strip's five controls as toolbar items: navigation (Views) first, then the rest in the strip's
-    /// order. Each has a title and a symbol, which is what the system needs to put it on the vertical axis.
+    /// The vertical bar's controls in one group: the bar anchors the group at its bottom edge, so the
+    /// system's own overflow (···) takes the slot under the status pill and the five controls sit in one
+    /// compact capsule at the bottom. Each has a title and a symbol, which is what the system needs to
+    /// put it on the vertical axis.
     @ToolbarContentBuilder private var mirrorRailItems: some ToolbarContent {
         if mirrorBarPlacement == .verticalBar {
-            ToolbarItem(placement: .topBarLeading) {
+            ToolbarItemGroup(placement: .bottomBar) {
                 mirrorRailButton(open: choosingMode, symbol: "rectangle.3.group", label: "Views",
                                  accessibilityLabel: "Change view") { choosingMode = true }
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
                 let fill = mirrorFraming == .fill
                 mirrorRailButton(open: false, symbol: mirrorFramingSymbol, label: fill ? "Fit" : "Fill",
                                  accessibilityLabel: fill ? "Fit the whole Mac display" : "Fill the screen with the Mac display",
@@ -1167,6 +1171,7 @@ struct ContentView: View {
             // control shows as its filled symbol instead of the strip's accent.
             Label(label, systemImage: symbol)
                 .symbolVariant(open ? .fill : .none)
+                .frame(minWidth: AppShareDesign.MinTarget.ios, minHeight: AppShareDesign.MinTarget.ios)
         }
         .accessibilityLabel(accessibilityLabel)
         .accessibilityAddTraits(open ? .isSelected : [])
