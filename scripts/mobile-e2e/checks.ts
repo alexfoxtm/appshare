@@ -209,7 +209,16 @@ export function findTarget(snapshot: Snapshot, target: string): SnapshotNode | u
     return snapshot.nodes.find((node) => node.ref === ref);
   }
   const label = /^label="(.*)"$/.exec(target)?.[1];
-  return label === undefined
-    ? undefined
-    : snapshot.nodes.find((node) => node.label === label && node.rect !== undefined);
+  if (label === undefined) return undefined;
+  const candidates = snapshot.nodes.filter(
+    (node) =>
+      node.label === label &&
+      node.rect !== undefined &&
+      area(node.rect) > 0 &&
+      intersection(node.rect, viewportRect(snapshot)) > 0 &&
+      appOwned(node, snapshot) &&
+      !NOT_CONTROLS.has(node.kind ?? ""),
+  );
+  // The labelled tab is not always the hittable node, but a hittable control wins when present.
+  return candidates.find((node) => node.hittable === true) ?? candidates[0];
 }

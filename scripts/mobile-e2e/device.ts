@@ -102,11 +102,60 @@ export function readFrame(bytes: Uint8Array): Frame {
   return { width: png.width, height: png.height, black };
 }
 
-/** Whether two sizes have the same shape, within rounding of a pixel density. */
+/**
+ * Whether two sizes have the same shape. The Duo's cover (466×678, 0.687) and inner window
+ * (669×951, 0.703) differ by 0.016, so the threshold must stay under that to reject the wrong
+ * panel; a pixel of rounding at any density stays far below 0.005.
+ */
 export const sameShape = (
   a: { readonly width: number; readonly height: number },
   b: { readonly width: number; readonly height: number },
-) => Math.abs(a.width / a.height - b.width / b.height) < 0.02;
+) => Math.abs(a.width / a.height - b.width / b.height) < 0.005;
+
+/** The agent-device arguments for one screenshot, with only the flags the device accepts. */
+export function captureArgs(
+  path: string,
+  options: {
+    readonly platform: Pose["platform"];
+    /** Pixel density is simulator-only; a physical device rejects it. */
+    readonly physical?: boolean;
+    readonly density?: boolean;
+    readonly runner?: boolean;
+  },
+): string[] {
+  return [
+    "screenshot",
+    path,
+    // iOS defaults to 1x points, too coarse for anyone reviewing the screenshot.
+    ...(options.platform === "ios" &&
+    !options.physical &&
+    !options.runner &&
+    options.density !== false
+      ? ["--pixel-density", "2"]
+      : []),
+    ...(options.runner ? ["--capture-backend", "runner"] : []),
+  ];
+}
+
+/** Presses `selector`, and when that press is refused presses the centre of `node`'s rect. */
+export async function pressWithFallback(
+  press: (args: ReadonlyArray<string>) => Promise<unknown>,
+  selector: string,
+  node: SnapshotNode | undefined,
+): Promise<"selector" | "rect"> {
+  try {
+    await press(["press", selector]);
+    return "selector";
+  } catch (error) {
+    if (!node?.rect) throw error;
+    await press([
+      "press",
+      String(Math.round(node.rect.x + node.rect.width / 2)),
+      String(Math.round(node.rect.y + node.rect.height / 2)),
+    ]);
+    return "rect";
+  }
+}
 
 export class Device {
   readonly pose: Pose;
@@ -118,6 +167,8 @@ export class Device {
 
   readonly session: string;
   readonly pool: Pool;
+  /** A physical device rejects simulator-only capture flags such as pixel density. */
+  private physical = false;
 
   private constructor(pose: Pose, session: string, pool: Pool) {
     this.pose = pose;
@@ -129,7 +180,7 @@ export class Device {
   static async lease(pose: Pose, pool: Pool, runId: string): Promise<Device> {
     const device = new Device(pose, `t3-e2e-${runId}-${pose.id}`, pool);
     await device.agent(["connect", "proxy", "--daemon-base-url", pool.agentDeviceUrl]);
-    await device.agent(
+    const opened = await device.agent(
       [
         "open",
         "--platform",
@@ -141,6 +192,8 @@ export class Device {
       ],
       { timeoutMs: 420_000 },
     );
+    const leased = opened.device as { readonly kind?: string } | undefined;
+    device.physical = leased?.kind === "device";
     return device;
   }
 
@@ -285,43 +338,48 @@ export class Device {
     path: string,
     options: { readonly density?: boolean; readonly runner?: boolean } = {},
   ) {
-    await this.agent([
-      "screenshot",
-      path,
-      // iOS defaults to 1x points, too coarse for anyone reviewing the screenshot.
-      ...(this.pose.platform === "ios" && options.density !== false
-        ? ["--pixel-density", "2"]
-        : []),
-      ...(options.runner ? ["--capture-backend", "xctest"] : []),
-    ]);
+    await this.agent(
+      captureArgs(path, {
+        platform: this.pose.platform,
+        physical: this.physical,
+        ...options,
+      }),
+    );
   }
 
   /**
    * Captures the active app screen. On a real Duo agent-device treats the switched-off
    * cover display as primary and saves a black frame; the snapshot's viewport is the
    * active window, so a black capture of a different shape is the wrong panel. Retry
-   * once, then ask the XCTest runner, which captures the app window instead of the
-   * primary display, and fail loudly rather than keep a black frame as evidence.
+   * once, then ask the runner, which captures the app window instead of the primary
+   * display, and fail loudly rather than keep a black frame as evidence.
    */
   async screenshot(path: string) {
     await this.capture(path);
-    const first = readFrame(await NodeFSP.readFile(path));
-    if (!first.black) return;
+    let rejected = readFrame(await NodeFSP.readFile(path));
+    if (!rejected.black) return;
     const viewport = await this.snapshot().then(
       (snapshot) => snapshot.viewport,
       () => null,
     );
     // A screen that really is black has the active window's shape; keep it.
-    if (!viewport || sameShape(first, viewport)) return;
+    if (!viewport || sameShape(rejected, viewport)) return;
     await delay(1_000);
     await this.capture(path);
-    const retried = readFrame(await NodeFSP.readFile(path));
-    if (!retried.black || sameShape(retried, viewport)) return;
-    await this.capture(path, { density: false, runner: true }).catch(() => undefined);
-    const runner = readFrame(await NodeFSP.readFile(path));
-    if (!runner.black || sameShape(runner, viewport)) return;
+    rejected = readFrame(await NodeFSP.readFile(path));
+    if (!rejected.black || sameShape(rejected, viewport)) return;
+    // Only read the runner's frame when its capture actually succeeded; a failed capture
+    // leaves the previous frame on disk, which must not be reported as the runner's.
+    const runner = await this.capture(path, { runner: true }).then(
+      async () => readFrame(await NodeFSP.readFile(path)),
+      () => null,
+    );
+    if (runner) {
+      if (!runner.black || sameShape(runner, viewport)) return;
+      rejected = runner;
+    }
     throw new AgentDeviceError({
-      message: `screenshot ${path} is an all-black ${first.width}×${first.height} frame while the app window is ${viewport.width}×${viewport.height}: on the iPhone Duo the switched-off cover display is primary. Capture the active display instead (docs/operations/00_development.md#iphone-duo).`,
+      message: `screenshot ${path} is an all-black ${rejected.width}×${rejected.height} frame while the app window is ${viewport.width}×${viewport.height}: on the iPhone Duo the switched-off cover display is primary. Capture the active display instead (docs/operations/00_development.md#iphone-duo).`,
     });
   }
 
@@ -338,14 +396,8 @@ export class Device {
               () => undefined,
             )
           : target;
-      try {
-        await this.agent(["press", selector]);
-        return;
-      } catch (error) {
-        if (!node?.rect) throw error;
-        await this.pressCenter(node);
-        return;
-      }
+      await pressWithFallback((args) => this.agent(args), selector, node);
+      return;
     }
     if (typeof target === "string")
       throw new AgentDeviceError({ message: `cannot tap ${target} without a snapshot rect` });

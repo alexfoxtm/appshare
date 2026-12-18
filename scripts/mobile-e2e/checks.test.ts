@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { layoutChecks, type Snapshot, type SnapshotNode } from "./checks.ts";
+import { findTarget, layoutChecks, type Snapshot, type SnapshotNode } from "./checks.ts";
 
 const APP = "dev.appshare.ipad.dev";
 const node = (index: number, fields: Omit<SnapshotNode, "index">): SnapshotNode => ({
@@ -81,5 +81,34 @@ describe("layoutChecks", () => {
       "no controls stacked on each other": '"Plan" and "Stop"',
       "no input under the keyboard": '"Message" at 0,600 300×40',
     });
+  });
+});
+
+describe("findTarget", () => {
+  const snapshot: Snapshot = {
+    appBundleId: APP,
+    viewport: { width: 400, height: 800 },
+    nodes: [
+      node(0, { label: "Open", kind: "text", rect: { x: 10, y: 10, width: 80, height: 40 } }),
+      node(1, { label: "Open", rect: { x: 10, y: 900, width: 80, height: 40 } }),
+      node(2, {
+        label: "Open",
+        hittable: false,
+        rect: { x: 10, y: 100, width: 80, height: 40 },
+      }),
+      node(3, { label: "Open", rect: { x: 10, y: 200, width: 80, height: 40 } }),
+    ],
+  };
+
+  it("prefers a hittable control over text, off-screen and non-hittable nodes", () => {
+    expect(findTarget(snapshot, 'label="Open"')?.index).toBe(3);
+  });
+
+  it("falls back to a visible control when none is hittable", () => {
+    const withoutHittable = {
+      ...snapshot,
+      nodes: snapshot.nodes.filter((candidate) => candidate.index !== 3),
+    };
+    expect(findTarget(withoutHittable, 'label="Open"')?.index).toBe(2);
   });
 });

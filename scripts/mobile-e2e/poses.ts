@@ -37,6 +37,8 @@ export const POSES: ReadonlyArray<Pose> = [
     form: "phone",
     appearance: "light",
     fold: "closed",
+    pending:
+      "agent-device alert accept cannot see the iOS open-link prompt on the iPhone Duo, so the app never launches",
   }),
   pose({
     id: "iphone-duo-unfolded",
@@ -45,6 +47,8 @@ export const POSES: ReadonlyArray<Pose> = [
     form: "tablet",
     appearance: "dark",
     fold: "open",
+    pending:
+      "agent-device alert accept cannot see the iOS open-link prompt on the iPhone Duo, so the app never launches",
   }),
   pose({
     id: "ipad-13-portrait",

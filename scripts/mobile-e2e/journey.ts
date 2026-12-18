@@ -122,7 +122,7 @@ export async function runJourney(
       await capture("launch error", snapshot, [
         check("no error dialog on launch", false, dialog.label ?? "error dialog"),
       ]);
-      await device.tap(`label="${findLabel(snapshot, /^(Dismiss|OK|Close)$/)!.label}"`);
+      await device.tap(findLabel(snapshot, /^(Dismiss|OK|Close)$/)!);
       await delay(1_000);
     }
   };
