@@ -168,11 +168,17 @@ final class ScopedAXActions {
             return
         }
         var attemptedNativeClick = false
+        var nativeClickRefusal: ScopedPopupClick.Refusal?
         func postNativeClick() -> Bool {
             guard press, !web.saw, !attemptedNativeClick else { return false }
             attemptedNativeClick = true
-            guard pointerClick(window, at: point, webTracking: false, exactLeaf: hit,
-                               allowsAction: allowsAction) == nil else { return false }
+            if let refusal = pointerClick(window, at: point, webTracking: false, exactLeaf: hit,
+                                          allowsAction: allowsAction) {
+                // Kept for the press fallback: if that also does nothing, the device is told.
+                nativeClickRefusal = refusal
+                return false
+            }
+            nativeClickRefusal = nil
             onAccepted()
             return true
         }
@@ -306,8 +312,11 @@ final class ScopedAXActions {
             }
             deliverVerifiedEditor(succeeded: true)
         }
+        /// `reportOnExhaustion`: the refusal to tell the device when every retry is used up and
+        /// there is no exact leaf to report instead. Nil keeps the Accessibility press fallback.
         func schedulePointerRetry(for target: AXUIElement, control: ScopedPopupClick.Control,
-                                  exactLeaf: AXUIElement? = nil) {
+                                  exactLeaf: AXUIElement? = nil,
+                                  reportOnExhaustion: ScopedPopupClick.Refusal? = nil) {
             pendingPopupRetry?.cancel()
             pendingPopupRetry = Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -347,6 +356,10 @@ final class ScopedAXActions {
                     }
                 }
                 guard !Task.isCancelled, allowsAction() else { return }
+                if let reportOnExhaustion {
+                    report(reportOnExhaustion)
+                    return
+                }
                 guard exactLeaf == nil else { report(lastRefusal); return }
                 let retryAccess = ScopedAXAccess()
                 guard retryAccess.prepare(target) else { return }
@@ -465,7 +478,13 @@ final class ScopedAXActions {
                 perform: {
                     status = AXUIElementPerformAction(target, action as CFString)
                 })
-            guard performed == 1 else { return }
+            guard performed == 1 else {
+                if press, let refusal = nativeClickRefusal {
+                    nativeClickRefusal = nil
+                    report(refusal)
+                }
+                return
+            }
             if press {
                 let trail = access.ancestorSummary(target, along: chain, limit: 6)
                 popupLog.notice("ax.press status=\(status.rawValue) role=\(control.role, privacy: .public) sub=\(control.subrole ?? "-", privacy: .public) web=\(control.inWebTree) menu=\(control.inWebMenu) popup=\(control.hasPopup) open=\(control.inOpenPopup) pt=(\(Int(point.x)),\(Int(point.y))) ancestors=\(trail, privacy: .public)")
@@ -484,7 +503,15 @@ final class ScopedAXActions {
                 openPopup = (trigger: target, state: ScopedPopupClick.OpenPopup(openedAt: ProcessInfo.processInfo.systemUptime))
                 return
             }
-            guard ScopedPopupClick.pressWasNoOp(after) else { return }
+            guard ScopedPopupClick.pressWasNoOp(after) else {
+                // Neither the window click nor the Accessibility press did anything: the device
+                // gets the click's refusal instead of a tap that silently vanished.
+                if status != .success, let refusal = nativeClickRefusal {
+                    nativeClickRefusal = nil
+                    report(refusal)
+                }
+                return
+            }
             let refusal = pointerClick(target, at: point, inOpenPopup: control.inOpenPopup,
                                        allowsAction: allowsAction, noteFreshPath: noteFreshNamingPath)
             if refusal == nil {
@@ -498,8 +525,13 @@ final class ScopedAXActions {
                     WindowSizer.focusPickedWindow(window, app: process, allowsAction: allowsAction)
                 }
                 if status != .success { onAccepted() }
-                schedulePointerRetry(for: target, control: control)
+                // The retries are the last attempt at this collapsed popup: if they never land,
+                // the dropped window click is what the device is told.
+                schedulePointerRetry(for: target, control: control, reportOnExhaustion: nativeClickRefusal)
+                return
             }
+            // Neither the fallback click nor the Accessibility press did anything.
+            report(refusal ?? nativeClickRefusal)
         }
         if selectsField {
             fieldWalk: for (offset, field) in candidates.enumerated() {
@@ -1264,10 +1296,16 @@ final class ScopedAXActions {
             count = 1
         }
         let posted = ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: point, within: frame,
-                                                 button: button, count: count, webTracking: webTracking) {
+                                                 button: button, count: count, webTracking: webTracking,
+                                                 canPress: {
             pointerRefusal(target, at: point, access: ScopedAXAccess(), exactLeaf: exactLeaf,
                            allowsAction: allowsAction, noteFreshPath: noteFreshPath) == nil
-        }
+        }, activate: {
+            // A native click is the window's own event: it must be key and its app frontmost, or
+            // the app drops it. Web tracking already runs after the same raise.
+            guard let process = NSRunningApplication(processIdentifier: pid) else { return }
+            WindowSizer.focusPickedWindow(window, app: process, allowsAction: allowsAction)
+        })
         lastClick = posted ? (button, point, now, count) : nil
         if webTracking {
             popupLog.notice("popup.click posted=\(posted) open=\(inOpenPopup)")

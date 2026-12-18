@@ -1851,6 +1851,68 @@ check(commentAt != nil && posterAt != nil && hidAt != nil
       && commentAt!.lowerBound > hidAt!.upperBound && commentAt!.upperBound <= posterAt!.lowerBound,
       "the poster doc comment sits on ScopedPopupClickPoster")
 
+// A native click is the window's own event: raised first, then posted in the window's coordinates
+// with the window number NSEvent carries. A raw CGEvent posted to a process has no window, and
+// AppKit drops a mouse event without one.
+let clickFrame = CGRect(x: 200, y: 300, width: 400, height: 332)
+let clickPoint = CGPoint(x: 300, y: 400)
+check(ScopedPopupClickPoster.windowRelative(clickPoint, in: clickFrame) == CGPoint(x: 100, y: 100),
+      "a click's point becomes the window's own, from its top-left corner")
+let clickLocation = ScopedPopupClickPoster.eventLocation(CGPoint(x: 100, y: 100), in: clickFrame)
+check(clickLocation == CGPoint(x: 100, y: 232),
+      "the event location is the window's bottom-left point")
+check(CGRect(origin: .zero, size: clickFrame.size).contains(clickLocation),
+      "the posted point lands inside the shared window")
+check(!CGRect(origin: .zero, size: clickFrame.size).contains(
+        ScopedPopupClickPoster.eventLocation(CGPoint(x: 100, y: 400), in: clickFrame)),
+      "a point past the window's height does not land in it")
+let nativeClick = ScopedPopupClickPoster.nativeEvents(button: .left, count: 2, at: clickPoint, within: clickFrame,
+                                                     windowID: 812, timestamp: 10)
+check(nativeClick.count == 2 && nativeClick.map(\.type) == [.leftMouseDown, .leftMouseUp],
+      "a native click is a down and its up")
+check(nativeClick.allSatisfy { NSEvent(cgEvent: $0)?.windowNumber == 812 },
+      "each native event names the shared window")
+check(nativeClick.allSatisfy { $0.getIntegerValueField(.mouseEventClickState) == 2 },
+      "the up carries the down's click count")
+let shiftedClick = ScopedPopupClickPoster.nativeEvents(button: .left, count: 1, at: CGPoint(x: 550, y: 650),
+                                                       within: CGRect(x: 500, y: 600, width: 100, height: 100),
+                                                       windowID: 812, timestamp: 10).first
+let unshiftedClick = ScopedPopupClickPoster.nativeEvents(button: .left, count: 1, at: CGPoint(x: 50, y: 50),
+                                                        within: CGRect(x: 0, y: 0, width: 100, height: 100),
+                                                        windowID: 812, timestamp: 10).first
+check(shiftedClick?.location == unshiftedClick?.location,
+      "the window's origin is taken out of the posted point")
+var activationSteps: [String] = []
+check(ScopedPopupClickPoster.activateThenPost(activate: { activationSteps.append("raise") },
+                                             canPress: { activationSteps.append("check"); return true },
+                                             post: { activationSteps.append("post"); return true })
+      && activationSteps == ["raise", "check", "post"],
+      "the window is raised and activated before the click is posted")
+activationSteps = []
+check(!ScopedPopupClickPoster.activateThenPost(activate: { activationSteps.append("raise") },
+                                              canPress: { activationSteps.append("check"); return false },
+                                              post: { activationSteps.append("post"); return true })
+      && activationSteps == ["raise", "check"],
+      "a click refused after activation posts nothing")
+let rightClick = ScopedPopupClickPoster.nativeEvents(button: .right, count: 1, at: clickPoint, within: clickFrame,
+                                                    windowID: 812, timestamp: 10)
+check(rightClick.map(\.type) == [.rightMouseDown, .rightMouseUp]
+      && rightClick.allSatisfy { $0.getIntegerValueField(.mouseEventButtonNumber) == 1 },
+      "a right click is the right button's down and up")
+if let clickStart = actions.range(of: "private func pointerClick"),
+   let clickEnd = actions.range(of: "private func pointerRefusal") {
+    let body = actions[clickStart.lowerBound..<clickEnd.lowerBound]
+    check(body.contains("activate: {") && body.contains("WindowSizer.focusPickedWindow"),
+          "a native click raises its window at the post site")
+}
+check(actions.contains("let refusal = nativeClickRefusal") && actions.contains("report(refusal)")
+      && actions.contains("nativeClickRefusal = nil"),
+      "a dropped native click is reported once instead of vanishing")
+check(actions.contains("reportOnExhaustion: nativeClickRefusal")
+      && actions.contains("report(refusal ?? nativeClickRefusal)")
+      && actions.contains("if let reportOnExhaustion"),
+      "a dropped click on a collapsed popup is reported after its retries")
+
 print("Scoped popup click: depth \(ScopedPopupClick.maxDepth) within \(ScopedPopupClick.maxNodes) nodes; pointer gates refuse occlusion, foreign hits, and protected content.")
 
 let bundledAgent = CatalogWindows.Window(title: "", appName: "Fixture", bundleID: "test.fixture.panel",
