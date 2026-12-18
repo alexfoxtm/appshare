@@ -166,6 +166,9 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// The configuration this stream started with, kept so a group change updates only its crop
     /// and size (updateConfiguration takes a whole configuration). Guarded by stateLock.
     private var configuration: SCStreamConfiguration?
+    /// The filter the running configuration belongs to, so a half-applied group change can be
+    /// undone. Guarded by stateLock, belongs to stream.
+    private var installedFilter: SCContentFilter?
     /// After a group change, buffers are admitted only once they carry the new picture's size
     /// (CaptureGeometryPolicy.BufferGate): an old buffer is never labelled with the new mapping.
     private var geometryGate = CaptureGeometryPolicy.BufferGate()
@@ -230,6 +233,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             mirror = nil
             startWatch = nil
             configuration = nil
+            installedFilter = nil
             return (expected, scoped)
         }
         await halt(stream, scoped: scoped)
@@ -358,6 +362,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             mirror = mirrorState
             self.exactWindowList = exactWindowList
             self.configuration = config
+            self.installedFilter = filter
             geometryGate = CaptureGeometryPolicy.BufferGate()
             captureMode = mode
             if let frameHandler { self.onFrame = frameHandler }
@@ -488,6 +493,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 mirror = nil
                 startWatch = nil
                 configuration = nil
+                installedFilter = nil
             }
             return (self.stream, scopedUnavailable != nil)
         }
@@ -747,22 +753,53 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             return (stream, config)
         }
         guard let stream, let config, width > 1, height > 1 else { return false }
+        let (previousFilter, scoped) = stateLock.withLock { (self.installedFilter, self.scopedUnavailable != nil) }
         // Before the request: any frame displayed up to here is the old picture.
         let cut = mach_absolute_time()
         let deadline = ContinuousClock.now + .seconds(2)
         try await stream.boundedUpdate(until: deadline) { completion in
             stream.updateContentFilter(filter, completionHandler: completion)
         }
+        let before = (width: config.width, height: config.height, sourceRect: config.sourceRect)
+        let beforeChildWindows: Bool? = {
+            if #available(macOS 14.2, *) { return config.includeChildWindows }
+            return nil
+        }()
         config.width = width
         config.height = height
         config.sourceRect = sourceRect ?? .null
         if #available(macOS 14.2, *) { config.includeChildWindows = exactWindowList }
-        try await stream.boundedUpdate(until: deadline) { completion in
-            stream.updateConfiguration(config, completionHandler: completion)
+        do {
+            try await stream.boundedUpdate(until: deadline) { completion in
+                stream.updateConfiguration(config, completionHandler: completion)
+            }
+        } catch {
+            // The new filter is installed but the crop and size are not: put the old filter back, and
+            // stop the stream if even that fails. Never leave the group filter running at the old
+            // geometry.
+            let configError = error
+            config.width = before.width
+            config.height = before.height
+            config.sourceRect = before.sourceRect
+            if #available(macOS 14.2, *), let beforeChildWindows { config.includeChildWindows = beforeChildWindows }
+            var restored = false
+            if let previousFilter {
+                do {
+                    try await stream.boundedUpdate(until: ContinuousClock.now + .seconds(2)) { completion in
+                        stream.updateContentFilter(previousFilter, completionHandler: completion)
+                    }
+                    restored = true
+                } catch {
+                    restored = false
+                }
+            }
+            if !restored { await halt(stream, scoped: scoped) }
+            throw configError
         }
         return stateLock.withLock {
             guard self.stream === stream else { return false }
             self.exactWindowList = exactWindowList
+            self.installedFilter = filter
             geometryGate.begin(generation: generation, pixelWidth: width, pixelHeight: height, source: 0,
                                cut: cut)
             return true
@@ -1042,6 +1079,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             adaptiveEncoder = nil
             startWatch = nil
             configuration = nil
+            installedFilter = nil
             let ns = error as NSError
             let recoverable = ScopedCaptureRecovery.permits(errorDomain: ns.domain, code: ns.code)
             let loss = ScopedLoss.streamError(ns.code, recoverable: recoverable)
