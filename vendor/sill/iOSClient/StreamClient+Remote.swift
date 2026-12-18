@@ -1303,6 +1303,7 @@ extension StreamClient {
         guard url.host?.lowercased() == "pair" else { return }
         switch PairLink.parse(url.absoluteString) {
         case .success(let link):
+            pairLinkProblem = nil
             pendingConnectionLink = nil
             connectionLinkPrompt = nil
             pendingLink = link
@@ -1310,7 +1311,9 @@ extension StreamClient {
             print("remote: a link to pair with \(link.name) is waiting for the confirmation")
             #endif
         case .failure:
-            pairing = .failed(.notALink)
+            // Not `pairing = .failed`: the pairing card or overlay may be showing a pairing in
+            // progress, and a bad outside link must leave it and its progress line alone.
+            pairLinkProblem = .notALink
         }
     }
 
