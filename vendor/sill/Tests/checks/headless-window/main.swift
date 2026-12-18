@@ -202,6 +202,14 @@ check(coordinator.contains("return .staged(proved)"),
       "the recipient is sent the proved post-placement frame, not the stage filter")
 check(coordinator.contains("applyPlacedFrame"), "the share's frame and input follow the placed bounds before activation")
 check(coordinator.contains("exactWindow: true"), "scoped placement asks for the exact window")
+if let gateStart = coordinator.range(of: "private func headlessGate()"),
+   let gateEnd = coordinator.range(of: "private func headlessStageAsk(", range: gateStart.upperBound..<coordinator.endIndex) {
+    let gate = coordinator[gateStart.lowerBound..<gateEnd.lowerBound]
+    check(gate.contains("screenRecording: captureAllowed(),") && !gate.contains("CGPreflightScreenCaptureAccess()"),
+          "the headless placement gate uses CaptureAccessGate's admission, not the raw preflight")
+} else {
+    check(false, "the headless placement gate uses CaptureAccessGate's admission, not the raw preflight")
+}
 check(stageSource.contains("if !exactWindow { evictForeignWindows"), "scoped placement does not evict other windows")
 check(stageSource.contains("uniqueFrame: exactWindow"), "an ambiguous same-frame Accessibility match is refused")
 check(stageSource.contains("onHeadlessDisplay?(gen)"), "the display generation is bound before the online wait")

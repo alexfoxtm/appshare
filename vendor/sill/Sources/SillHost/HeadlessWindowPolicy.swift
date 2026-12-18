@@ -112,6 +112,8 @@ enum HeadlessWindowPolicy {
         var clientConnected: Bool
         var onConsole: Bool
         var unlocked: Bool
+        /// `CaptureAccessGate`'s admission for the headless gate, not a raw preflight:
+        /// preflight or a fresh live `.ready`, and never over a fresh refusal.
         var screenRecording: Bool
         var appKitLoop: Bool
         var apiAvailable: Bool
