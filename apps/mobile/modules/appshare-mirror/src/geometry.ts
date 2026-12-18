@@ -17,8 +17,16 @@ export const MIRROR_MAGNIFY = 5;
  */
 export const MIRROR_PINCH_SETTLE = 1.02;
 /**
+ * `startAt: "auto"` fills while the cover is at most this: about 5% cut from each side of one
+ * axis. A larger cut would hide the Mac's menu bar or Dock, so the share starts at fit. The
+ * iOS view's first frame and the re-chosen Fit or Fill after a fold read it; the Galaxy view
+ * reads `MIRROR_AUTO_FILL_COVER`.
+ */
+export const MIRROR_AUTO_FILL_MAX_COVER = 1.12;
+/**
  * `startAt: "auto"` fills when the cover crops at most a sixth of one axis: close shapes lose
- * a thin bar instead of showing one, and a far shape keeps the whole Mac in view.
+ * a thin bar instead of showing one, and a far shape keeps the whole Mac in view. The Galaxy
+ * (Android) view starts with this threshold.
  */
 export const MIRROR_AUTO_FILL_COVER = 1.2;
 

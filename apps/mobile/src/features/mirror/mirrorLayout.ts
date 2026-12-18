@@ -471,7 +471,7 @@ export type MirrorPanelPadding = {
 
 /**
  * The slot an inactive page draws in. The chrome plans the picture around
- * the Duo rail whether or not it shows; with no rail there is nothing to
+ * the vertical side bar whether or not it shows; with no rail there is nothing to
  * keep clear, so the page takes the local safe content instead of leaving
  * the rail's column empty. A drawn rail keeps the planned slot exactly.
  */
@@ -479,7 +479,7 @@ export function deriveInactivePanelSlot(input: {
   readonly slot: MirrorRect;
   readonly window: { readonly width: number };
   readonly safeRight: number;
-  /** The Duo rail when it draws; null when no rail is on screen. */
+  /** The vertical side bar when it draws; null when no rail is on screen. */
   readonly rail: MirrorRect | null;
 }): MirrorRect {
   if (input.rail !== null) return input.slot;
@@ -489,7 +489,7 @@ export function deriveInactivePanelSlot(input: {
 
 /**
  * The inactive panel draws inside the picture slot, which already excludes the top bar, the
- * Duo rail and the reserved bottom band. It still pads the safe edges the slot can reach, the
+ * vertical side bar and the reserved bottom band. It still pads the safe edges the slot can reach, the
  * floating capsule over its foot, the input deck, a rail that crosses it, and the crease it
  * spans, so centred content is never under a control or on a hinge.
  */

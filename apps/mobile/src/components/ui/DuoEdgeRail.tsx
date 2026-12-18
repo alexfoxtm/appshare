@@ -22,12 +22,12 @@ export const DUO_EDGE_RAIL_WIDTH = DUO_RAIL_COLUMN_WIDTH;
 
 /**
  * True on an iPhone Duo, where every screen puts its controls on one flush
- * right-edge rail instead of a top bar or corner buttons. The hinge is
- * hardware: it stays true in every posture, including the folded cover.
+ * right-edge rail instead of a top bar or corner buttons. The hinge decides,
+ * never the idiom: it stays true in every posture, including the folded cover.
  */
 export function useDuoEdgeRail(): boolean {
   const metrics = useNativeLayoutMetrics();
-  return Platform.OS === "ios" && !Platform.isPad && metrics?.hasHinge === true;
+  return Platform.OS === "ios" && metrics?.hasHinge === true;
 }
 
 /** The keyboard's top edge in owner points, or undefined when it is hidden. */

@@ -265,8 +265,10 @@ export type MirrorError = {
 };
 
 /**
- * Where a screen share starts. `auto` takes the cover when the picture and the pane are within
- * `MIRROR_AUTO_FILL_COVER` of the same shape, else the fit (the Galaxy; iOS reads it as fit).
+ * Where a screen share starts. `auto` takes the cover when the picture and the pane are close
+ * to the same shape, else the fit. The Galaxy view reads `MIRROR_AUTO_FILL_COVER`; the iOS
+ * view's first frame and the re-chosen Fit or Fill after a fold read
+ * `MIRROR_AUTO_FILL_MAX_COVER`.
  */
 export type StartAt = "fit" | "cover" | "auto";
 

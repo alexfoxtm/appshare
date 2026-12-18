@@ -33,6 +33,12 @@ object MirrorGeometry {
   /** Fractions this close to a frame edge are the edge, not the letterbox. */
   const val EDGE_TOLERANCE = 1e-9
 
+  /**
+   * The Duo's re-chosen Fit or Fill threshold (`MIRROR_AUTO_FILL_MAX_COVER` in the JS rule).
+   * The Android view's first frame keeps [AUTO_FILL_COVER].
+   */
+  const val AUTO_FILL_MAX_COVER = 1.12
+
   data class Size(val width: Double, val height: Double) {
     companion object {
       val ZERO = Size(0.0, 0.0)

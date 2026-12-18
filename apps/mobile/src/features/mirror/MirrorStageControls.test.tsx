@@ -236,6 +236,23 @@ vi.mock("@react-navigation/native", () => ({
     replace: (name: string, params: unknown) => ({ type: "replace", name, params }),
   },
 }));
+// The system bar's items are UIKit bar buttons; here each one draws as a labelled button.
+vi.mock("../../components/ui/Toolbar", () => ({
+  Toolbar: Object.assign((props: { readonly children?: ReactNode }) => <>{props.children}</>, {
+    Button: (props: {
+      readonly accessibilityLabel: string;
+      readonly disabled?: boolean;
+      readonly onPress?: () => void;
+    }) => (
+      <button
+        aria-label={props.accessibilityLabel}
+        disabled={props.disabled}
+        onClick={props.onPress}
+      />
+    ),
+  }),
+}));
+vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
 vi.mock("expo", () => ({
   Platform: { OS: "ios" },
   requireNativeView: () => () => null,
@@ -520,7 +537,7 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   await ui.press("Microphone");
   expect(setMirrorAudio).toHaveBeenLastCalledWith("microphone.arm", true);
 
-  // The same control in the Duo rail: a hinged, wide phone keeps it too.
+  // The same control in the vertical side bar: a hinged, wide phone keeps it too.
   harness.width = 844;
   harness.height = 390;
   harness.metrics = {

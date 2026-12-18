@@ -119,12 +119,12 @@ func presentFileShare(
   activity.overrideUserInterfaceStyle = source?.traitCollection.userInterfaceStyle
     ?? presenter.traitCollection.userInterfaceStyle
   activity.completionWithItemsHandler = { _, _, _, _ in promise.resolve(nil) }
-  if presenter.traitCollection.userInterfaceIdiom == .pad {
+  if presenter.traitCollection.horizontalSizeClass == .regular {
     activity.popoverPresentationController?.sourceView = origin
     activity.popoverPresentationController?.sourceRect = source?.bounds
       ?? CGRect(x: origin.bounds.midX, y: origin.bounds.midY, width: 1, height: 1)
   } else {
-    // Let UIKit adapt the remote share scene to the phone, not an anchored popover.
+    // Let UIKit adapt the remote share scene to a compact width, not an anchored popover.
     activity.modalPresentationStyle = .automatic
   }
   presenter.present(activity, animated: true)

@@ -2,7 +2,9 @@
 
 Watch the Mac's shared screen from your phone. The controls live in reserved bands around the picture — never on top of it — so the Mac's screen stays fully visible inside its frame.
 
-After a few seconds without use the controls tuck away and the picture takes the whole screen. A round handle at the top-left brings them back; it stays put so the interface is never out of reach.
+When the controls sit in the top bar, they tuck away after a few seconds without use and the picture takes the whole screen. A round handle at the top-left brings them back; it stays put so the interface is never out of reach. The side bar on a folding iPhone never tucks away.
+
+When a share starts, the picture fills the frame if that crops only a sliver of the Mac's screen, and fits it whole otherwise. Folding or unfolding the phone, or resizing the window enough to change its layout, makes that choice again for the new frame.
 
 ## Top bar
 
@@ -34,9 +36,9 @@ One anchored panel, never a centered dialog. Every row shows its current value; 
 - The **keyboard** button sits in the bottom-right corner: show or hide the keyboard. On very short landscape screens it moves up into the top bar.
 - The **clipboard** button sits in the bottom-left corner whenever clipboard send is available. If the corner is empty, the Mac side doesn't offer it — there is never a dead button.
 
-## Duo rail
+## Side bar on a folding iPhone
 
-On a folding iPhone opened like a book, the controls move into a slim rail along one edge instead of a top bar: Disconnect, the display, input mode, help, more options and the keyboard. Drag the handle (or tap it) to dock the rail at the right edge or along the bottom.
+On a folding iPhone where the system puts its bars on the side, the controls live in that system bar instead of a top bar, and the picture takes the rest of the screen. **×** (Disconnect) sits at the top; below it come the **display**, the **keyboard**, the **input mode** toggle, the **microphone** where offered, **?** and **⋯**. When the bar runs short, the system moves the items that don't fit, help first, into its own overflow at the bottom. There are no corner buttons here: the keyboard lives in the bar.
 
 ## Key strip
 
