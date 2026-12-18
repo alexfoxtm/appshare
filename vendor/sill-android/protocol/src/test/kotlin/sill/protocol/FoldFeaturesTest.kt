@@ -143,15 +143,26 @@ class FoldFeaturesTest {
         assertEquals("{}", sub?.decodeToString())
         assertTrue(c.subscribed)
         assertNull(c.setShare(true, 1.1))
-        val paste = c.paste("secret", 2.0, token)
+        val paste = c.paste("secret", 2.0, token, clipStamp = 1L)
         val sent = assertIs<PasteResult.Send>(paste)
         assertEquals("""{"text":"secret"}""", sent.payload.decodeToString())
-        assertNull(c.incoming("""{"text":"secret"}""".toByteArray()))
+        assertNull(c.incoming("""{"text":"secret"}""".toByteArray(), clipStamp = 1L))
         assertEquals("other", c.incoming("""{"text":"other"}""".toByteArray()))
         val stop = c.setShare(false, 3.0)
         assertEquals("""{"stop":true}""", stop?.decodeToString())
         assertFalse(c.subscribed)
         assertNull(c.incoming("""{"text":"later"}""".toByteArray()))
+    }
+
+    @Test fun clipboardWritesAMacCopyAfterThePhoneClipboardChanged() {
+        val c = ClipboardClient()
+        c.share = true
+        c.onList(1, 0.0)
+        val token = ByteArray(16)
+        assertIs<PasteResult.Send>(c.paste("abc", 1.0, token, clipStamp = 100))
+        assertNull(c.incoming("""{"text":"abc"}""".toByteArray(), clipStamp = 100))
+        assertEquals("abc", c.incoming("""{"text":"abc"}""".toByteArray(), clipStamp = 200))
+        assertEquals("abc", c.incoming("""{"text":"abc"}""".toByteArray(), clipStamp = null))
     }
 
     @Test fun clipboardRateAndReceipt() {
