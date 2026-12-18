@@ -145,7 +145,20 @@ let runningOffer = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 let page = InstalledPickerSection.state(offer: offer, catalog: catalog)
 check(page?.catalog == WindowPickerState.installedCatalog, "the published page names the installed catalog")
 check(page?.offer == offer, "the published page carries the exact offer")
+check(page?.state == .ready, "the published page is ready")
 check(page?.choices?.map(\.app) == catalog.apps.map(\.name), "the published page lists the installed apps")
+check(page?.choices?.map(\.title) == catalog.apps.map(\.name), "each row's title is the app's display name")
+check(page?.choices?.allSatisfy { InstalledOfferCatalog.isOpaqueID($0.id) } == true,
+      "every row id is opaque")
+let ids = page?.choices?.map(\.id) ?? []
+check(Set(ids).count == ids.count, "no row id repeats")
+check(page?.choices?.allSatisfy { $0.bundleID == nil } == true, "no row carries a bundle id")
+check(page?.icons == nil, "no icon format is advertised when no row has an icon")
+
+check(!InstalledOfferCatalog.isOpaqueID("00000000-0000-0000-0000-000000000000"),
+      "the zero id is not opaque")
+check(!InstalledOfferCatalog.isOpaqueID(offer.uppercased()), "an uppercase id is not opaque")
+check(!InstalledOfferCatalog.isOpaqueID("not-a-uuid"), "a non-UUID is not opaque")
 
 // What the same connection would otherwise see: the running-window rows, with no catalog named.
 let running = WindowPickerState(state: .ready, offer: runningOffer,
