@@ -642,7 +642,7 @@ struct HostSettingsPanel: View {
             VersionLine(label: label)
                 .font(.footnote)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 14)
+                .padding(.horizontal, AppShareDesign.Layout.gutter)
                 .padding(.bottom, 12)
         }
     }
@@ -804,7 +804,7 @@ struct HostSettingsPanel: View {
             Text("Away from home")
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Palette.muted)
-                .padding(.horizontal, 14)
+                .padding(.horizontal, AppShareDesign.Layout.gutter)
                 .padding(.top, 6)
                 .padding(.bottom, 6)
                 .accessibilityAddTraits(.isHeader)
@@ -1549,7 +1549,7 @@ private struct ClipboardPasteRow: View {
 /// A hairline between rows, inset like the system's.
 private struct RowDivider: View {
     var body: some View {
-        Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5).padding(.leading, 14)
+        Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5).padding(.leading, AppShareDesign.Layout.gutter)
     }
 }
 
@@ -1589,7 +1589,7 @@ private struct Footnote: View {
         .foregroundStyle(warning ? Palette.text : Palette.muted)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, AppShareDesign.Layout.gutter)
         .padding(.top, top)
         .padding(.bottom, 12)
     }
@@ -1638,9 +1638,9 @@ private struct Callout: View {
 }
 
 private extension View {
-    /// A row inside a group: at least 44 pt tall, inset 14 pt.
+    /// A row inside a group: at least 44 pt tall, inset by the layout gutter.
     func rowFrame() -> some View {
-        frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal, 14)
+        frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal, AppShareDesign.Layout.gutter)
     }
 
     /// This view with its top-leading corner at (x, y) of the leading-edge space (SettingsPane.Layout's), in a
