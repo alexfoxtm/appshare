@@ -18,9 +18,9 @@ receiver.joined(connection, key: Data(repeating: 0xA1, count: 32), paired: true,
 queue.sync {}
 precondition(states.last == MicrophoneState.idle, "a paired socket accepts microphone offers")
 
-func grant() -> UUID {
+func grant(microphone: Bool = true) -> UUID {
     let generation = UUID()
-    publication.prepare(.init(generation: generation, recipient: connectionID, clipboard: false, microphone: true))
+    publication.prepare(.init(generation: generation, recipient: connectionID, clipboard: !microphone, microphone: microphone))
     precondition(publication.activate(generation))
     return generation
 }
@@ -48,12 +48,23 @@ let original = grant()
 stop(original, keep: true)
 offer(in: original)
 precondition(states.last == MicrophoneState.idle, "a retired publication is silent and pairing stays live")
+let clipboardOnly = grant(microphone: false)
+offer(in: clipboardOnly)
+precondition(states.last == MicrophoneState.idle, "a grant without the microphone permission refuses offers")
 let rollback = grant()
+precondition(!publication.revoke(original), "an old generation cannot revoke the replacement grant")
+let other = ObjectIdentifier(NWConnection(host: "127.0.0.1", port: 9, using: .tcp))
+precondition(!publication.allows(.microphone, to: other, generation: rollback), "a grant is not shared with another connection")
+offer(in: original)
+precondition(states.last == MicrophoneState.idle, "a retired generation is still refused under a replacement grant")
 offer(in: rollback)
 precondition(states.last == MicrophoneState.inUse, "a fresh scoped offer works after rollback without trust-list sync")
 stop(rollback, keep: false)
 precondition(states.last == MicrophoneState.unpaired, "cutting the socket revokes receiver pairing")
 offer(in: grant())
 precondition(states.last == MicrophoneState.unpaired, "an unpaired receiver will not accept even a new publication's offer")
+receiver.syncPaired([connectionID: true])
+queue.sync {}
+precondition(states.last == MicrophoneState.idle, "a trust-list sync pairs a revoked connection again")
 
-print("scoped-microphone receiver: 4 checks, 0 failed")
+print("scoped-microphone receiver: 10 checks, 0 failed")
