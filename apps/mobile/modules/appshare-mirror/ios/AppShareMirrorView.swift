@@ -1019,6 +1019,8 @@ final class AppShareMirrorView: ExpoView {
   private var macCursor: MirrorCursorSprite?
   /// The last indirect-pointer location, in this view's coordinates.
   private var hoverAt: CGPoint?
+  /// The one pointer region over the picture; style is hidden only for it.
+  private static let picturePointerRegion = "mirror.picture"
   private lazy var macCursorLayer: CALayer = {
     let cursor = CALayer()
     cursor.opacity = 0
@@ -2386,13 +2388,19 @@ extension AppShareMirrorView: UIPointerInteractionDelegate {
     guard macCursor != nil, liveSurface?.isSelectingText != true,
       let frame = pictureFrame, frame.contains(request.location)
     else { return nil }
-    return UIPointerRegion(rect: frame, identifier: "mirror.picture" as NSString)
+    return UIPointerRegion(rect: frame, identifier: Self.picturePointerRegion as NSString)
   }
 
   func pointerInteraction(
     _ interaction: UIPointerInteraction, styleFor region: UIPointerRegion
   ) -> UIPointerStyle? {
-    macCursor == nil || liveSurface?.isSelectingText == true ? nil : UIPointerStyle.hidden()
+    // UIKit also asks for the default region, which covers the whole view:
+    // hiding the pointer there would take it from the bar and the letterbox,
+    // where no Mac cursor is drawn.
+    guard region.identifier as? String == Self.picturePointerRegion, macCursor != nil,
+      liveSurface?.isSelectingText != true
+    else { return nil }
+    return UIPointerStyle.hidden()
   }
 }
 
