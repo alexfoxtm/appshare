@@ -29,7 +29,9 @@ final class HostFileStore {
         return String(cString: bytes)
     }
 
-    private static func directory(_ path: String, createDefault: Bool) throws -> FileHandle {
+    /// Opens `path` as a folder, making AppShare's own default folder (`defaultPath`) again when
+    /// it is gone. A folder the person chose is never made: it must already be there.
+    private static func directory(_ path: String, defaultPath: String) throws -> FileHandle {
         let library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library").path
         guard path.hasPrefix("/"), path != "/", !path.utf8.contains(0),
               !["/System", "/Library", "/Applications", "/private/etc", "/usr", "/bin", "/sbin", library]
@@ -38,7 +40,7 @@ final class HostFileStore {
         let parts = path.dropFirst().components(separatedBy: "/")
         for (index, name) in parts.enumerated() {
             guard !name.isEmpty, name != ".", name != ".." else { throw Failure.cantSave }
-            if createDefault, path == defaultPath, index == parts.count - 1 {
+            if path == defaultPath, index == parts.count - 1 {
                 guard mkdirat(dir.fileDescriptor, name, 0o755) == 0 || errno == EEXIST else { throw Failure.cantSave }
             }
             dir = try opened(openat(dir.fileDescriptor, name, directoryFlags))
@@ -47,15 +49,17 @@ final class HostFileStore {
         return dir
     }
 
-    static func validate(_ path: String, createDefault: Bool = false) -> Bool {
-        (try? directory(path, createDefault: createDefault)) != nil
+    /// Whether `path` can take a file. `defaultPath` is the folder AppShare may make again: its
+    /// own default outside the checks.
+    static func validate(_ path: String, defaultPath: String = HostFileStore.defaultPath) -> Bool {
+        (try? directory(path, defaultPath: defaultPath)) != nil
     }
 
     init(folder: String, offer: FileTransfer.Offer) throws {
         guard UploadWire.Frame.offer(offer).encoded() != nil else { throw Failure.invalid }
         self.folder = folder
         self.offer = offer
-        directory = try Self.directory(folder, createDefault: false)
+        directory = try Self.directory(folder, defaultPath: Self.defaultPath)
         let d = directory.fileDescriptor
         var space = statfs()
         guard fstatfs(d, &space) == 0, space.f_bavail >= (offer.size + 2_000_000_000) / UInt64(max(1, space.f_bsize)) + 1 else {
@@ -122,7 +126,7 @@ final class HostFileStore {
     }
 
     static func sweep(_ folder: String) {
-        guard let dest = try? directory(folder, createDefault: false),
+        guard let dest = try? directory(folder, defaultPath: Self.defaultPath),
               let dir = try? opened(openat(dest.fileDescriptor, staging, directoryFlags)),
               let entries = fdopendir(dup(dir.fileDescriptor)) else { return }
         defer { closedir(entries) }

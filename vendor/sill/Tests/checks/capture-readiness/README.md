@@ -7,9 +7,10 @@ closed); a fresh refusal wins over preflight; preflight true→false revokes and
 eligible count that lands after an invalidation or a stream refusal is ignored; background timeouts let a ready
 age out, background refusals apply at once; what the Mac displays after an answer ages out keeps a ready
 verified while preflight is true (issue #210), never a refusal, and goes back to unchecked when preflight is
-false. No ScreenCaptureKit, TCC, window or device.
+false; a probe that has not counted eligible windows is ready with an unknown count (never "no windows"), and
+only a counted zero says no window qualifies. No ScreenCaptureKit, TCC, window or device.
 
 **Compiles:** `Sources/SillHost/CaptureReadiness.swift` with `main.swift` (`-package-name SillHost`).
 
     Tests/checks/capture-readiness/run.sh
-    Tests/checks/capture-readiness/run.sh --mutants   15 one-line mutants, each must fail it
+    Tests/checks/capture-readiness/run.sh --mutants   16 one-line mutants, each must fail it

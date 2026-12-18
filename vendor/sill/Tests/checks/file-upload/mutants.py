@@ -36,6 +36,12 @@ MUTANTS = [
     ("a misaligned chunk is written", HS,
      "guard chunk.id == offer.id, chunk.offset == written, written <= offer.size,",
      "guard chunk.id == offer.id, true, written <= offer.size,"),
+    ("the default folder is never made", HS,
+     "if path == defaultPath, index == parts.count - 1 {",
+     "if false, index == parts.count - 1 {"),
+    ("a chosen folder is made", HS,
+     "if path == defaultPath, index == parts.count - 1 {",
+     "if index == parts.count - 1 {"),
     # HostFileReceiver: rows, admission, folder changes, verification and lock holds.
     ("a saved row is cleared by a disconnect", HR,
      "if case .receiving = status, (connection == nil || statusOwner == connection),",
