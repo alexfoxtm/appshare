@@ -37,6 +37,7 @@ const reactTests = [
   "src/features/mirror/MirrorRailA11y.test.tsx",
   "src/features/mirror/MirrorRouteScreen.pin.test.tsx",
   "src/features/terminal/HomeTerminalRouteScreen.test.tsx",
+  "src/features/layout/AdaptiveWorkspaceLayout.test.tsx",
   "src/features/terminal/TerminalAccessory.test.tsx",
   "src/features/terminal/useTerminalExitNavigation.test.tsx",
   "src/components/ui/DuoEdgeRail.test.tsx",
