@@ -98,10 +98,7 @@ class FileSaveFailureTest {
         val messageDialogs = mutableListOf<AlertDialog>()
         val transfer = host(activity, messages, messageDialogs)
         val staged = stagedFile(activity)
-        val session = Session(
-            Target("127.0.0.1", 1, ByteArray(32)), DeviceIdentity.generate(),
-            "Fixture viewer", "0.6.2", "0", object : SessionListener {},
-        )
+        val session = fixtureSession()
         try {
             refuseSave(activity, transfer, staged)
             assertTrue("the failure is a dialog", messageDialogs.single().isShowing)
@@ -122,6 +119,76 @@ class FileSaveFailureTest {
             staged.delete()
         }
     }
+
+    /** A copy failure that lands after a plain disconnect must not reopen File ready for the ended session. */
+    @Test fun anInFlightFailureAfterAPlainDisconnectDoesNotOpenFileReady() {
+        val activity = activity()
+        val messages = mutableListOf<String>()
+        val messageDialogs = mutableListOf<AlertDialog>()
+        val transfer = host(activity, messages, messageDialogs)
+        val staged = stagedFile(activity)
+        val session = fixtureSession()
+        try {
+            set(transfer, "transferSession", session)
+            set(transfer, "boundSession", session)
+            startRefusedSave(activity, transfer, staged)
+
+            // The session ends while the refused copy is still on the worker.
+            transfer.onSessionChanged(null, revoked = false)
+            finishCopy(transfer)
+
+            messageDialogs.filter { it.isShowing }.forEach { it.dismiss() }
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertTrue("the verified file is still kept", staged.exists())
+            assertFalse(
+                "File ready does not open when the failure arrives after the session ended",
+                (get(transfer, "savePromptDialog") as AlertDialog?)?.isShowing == true,
+            )
+        } finally {
+            session.close()
+            transfer.shutdown()
+            staged.delete()
+        }
+    }
+
+    /** After a plain disconnect closes the failure message, a resume must not reopen File ready. */
+    @Test fun onResumeAfterAPlainDisconnectDoesNotReopenFileReady() {
+        val activity = activity()
+        val messages = mutableListOf<String>()
+        val messageDialogs = mutableListOf<AlertDialog>()
+        val transfer = host(activity, messages, messageDialogs)
+        val staged = stagedFile(activity)
+        val session = fixtureSession()
+        try {
+            set(transfer, "transferSession", session)
+            set(transfer, "boundSession", session)
+            refuseSave(activity, transfer, staged)
+            assertTrue("the failure is a dialog", messageDialogs.single().isShowing)
+
+            transfer.onSessionChanged(null, revoked = false)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse("a plain disconnect clears the failure message", messageDialogs.single().isShowing)
+
+            transfer.onResume()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertFalse(
+                "File ready does not reopen for the ended session",
+                (get(transfer, "savePromptDialog") as AlertDialog?)?.isShowing == true,
+            )
+            assertTrue("the verified file is still kept", staged.exists())
+        } finally {
+            session.close()
+            transfer.shutdown()
+            staged.delete()
+        }
+    }
+
+    private fun fixtureSession(): Session = Session(
+        Target("127.0.0.1", 1, ByteArray(32)), DeviceIdentity.generate(),
+        "Fixture viewer", "0.6.2", "0", object : SessionListener {},
+    )
 
     private fun activity(): MainActivity =
         Robolectric.buildActivity(MainActivity::class.java).get().apply {
@@ -148,6 +215,12 @@ class FileSaveFailureTest {
 
     /** Runs a save to a destination that refuses the copy, leaving the failure message showing. */
     private fun refuseSave(activity: MainActivity, transfer: FileTransferHost, staged: File) {
+        startRefusedSave(activity, transfer, staged)
+        finishCopy(transfer)
+    }
+
+    /** Starts a save to a destination that refuses the copy, without waiting for the worker callback. */
+    private fun startRefusedSave(activity: MainActivity, transfer: FileTransferHost, staged: File) {
         set(transfer, "state", savingSession())
         set(transfer, "stagedFile", staged)
         (get(transfer, "saveGuard") as FileSaveGuard<Uri>).onPickerLaunched()
@@ -156,8 +229,10 @@ class FileSaveFailureTest {
         val destination = Uri.parse("content://$authority/document/1")
 
         transfer.onSavePickerResult(Activity.RESULT_OK, destination)
+    }
 
-        // Let the copy worker finish, then run the callback it posted to the main thread.
+    /** Lets the copy worker finish, then runs the callback it posted to the main thread. */
+    private fun finishCopy(transfer: FileTransferHost) {
         val drained = CountDownLatch(1)
         (get(transfer, "io") as ExecutorService).execute { drained.countDown() }
         assertTrue("the copy worker finished", drained.await(5, TimeUnit.SECONDS))

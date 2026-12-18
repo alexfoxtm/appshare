@@ -39,7 +39,7 @@ class FileTransferHostTest {
         val host = FileTransferHost(
             activity, main, requestSaveCode = 41, savedInstanceState = null,
             macName = { "Fixture Mac" }, isForeground = { true }, isLocked = { false },
-            tell = {}, updateVersion = { null }, onProgressChanged = {}, dialogPane = { null },
+            tell = { null }, updateVersion = { null }, onProgressChanged = {}, dialogPane = { null },
         )
         val io = get(host, "io") as ExecutorService
         drain(io)

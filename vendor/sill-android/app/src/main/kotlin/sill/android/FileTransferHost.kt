@@ -82,6 +82,7 @@ internal class FileTransferHost(
 
     private var boundSession: Session? = null
     private var transferSession: Session? = null
+    private var transferEnded = false
     private var stagedFile: File? = null
     private var activeWriter: StagingWriter? = null
 
@@ -133,7 +134,13 @@ internal class FileTransferHost(
     fun onSessionChanged(next: Session?, revoked: Boolean) {
         boundSession = next
         val owner = transferSession
+        if (next == null && state.phase !is FileReceiveSession.Phase.Idle) {
+            // A ready or saving file belongs to the session that is now gone; it must not
+            // reopen File ready after a plain disconnect.
+            transferEnded = true
+        }
         if (owner != null && owner !== next) {
+            transferEnded = true
             val effect = state.onDisconnect(revoked = revoked)
             if (effect.deleteStaging) {
                 saveGuard.cancelActiveCopy()?.let { deleteFailedDestinationAsync(it, destinationOpened = true) }
@@ -154,7 +161,8 @@ internal class FileTransferHost(
         val verified = state.phase as? FileReceiveSession.Phase.Verified ?: return
         if (updateOwns(verified.offer.id)) return
         if (isForeground() && !activity.isFinishing && !activity.isDestroyed &&
-            savePromptDialog?.isShowing != true && saveFailureDialog?.isShowing != true
+            savePromptDialog?.isShowing != true && saveFailureDialog?.isShowing != true &&
+            sessionConnected()
         ) {
             showSavePromptDialog(verified.offer)
         }
@@ -353,6 +361,7 @@ internal class FileTransferHost(
         val offered = state.phase as? FileReceiveSession.Phase.Offered
         if (offered != null && offered.offer.id == offer.id) {
             transferSession = session
+            transferEnded = false
             scheduleTimeout()
             if (updateOwns(offer.id)) {
                 if (acceptsUpdate(session, offer)) acceptOffer(offer) else declineOffer(offer.id)
@@ -883,8 +892,17 @@ internal class FileTransferHost(
         saveFailureDialog = dialog
         dialog.setOnDismissListener {
             if (saveFailureDialog === dialog) saveFailureDialog = null
-            if (isForeground() && !activity.isFinishing && !activity.isDestroyed) showSavePromptDialog(offer)
+            if (sessionConnected() && isForeground() && !activity.isFinishing && !activity.isDestroyed) {
+                showSavePromptDialog(offer)
+            }
         }
+    }
+
+    /** Whether the transfer that owns the ready file still has a live bound session. */
+    private fun sessionConnected(): Boolean {
+        if (transferEnded) return false
+        val owner = transferSession ?: return true
+        return boundSession === owner && !owner.isEnded
     }
 
     private fun dismissSaveFailureDialog() {
