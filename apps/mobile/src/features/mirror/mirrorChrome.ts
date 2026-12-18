@@ -144,11 +144,16 @@ const GALAXY_INSET = 12;
 export const WINDOW_BUTTONS_INSET = 64;
 /** The session bar's trailing margin inside a window. */
 export const WINDOW_TRAILING_MARGIN = 12;
-/** The compact row's tighter gap and the name-less pill's 44 pt hit target. */
+/** The compact row's tighter gap. */
 const COMPACT_CHROME_GAP = 2;
-const COMPACT_PILL_FLOOR = 44;
 /** The display pill's fixed parts: padding, avatar, gaps and chevron. */
 export const MIRROR_BAR_PILL_FIXED = 2 * 8 + 28 + 2 * 6 + 12;
+/**
+ * The name-less compact pill as drawn: px-1.5 padding, the 24 pt avatar, the
+ * two gap-1 slots and the 12 pt chevron. It is wider than the 44 pt target, so
+ * the row must measure this, not the hit target.
+ */
+export const MIRROR_BAR_COMPACT_PILL = 2 * 6 + 24 + 2 * 4 + 12;
 /** The narrowest display name worth drawing. */
 export const MIRROR_BAR_NAME_MIN = 64;
 
@@ -275,8 +280,8 @@ export type MirrorTopBarRow = {
 /**
  * The row the top bar draws. The regular metrics keep the name; when it no
  * longer fits, the compact row tightens the gap and drops the name, but its
- * pill cannot shrink below the 44 pt hit target. If that row is still wider
- * than the bar, Input folds into More so Keyboard and More stay inside.
+ * pill is still the drawn 56 pt. If that row is wider than the bar, Input
+ * folds into More before Keyboard gives up its slot.
  */
 export function mirrorTopBarRow(options: {
   readonly width: number;
@@ -326,7 +331,7 @@ export function mirrorTopBarRow(options: {
     return (
       2 * options.inset +
       targets * options.round +
-      COMPACT_PILL_FLOOR +
+      MIRROR_BAR_COMPACT_PILL +
       (targets + 1) * COMPACT_CHROME_GAP
     );
   };
