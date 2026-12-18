@@ -317,6 +317,7 @@ const settings: HostSettings = {
 /** One choice row's props, shared by the base fixture and the conditional rows. */
 const scalingRow = {
   mode: "fit" as const,
+  scale: 1,
   fitLabel: "Fit screen",
   fillDisabled: false,
   enabled: true,

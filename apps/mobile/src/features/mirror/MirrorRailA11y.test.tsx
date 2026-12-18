@@ -380,6 +380,7 @@ test("the anchored menu rows announce title plus current value", async () => {
       input={{ mode: "directTouch", enabled: true, onChange: noop }}
       scaling={{
         mode: "fit",
+        scale: 1,
         fitLabel: "Fit screen",
         fillDisabled: false,
         enabled: true,
@@ -434,6 +435,7 @@ test("decorative rail and menu icons stay out of the accessibility tree", async 
         input={{ mode: "directTouch", enabled: true, onChange: noop }}
         scaling={{
           mode: "fit",
+          scale: 1,
           fitLabel: "Fit screen",
           fillDisabled: false,
           enabled: true,

@@ -27,7 +27,7 @@ One anchored panel, never a centered dialog. Every row shows its current value; 
 - **Input** — **Trackpad** (slide to move the Mac pointer, tap to click) or **Direct Touch** (tap where you point).
 - **Mac audio** / **Phone mic for Codex** — where offered, turn the Mac's audio into your phone or your phone's mic into a Codex input.
 - **Gather windows on Match** — pull the Mac's windows onto the display you're watching.
-- **Scaling** — **Fit** the whole picture inside its frame, **Fill screen**, or **Reset zoom**.
+- **Scaling** — **Fit** the whole picture inside its frame, **Fill screen**, or **Reset zoom**; the current zoom level is shown here.
 - **Split at fold** — on a folding phone bent like a laptop, split the layout at the crease or keep everything on one half.
 - **Quality**, **Frame rate**, **Resolution** — how sharp and how smooth the picture is. Frame rate is for screen shares; Auto lets the Mac decide.
 
