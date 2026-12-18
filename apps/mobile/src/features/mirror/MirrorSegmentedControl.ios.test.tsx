@@ -97,8 +97,9 @@ it("ignores every segment while the whole control is disabled", async () => {
     );
     const props = screen.props();
     expect(props.pointerEvents).toBe("none");
-    expect(props.disabledIndices).toEqual([0, 1]);
-    expect(props.style).toMatchObject({ opacity: 0.38 });
+    // The row's 0.38 wash is the only one: no segment is disabled natively.
+    expect(props.disabledIndices).toEqual([]);
+    expect(props.style).toEqual({ height: 32 });
     await act(() =>
       (props.onSelectionChange as (event: { nativeEvent: { index: number } }) => void)({
         nativeEvent: { index: 1 },

@@ -19,12 +19,10 @@ const NativeSegmentedControl = requireNativeView<
 >("T3NativeControls", "SegmentedControl");
 
 export function MirrorSegmentedControl(props: MirrorSegmentedControlProps) {
-  // UISegmentedControl disables per segment: a fully disabled control is
-  // every segment off, which also stops taps without a JS-only prop.
-  const disabledIndices =
-    props.disabled === true
-      ? props.labels.map((_, index) => index)
-      : [...(props.disabledIndices ?? [])];
+  // The row already washes a fully disabled control at 0.38; disabling every
+  // segment here would dim its labels a second time. Individual unavailable
+  // segments still go through setEnabled.
+  const disabledIndices = props.disabled === true ? [] : [...(props.disabledIndices ?? [])];
   return (
     <View>
       <NativeSegmentedControl
@@ -40,7 +38,7 @@ export function MirrorSegmentedControl(props: MirrorSegmentedControlProps) {
           if (nativeEvent.index < 0 || disabled.includes(nativeEvent.index)) return;
           props.onChange(nativeEvent.index);
         }}
-        style={{ height: 32, opacity: props.disabled === true ? 0.38 : 1 }}
+        style={{ height: 32 }}
       />
     </View>
   );

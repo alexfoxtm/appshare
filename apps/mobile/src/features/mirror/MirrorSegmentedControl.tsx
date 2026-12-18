@@ -47,6 +47,7 @@ export function MirrorSegmentedControl(
                     ? "basis-[45%] grow"
                     : "basis-[30%] grow",
               on ? "bg-white/[0.16]" : off ? "" : "active:bg-white/10",
+              off && props.disabled !== true ? "opacity-[0.38]" : "",
             ].join(" ")}
           >
             <AppText

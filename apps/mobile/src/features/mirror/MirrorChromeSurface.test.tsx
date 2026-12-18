@@ -1182,6 +1182,37 @@ test("a disabled choice dims the control but keeps its reason readable", async (
   }
 });
 
+test("a single disabled choice keeps its own wash while the row stays active", async () => {
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorMenuPanel rect={{ x: 98, y: 92, width: 280, height: 300 }}>
+        <MirrorMenuChoiceRow
+          icon="arrow.up.left.and.arrow.down.right"
+          title="Scaling"
+          choices={[
+            { value: "fit", label: "Fit screen" },
+            { value: "fill", label: "Fill screen", disabled: true },
+          ]}
+          selected="fit"
+          onSelect={() => {}}
+        />
+      </MirrorMenuPanel>,
+    );
+    const group = screen.container.querySelector('[role="radiogroup"]')!;
+    const segment = (label: string) =>
+      [...group.querySelectorAll('button[role="radio"]')].find(
+        (candidate) => candidate.getAttribute("aria-label") === label,
+      )!;
+    // Only the unavailable segment is washed; the row itself is not.
+    expect(screen.cls(segment("Fill screen"))).toContain("opacity-[0.38]");
+    expect(screen.cls(segment("Fit screen"))).not.toContain("opacity-[0.38]");
+    expect(effectiveOpacity(segment("Fill screen"))).toBeCloseTo(0.38);
+  } finally {
+    await screen.dispose();
+  }
+});
+
 test("a short window keeps every root row reachable in a bounded scroll with Back pinned", async () => {
   // A 360 pt window with zero insets leaves a 280 pt panel bound while six
   // 48 pt root rows already need 288 before padding: the rows must scroll
