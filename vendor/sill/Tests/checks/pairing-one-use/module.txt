@@ -1,0 +1,6 @@
+flags: -package-name sill
+Sources/StreamProtocol/*.swift
+Sources/SillHost/AddressList.swift
+Sources/SillHost/PairingWindow.swift
+Sources/SillHost/OriginPolicy.swift
+Sources/SillHost/DoorPolicy.swift

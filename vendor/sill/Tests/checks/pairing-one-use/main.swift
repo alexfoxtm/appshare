@@ -44,6 +44,7 @@ check("a wrong QR proof does not spend the code",
         == .reject(triesLeft: 4))
 let first = window.tryProof(method: "qr", proof: proof(secret), fpDevice: fpDev, fpMac: fpMac, source: "b", now: 112)
 check("the first valid QR proof is accepted", accepted(first))
+check("an accepted QR proof closes the window as used", !window.isOpen && window.closeReason == .used)
 check("a second proof while that window is closed does not pair",
       window.tryProof(method: "qr", proof: proof(secret), fpDevice: fpDev, fpMac: fpMac, source: "c", now: 118)
         == .closed(.used))
@@ -111,8 +112,18 @@ typed.open(secret: other, code: "161803", now: 400, requestedBy: nil)
 for i in 0..<5 {
     _ = challenged(typed.beginCode(start("161803").message, fpDevice: fpDev, fpMac: fpMac, source: "m\(i)", now: 401 + Double(i) * 20))!
 }
+check("a sixth start after five tries is stopped",
+      { if case .closed(.stopped) = typed.beginCode(start("161803").message, fpDevice: fpDev, fpMac: fpMac, source: "sixth", now: 500) { return true }; return false }())
 typed.abandonCode()
 check("five starts without a completion stop the window", typed.closeReason == .stopped)
+
+var unanswered = PairingWindow()
+unanswered.open(secret: other, code: "161803", now: 400, requestedBy: nil)
+for i in 0..<5 {
+    _ = challenged(unanswered.beginCode(start("161803").message, fpDevice: fpDev, fpMac: fpMac, source: "u\(i)", now: 401 + Double(i) * 20))!
+}
+unanswered.abandonCode()
+check("abandoning the fifth unanswered start stops the window", unanswered.closeReason == .stopped)
 
 // The relay: it terminates TLS, so the device sees its key as the Mac's and the Mac sees its key
 // as the device's. The two sides derive different groups and keys; neither proof checks.
@@ -161,6 +172,9 @@ check("a replaced request or a yes after its deadline changes no vote",
                                      expiresAt: deadline, now: deadline.addingTimeInterval(-1)) == nil
       && PairingComparisonVotes.macVote(accept: true, requestID: requestID, currentRequestID: requestID,
                                         expiresAt: deadline, now: deadline) == nil)
+check("a no after the row's deadline still settles the live request",
+      PairingComparisonVotes.macVote(accept: false, requestID: requestID, currentRequestID: requestID,
+                                     expiresAt: deadline, now: deadline.addingTimeInterval(1)) == false)
 
 print(failures == 0 ? "ALL PASS (\(checks) checks)" : "\(failures) FAILED of \(checks)")
 exit(Int32(min(failures, 100)))
