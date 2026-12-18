@@ -12616,11 +12616,17 @@ extension StreamCoordinator {
                                      keepingRecipient: recovery.keepConnection,
                                      preserveOnScreenLock: recovery.preserveOnScreenLock)
                 if recovery.keepConnection {
-                    let again = share.publication.singleWindowID != nil ? "window" : "app"
-                    // End the watch with the kept connection, not after it: its next tick would
-                    // reset the viewer mode and cancel the connection this note invites a pick on.
-                    self.resetViewerMode(id, note: "The Mac couldn’t restart screen capture. Choose the \(again) again to retry.",
-                                         keepingConnection: true)
+                    if share.publication.singleWindowID != nil {
+                        // End the watch with the kept connection, not after it: its next tick would
+                        // reset the viewer mode and cancel the connection this note invites a pick on.
+                        self.resetViewerMode(id, note: "The Mac couldn’t restart screen capture. Choose the window again to retry.",
+                                             keepingConnection: true)
+                        self.note("The Mac couldn’t restart screen capture. Choose the window again to retry.",
+                                  owner: .picker(id))
+                    } else {
+                        // An app share keeps its Windows selection and its own note.
+                        self.note("The Mac couldn’t restart screen capture. Choose the app again to retry.", owner: .picker(id))
+                    }
                     self.publishPicker(id)
                 }
             } else if self.scopedShare == nil, !self.switching {

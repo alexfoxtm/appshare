@@ -410,6 +410,17 @@ check(retryEnd?.contains("resetViewerMode(id, note:") == true
         && retryEnd?.contains("keepingConnection: true") == true
         && retryEnd?.contains("self.publishPicker(id)") == true,
       "retry exhaustion ends the watch but keeps the connection, its note and the list that carries it")
+let exhaustion = section(retryEnd, from: "if recovery.keepConnection {", to: "} else if self.scopedShare == nil")
+let singleExhaustion = section(exhaustion, from: "if share.publication.singleWindowID != nil {", to: "} else {")
+let appExhaustion = section(exhaustion, from: "} else {", to: "}\n                    self.publishPicker(id)")
+check(singleExhaustion?.contains("self.resetViewerMode(id, note: \"The Mac couldn’t restart screen capture. Choose the window again to retry.\",") == true
+        && singleExhaustion?.contains("keepingConnection: true") == true
+        && singleExhaustion?.contains("self.note(\"The Mac couldn’t restart screen capture. Choose the window again to retry.\",") == true,
+      "retry exhaustion resets only a single window, keeps its connection and replaces the reconnecting note")
+check(appExhaustion?.contains("self.note(\"The Mac couldn’t restart screen capture. Choose the app again to retry.\", owner: .picker(id))") == true
+        && appExhaustion?.contains("resetViewerMode") == false
+        && appExhaustion?.contains("Reconnecting the shared window") == false,
+      "an app share at retry exhaustion keeps Windows selected and uses the app note, not the reconnecting note")
 let resetMode = body(coordinator, from: "private func resetViewerMode(",
                      to: "private func resetViewerModes()")
 check(resetMode?.contains("keepingSingleWindowPicker: keepingConnection && single") == true,
@@ -449,6 +460,21 @@ check(ended.isDedicated, "a plain reset keeps the socket to its one flow")
 check(ended.offer([.windows], at: 2).singleWindow == nil, "and offers no window again")
 check(ended.begin(ViewerModeRequest(generation: ended.offerGeneration, mode: .windows, singleWindow: 2),
                   at: 2) == nil, "so no second choice is accepted on it")
+
+// An app share's session is not reset at retry exhaustion: its Windows selection stays live.
+let appSession = HostViewerModeSession()
+let appOffer = appSession.offer([.windows, .mirror], at: 3)
+let appSelection = appSession.begin(ViewerModeRequest(generation: appOffer.generation, mode: .windows), at: 3)
+check(appSelection?.mode == .windows && appSession.activate(appSelection!) && appSession.activeMode == .windows,
+      "an app share has Windows selected")
+_ = appSession.offer([.windows, .mirror], at: 4)
+check(appSession.selected == appSelection && appSession.activeMode == .windows,
+      "a published list without the retry reset keeps the app share's Windows selection")
+let resetApp = HostViewerModeSession()
+let resetOffer = resetApp.offer([.windows, .mirror], at: 3)
+_ = resetApp.begin(ViewerModeRequest(generation: resetOffer.generation, mode: .windows), at: 3)
+resetApp.reset(note: "The Mac couldn’t restart screen capture. Choose the app again to retry.")
+check(resetApp.selected == nil, "the retry reset would clear an app share's Windows selection")
 
 let returnSource = body(coordinator, from: "private func resumeScopedShareFromBackground(",
                         to: "private func cancelBackgroundHold(")
