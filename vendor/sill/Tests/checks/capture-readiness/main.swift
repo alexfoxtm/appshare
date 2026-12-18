@@ -39,6 +39,22 @@ expect(g.verdict == .ready(eligibleWindows: 0) && g.verdict.accessGranted, "read
 expect(g.verdict.title == "No windows to share" && g.verdict.detail != nil, "ready(0) says why")
 expect(g.verdict.deviceNote == nil, "no device note when access is granted")
 
+// A probe with no eligible count (requalifyCapture and the background reverify call runCaptureProbe
+// and stop there) is access granted, never "no windows": only setEligible(0) says No Shareable Window.
+g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
+expect(g.finishProbe(.content(windows: 12), token: t, explicit: true, now: 0), "uncounted probe accepted")
+expect(g.verdict == .ready(eligibleWindows: nil), "an uncounted probe keeps its count unknown")
+expect(g.verdict.accessGranted, "an uncounted ready grants access")
+expect(g.verdict.title == "Access granted" && g.verdict.detail == nil, "an uncounted ready reads Access granted")
+expect(g.verdict.deviceNote == nil, "no device note for an uncounted ready")
+expect(StatusPanelReadiness(capture: g.verdict) == .ready, "the panel shows Ready to Share for an uncounted ready")
+expect(StatusPanelReadiness(capture: g.verdict) != .noWindows, "an uncounted ready is never No Shareable Window")
+expect(StatusPanelReadiness(capture: g.current(preflight: true, now: 0)) == .ready, "still Ready to Share when current is fresh")
+g.setEligible(0, token: t)
+expect(g.verdict == .ready(eligibleWindows: 0), "the catalog filter's count lands")
+expect(StatusPanelReadiness(capture: g.verdict) == .noWindows && g.verdict.title == "No windows to share",
+       "only a counted 0 from the catalog filter says No Shareable Window")
+
 // A successful query containing zero raw windows proves neither capture nor an OS permission denial.
 g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
 g.finishProbe(.content(windows: 0), token: t, explicit: true, now: 0)
@@ -99,7 +115,7 @@ g.setEligible(5, token: t)
 expect(g.verdict == .unchecked, "a late eligible count changes nothing")
 let fresh = g.beginProbe(explicit: true); g.finishProbe(.content(windows: 2), token: fresh, explicit: true, now: 3)
 g.setEligible(5, token: t)
-expect(g.verdict == .ready(eligibleWindows: 0), "an old probe's count never lands on a newer ready")
+expect(g.verdict == .ready(eligibleWindows: nil), "an old probe's count never lands on a newer ready")
 
 // A stream that stopped with userDeclined.
 g = CaptureAccessGate(); t = g.beginProbe(explicit: true)

@@ -21,9 +21,10 @@ package enum CaptureReadiness: Equatable, Sendable {
     case unchecked
     /// An explicit live query is in flight.
     case checking
-    /// macOS listed windows to AppShare. `eligibleWindows` is how many of them can be shared now;
-    /// 0 means access is fine but no window qualifies.
-    case ready(eligibleWindows: Int)
+    /// macOS listed windows to AppShare. `eligibleWindows` is how many of them can be shared now,
+    /// or nil while a probe has not been counted against the catalog filter; 0 means access is fine
+    /// but no window qualifies.
+    case ready(eligibleWindows: Int?)
     /// ScreenCaptureKit explicitly refused permission.
     case denied
     /// No answer that can be trusted either way.
@@ -36,7 +37,7 @@ package enum CaptureReadiness: Equatable, Sendable {
         switch self {
         case .unchecked: return "Not checked"
         case .checking: return "Checking…"
-        case .ready(let n): return n > 0 ? "Access granted" : "No windows to share"
+        case .ready(let n): return n == 0 ? "No windows to share" : "Access granted"
         case .denied: return "Screen Recording off"
         case .unavailable(.locked): return "Mac locked"
         case .unavailable: return "Couldn’t check access"
@@ -51,7 +52,7 @@ package enum CaptureReadiness: Equatable, Sendable {
         case .checking:
             return nil
         case .ready(let n):
-            return n > 0 ? nil : "Screen Recording works, but no window can be shared now. Open or show a window, then click Refresh."
+            return n == 0 ? "Screen Recording works, but no window can be shared now. Open or show a window, then click Refresh." : nil
         case .denied:
             return "macOS refused screen capture for AppShare. Turn on AppShare in System Settings › Privacy & Security › Screen & System Audio Recording, then quit and reopen AppShare."
         case .unavailable(.emptyCatalog):
@@ -188,7 +189,8 @@ package struct CaptureAccessGate: Sendable {
         inFlight = nil
         switch outcome {
         case .content(let count):
-            verdict = count > 0 ? .ready(eligibleWindows: 0) : .unavailable(.emptyCatalog)
+            // A probe only proves macOS listed windows; the catalog filter supplies the eligible count.
+            verdict = count > 0 ? .ready(eligibleWindows: nil) : .unavailable(.emptyCatalog)
             verdictAt = now
         case .refused:
             verdict = .denied
