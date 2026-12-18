@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
+vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
+
 const files = new Map<string, string>();
 
 vi.mock("expo-file-system", () => {
@@ -57,6 +59,7 @@ import {
   classifyIncomingShare,
   type IncomingShareDraft,
 } from "./incoming-share-model";
+import { receiveIncomingShare } from "./incoming-share-intake";
 import { loadIncomingShareDrafts, saveIncomingShare } from "./incoming-share-storage";
 
 const draft = (over: Partial<IncomingShareDraft>): IncomingShareDraft => ({
@@ -113,5 +116,43 @@ describe("refused incoming share", () => {
     if (refused.status === "refused") expect(refused.reason).toContain("a.bin");
     expect(files).toEqual(snapshot);
     expect((await loadIncomingShareDrafts()).map((saved) => saved.id)).toEqual(["previous"]);
+  });
+
+  const fileShare = (): Parameters<typeof receiveIncomingShare>[0] =>
+    ({
+      payloads: [{ shareType: "file", value: "file:///tmp/big.zip", mimeType: "application/zip" }],
+      resolvedPayloads: [],
+      fileReader: {
+        readBase64: async () => "",
+        removeOwnedFile: async () => {},
+        readSize: async () => 1024,
+        persistFile: async (uri: string) => uri,
+      },
+      id: "filtered",
+      createdAt: "2026-01-03T00:00:00.000Z",
+      serverConfig: { environment: { capabilities: {} } },
+    }) as never;
+
+  it("shows the reason when every file is filtered out for the server", async () => {
+    files.clear();
+    const showRefusal = vi.fn();
+    const result = await receiveIncomingShare({ ...fileShare(), showRefusal });
+    expect(result.status).toBe("refused");
+    expect(showRefusal).toHaveBeenCalledTimes(1);
+    expect(showRefusal.mock.calls[0]![0]).toContain("does not support files");
+    expect(files.size).toBe(0);
+  });
+
+  it("waits instead of refusing while the server config is unknown", async () => {
+    const showRefusal = vi.fn();
+    const result = await receiveIncomingShare({ ...fileShare(), serverConfig: null, showRefusal });
+    expect(result.status).toBe("pending");
+    expect(showRefusal).not.toHaveBeenCalled();
+  });
+
+  it("puts the refusal on screen through the dialog by default", async () => {
+    const Dialog = await import("../../components/ui/Dialog");
+    await receiveIncomingShare(fileShare());
+    expect(Dialog.alert).toHaveBeenCalledWith(expect.any(String), expect.stringContaining("files"));
   });
 });
