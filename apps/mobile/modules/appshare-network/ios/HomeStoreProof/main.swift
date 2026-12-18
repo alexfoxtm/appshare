@@ -51,6 +51,19 @@ func rejects(_ name: String, _ data: Data) {
     }
 }
 
+// MARK: - The keychain group gate stays strict
+
+// The unsigned home release ships the concrete team group; a bare bundle ID
+// must still fail closed, as must another bundle or a missing group.
+check("policy-accepts-concrete-team-group",
+      HomePolicy.accepts(bundleIdentifier: "dev.appshare.ipad", group: "5H4D7574Z4.dev.appshare.ipad"))
+check("policy-rejects-bare-bundle-group",
+      !HomePolicy.accepts(bundleIdentifier: "dev.appshare.ipad", group: "dev.appshare.ipad"))
+check("policy-rejects-other-bundle",
+      !HomePolicy.accepts(bundleIdentifier: "dev.appshare.ipad.dev", group: "5H4D7574Z4.dev.appshare.ipad.dev"))
+check("policy-rejects-missing-group",
+      !HomePolicy.accepts(bundleIdentifier: "dev.appshare.ipad", group: nil))
+
 // MARK: - A damaged file is refused, never read as empty
 
 rejects("damaged-not-json", Data("not json".utf8))

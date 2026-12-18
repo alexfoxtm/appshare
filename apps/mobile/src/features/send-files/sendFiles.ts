@@ -266,6 +266,7 @@ function isRefusal(stop: SendStop): boolean {
     stop === "no-room" ||
     stop === "cant-save" ||
     stop === "busy" ||
+    stop === "rate-limited" ||
     stop === "stopped-on-mac"
   );
 }
@@ -518,6 +519,8 @@ function stopSentence(stop: SendStop, macName: string): string {
       return m(msg`${{ macName }} can't save to the chosen folder.`);
     case "busy":
       return m(msg`${{ macName }} is receiving another file. Try again when it's done.`);
+    case "rate-limited":
+      return m(msg`${{ macName }} is receiving files too quickly. Wait a moment, then try again.`);
     case "background":
       return m(msg`Sending stopped when you left AppShare.`);
   }

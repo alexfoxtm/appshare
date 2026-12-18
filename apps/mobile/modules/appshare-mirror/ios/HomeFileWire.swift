@@ -59,6 +59,7 @@ enum HomeFilesStop: String, Equatable {
   case noRoom = "no-room"
   case cantSave = "cant-save"
   case busy, background
+  case rateLimited = "rate-limited"
 }
 
 /// The exact kind 23 Hello of a files-only link: the four ordinary values,

@@ -1,12 +1,13 @@
 import { msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { useState } from "react";
-import { Platform, Pressable, useWindowDimensions, View } from "react-native";
+import { Pressable, useWindowDimensions, View } from "react-native";
 import { ScopedTheme, ScopedVariables } from "uniwind";
 
 import { AppText as Text } from "../../../../components/ui/AppText";
 import { ListChoiceRow as SettingsChoiceRow } from "../../../../components/ui/ListChoiceRow";
 import type { MobileThemeAppearance, MobileThemeMode } from "../../../../lib/mobileTheme";
 import { cn } from "../../../../lib/cn";
+import { MOBILE_LIST_TEXT_COLUMN } from "../../../../lib/designTokens";
 import { DEFAULT_MOBILE_THEME_ID } from "../../../../lib/mobileTheme";
 import { SettingsSection } from "../../components/SettingsSection";
 import { useAppearancePreferences } from "../AppearancePreferencesProvider";
@@ -116,11 +117,8 @@ function SectionLabel({ children }: { readonly children: string }) {
   return (
     <Text
       accessibilityRole="header"
-      className={
-        Platform.OS === "android"
-          ? "px-4 text-sm font-t3-medium text-foreground-muted"
-          : "px-2 text-sm font-t3-medium text-foreground-muted"
-      }
+      className="text-sm font-t3-medium text-foreground-muted"
+      style={MOBILE_LIST_TEXT_COLUMN.style}
     >
       {children}
     </Text>
