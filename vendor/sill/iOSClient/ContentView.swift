@@ -82,7 +82,20 @@ private struct ViewerModeChooser: View {
     }
 
     private var header: some View {
-        HStack(alignment: .top, spacing: AppShareDesign.Space.sm) {
+        let windowButtonsInset: CGFloat = {
+            // iPadOS draws its window buttons over custom chrome only while the window does not
+            // cover the screen (iOS 26 and later). Keep the heading clear of them on every
+            // windowed width; the mode cards below keep their ordinary gutter.
+            guard #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad else { return 0 }
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let scene = scenes.first { $0.activationState == .foregroundActive && $0.keyWindow != nil }
+                ?? scenes.first { $0.keyWindow != nil }
+            guard let window = scene?.keyWindow, let screen = window.windowScene?.screen else { return 0 }
+            let frame = window.convert(window.bounds, to: screen.coordinateSpace)
+            guard !FullScreenPolicy.offered(window: frame, screen: screen.bounds) else { return 0 }
+            return max(0, ScopedHeaderLayout.windowButtonsInset - gutter)
+        }()
+        return HStack(alignment: .top, spacing: AppShareDesign.Space.sm) {
             VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
                 Text(current == nil ? "Choose a view" : "Change view").font(.largeTitle.bold())
                     .accessibilityAddTraits(.isHeader)
@@ -104,6 +117,7 @@ private struct ViewerModeChooser: View {
             .menuIndicator(.hidden)
             .accessibilityLabel("View layout")
         }
+        .padding(.leading, windowButtonsInset)
     }
 
     @ViewBuilder private func tileBody(_ layout: ViewerModeTiles) -> some View {
@@ -2752,7 +2766,20 @@ struct ConnectScreen: View {
     #endif
 
     private func column(_ layout: ConnectLayout) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
+        let windowButtonsInset: CGFloat = {
+            // The heading clears a windowed iPad's system window buttons; the rows, tiles and
+            // cards stay anchored at layout.columnX where they already are. Full screen's centred
+            // column is already clear, so nothing moves there.
+            guard #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad else { return 0 }
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let scene = scenes.first { $0.activationState == .foregroundActive && $0.keyWindow != nil }
+                ?? scenes.first { $0.keyWindow != nil }
+            guard let window = scene?.keyWindow, let screen = window.windowScene?.screen else { return 0 }
+            let frame = window.convert(window.bounds, to: screen.coordinateSpace)
+            guard !FullScreenPolicy.offered(window: frame, screen: screen.bounds) else { return 0 }
+            return max(0, ScopedHeaderLayout.windowButtonsInset - layout.columnX)
+        }()
+        return VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(title)
                     .font(.largeTitle.weight(.bold))
@@ -2774,6 +2801,7 @@ struct ConnectScreen: View {
                     .accessibilityLabel(showsTiles ? "Show as list" : "Show as tiles")
                 }
             }
+            .padding(.leading, windowButtonsInset)
 
             if let link = client.pendingLink {
                 LinkConfirmation(link: link, pair: {
