@@ -615,6 +615,9 @@ private class MirrorLiveSocket(
         MirrorWireKind.FRAME.value -> MirrorWireKind.FRAME.takeIf { channel == MirrorLiveChannel.MIRROR }
         MirrorWireKind.WINDOW_ARTWORK.value ->
           MirrorWireKind.WINDOW_ARTWORK.takeIf { channel == MirrorLiveChannel.MIRROR }
+        // The Mac's cursor image: a hardware pointer over the picture draws it.
+        MirrorWireKind.CURSOR_SHAPE.value ->
+          MirrorWireKind.CURSOR_SHAPE.takeIf { channel == MirrorLiveChannel.MIRROR }
         // The installed catalog and one open answer; the session validates both.
         MirrorWireKind.WINDOW_PICKER.value ->
           MirrorWireKind.WINDOW_PICKER.takeIf { channel == MirrorLiveChannel.MIRROR }

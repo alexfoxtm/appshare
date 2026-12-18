@@ -268,12 +268,13 @@ test("the rail keeps its exact item set and order per device grammar", async () 
       node: (
         <MirrorSystemBar {...railActions} shown keyboard={fullKeyboard} inputMode={fullInputMode} />
       ),
-      // Disconnect leads at the top, the session actions follow, More is last.
+      // Disconnect leads at the top, the session actions follow, then Keyboard
+      // and More close the rail at the foot (#399's one shared order).
       expected: [
         "Disconnect",
         "Open display options",
-        "Show keyboard",
         "Switch to Trackpad",
+        "Show keyboard",
         "More options",
       ],
     },
@@ -322,12 +323,13 @@ test("the Match offer joins the system bar only when the stage offers it", async
   );
   try {
     // Right after Display: the offer shares that display, it is not a mode.
+    // Keyboard and More stay at the foot (#399's one shared order).
     expect(withMatch.labels()).toEqual([
       "Disconnect",
       "Open display options",
       "Match this device",
-      "Show keyboard",
       "Switch to Trackpad",
+      "Show keyboard",
       "More options",
     ]);
     await act(async () => withMatch.button("Match this device")!.click());

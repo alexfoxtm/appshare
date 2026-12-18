@@ -176,6 +176,7 @@ import {
 import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
 import { useMirrorKeepAwake } from "./mirrorKeepAwake";
+import type { MirrorRouteInactive } from "./mirrorPresence";
 import { mirrorFillBounds, mirrorGeometryKey, mirrorPictureRect } from "./mirrorImmersive.ts";
 import { mirrorInsetSources, resolveMirrorInsetPlan } from "./mirrorInsets.ts";
 import { useMirrorImmersiveStatusBar, useMirrorInsetHold } from "./useMirrorImmersive";
@@ -324,7 +325,7 @@ export function MirrorStage(props: {
    */
   readonly foreground: boolean;
   readonly isRouteActive: () => boolean;
-  readonly subscribeToRouteInactive: (retire: () => void) => () => void;
+  readonly subscribeToRouteInactive: (retire: (reason: MirrorRouteInactive) => void) => () => void;
   readonly onClose: () => void;
   /**
    * Owner-bound Spaces handoff. Absent in this lane: no native input is

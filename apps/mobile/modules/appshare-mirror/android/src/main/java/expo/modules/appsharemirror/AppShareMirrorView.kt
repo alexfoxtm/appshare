@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
@@ -239,6 +241,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var imeInsetVisible = false
   /** True only while this view's surface actually shows the session's picture. */
   private var pictureShown = false
+  /** True while a hardware pointer hovers inside the Mac picture. */
+  private var pointerInFrame = false
+  /** The Mac's cursor as a platform icon; null before one arrives. */
+  private var cursorIcon: PointerIcon? = null
+  /** The shape [cursorIcon] was built from, so a repeat is not decoded again. */
+  private var cursorShape: MirrorCursorShape? = null
+  private var installedCursorShape: ((MirrorCursorShape?) -> Unit)? = null
 
   // Touchpad mode (relative pointer): the pure interpreter owns the cursor
   // and the button bookkeeping; this view owns the hold timer and the lease.
@@ -355,6 +364,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val inputMode: (String) -> Unit = { mode -> applyInputMode(mode) }
     installedInputMode = inputMode
     session.onControlInputMode = inputMode
+    val cursor: (MirrorCursorShape?) -> Unit = { shape -> applyCursorShape(shape) }
+    installedCursorShape = cursor
+    session.onCursorShape = cursor
+    applyCursorShape(session.cursorShape)
     // A re-attach with unchanged bounds runs no layout: consume here what
     // the layout pass would, emitting at most once.
     deliverForLayout(paneChanged = false)
@@ -395,6 +408,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (session.onControlKeyboard === installedKeyboard) session.onControlKeyboard = null
     if (session.controlKeyLease === installedControlKey) session.controlKeyLease = null
     if (session.onControlInputMode === installedInputMode) session.onControlInputMode = null
+    if (session.onCursorShape === installedCursorShape) session.onCursorShape = null
     installedFirstFrame = null
     installedSizeChanged = null
     installedShareEnded = null
@@ -402,6 +416,11 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     installedKeyboard = null
     installedControlKey = null
     installedInputMode = null
+    installedCursorShape = null
+    pointerInFrame = false
+    pointerIcon = null
+    cursorIcon = null
+    cursorShape = null
   }
 
   override fun dispatchDraw(canvas: Canvas) {
@@ -736,6 +755,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     surfaceController?.showPicture(false)
     pictureShown = false
     picture = null
+    pointerInFrame = false
+    pointerIcon = null
     zoom = MirrorGeometry.MIN_ZOOM
     base = MirrorBaseScale.FIT
     pan = MirrorGeometry.Point.ZERO
@@ -2419,26 +2440,93 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private fun MotionEvent.isHardwarePointer() =
     isFromSource(InputDevice.SOURCE_MOUSE) || isFromSource(InputDevice.SOURCE_TOUCHPAD)
 
+  /**
+   * Whether a hardware pointer is over the Mac picture this view draws: the
+   * one rule the pointer icon and its hover tracking share.
+   */
+  private fun pointerOverPicture(event: MotionEvent, index: Int): Boolean {
+    val picture = picture ?: return false
+    if (densityChanged || canStartTrackpad) return false
+    if (currentLease()?.picture?.window != null) return false
+    val raw = MirrorGeometry.frameFraction(pointerIndex(event, index), pane, picture, zoom, pan)
+    return raw != null && MirrorGeometry.isInsideFrame(raw)
+  }
+
   override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
-    val picture = picture
-    if (event.isHardwarePointer() && !densityChanged && picture != null && !canStartTrackpad &&
-      currentLease()?.let { it.picture.window == null } == true
-    ) {
-      val raw = MirrorGeometry.frameFraction(this.pointerIndex(event, pointerIndex), pane, picture, zoom, pan)
-      if (raw != null && MirrorGeometry.isInsideFrame(raw)) {
-        return PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
-      }
+    if (event.isHardwarePointer() && pointerOverPicture(event, pointerIndex)) {
+      // No shape yet: hide the system pointer, as before the Mac streamed one.
+      return cursorIcon ?: PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
     }
     return super.onResolvePointerIcon(event, pointerIndex)
   }
 
   override fun onHoverEvent(event: MotionEvent): Boolean {
     if (!event.isHardwarePointer()) return super.onHoverEvent(event)
+    val inFrame = event.actionMasked != MotionEvent.ACTION_HOVER_EXIT && pointerOverPicture(event, 0)
+    if (inFrame != pointerInFrame) {
+      pointerInFrame = inFrame
+      pointerIcon = if (inFrame) {
+        cursorIcon ?: PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
+      } else {
+        null
+      }
+    }
     if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT || event.buttonState != 0) {
       hardware.cancel()
       return super.onHoverEvent(event)
     }
     return hardwareSample(event) || super.onHoverEvent(event)
+  }
+
+  /**
+   * The Mac's cursor shape changed (kind 14): build its platform icon once.
+   * A blob the bitmap decoder cannot use keeps the last icon.
+   */
+  private fun applyCursorShape(shape: MirrorCursorShape?) {
+    if (shape === cursorShape) return
+    if (shape == null) {
+      cursorShape = null
+      cursorIcon = null
+    } else {
+      val icon = buildPointerIcon(shape) ?: return
+      cursorShape = shape
+      cursorIcon = icon
+      Log.i(TAG, "cursorShape applied ${shape.width.toInt()}x${shape.height.toInt()}")
+    }
+    // A shape change with a still pointer has no hover event to wait for.
+    if (pointerInFrame) {
+      pointerIcon = cursorIcon ?: PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
+    }
+  }
+
+  /** One PNG to an icon whose hotspot is in bitmap pixels, not Mac points. */
+  private fun buildPointerIcon(shape: MirrorCursorShape): PointerIcon? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(shape.png, 0, shape.png.size, bounds)
+    if (bounds.outWidth !in 1..MirrorCursorShape.MAX_BITMAP_PX ||
+      bounds.outHeight !in 1..MirrorCursorShape.MAX_BITMAP_PX
+    ) {
+      Log.i(TAG, "cursorShape kept: bitmap ${bounds.outWidth}x${bounds.outHeight}")
+      return null
+    }
+    val bitmap: Bitmap = BitmapFactory.decodeByteArray(
+      shape.png, 0, shape.png.size,
+      BitmapFactory.Options().apply {
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+        inScaled = false
+        inSampleSize = 1
+      },
+    ) ?: run {
+      Log.i(TAG, "cursorShape kept: unreadable png")
+      return null
+    }
+    val (hotX, hotY) = shape.hotspotInPixels(bitmap.width, bitmap.height)
+    return try {
+      PointerIcon.create(bitmap, hotX, hotY)
+    } catch (_: IllegalArgumentException) {
+      Log.i(TAG, "cursorShape kept: hotspot $hotX,$hotY outside ${bitmap.width}x${bitmap.height}")
+      null
+    }
   }
 
   override fun onGenericMotionEvent(event: MotionEvent): Boolean {

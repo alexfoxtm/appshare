@@ -130,7 +130,7 @@ canonical_probe() {
 
 is_session_probe() {
   case "$1" in
-    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe|MirrorWindowTitleProbe|HomeFileProbe) return 0 ;;
+    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe|MirrorWindowTitleProbe|MirrorCursorProbe|HomeFileProbe) return 0 ;;
   esac
   return 1
 }
@@ -272,13 +272,17 @@ probe_sources() {
     MirrorTrackpadProbe)
       printf '%s\n' MirrorGeometry.swift MirrorInputMode.swift
       ;;
+    MirrorCursorShapeProbe)
+      printf '%s\n' MirrorControlConsent.swift MirrorSpaces.swift MirrorTransport.swift \
+        MirrorPicturePolicy.swift MirrorGeometry.swift
+      ;;
     MirrorSpacesProbe)
       printf '%s\n' MirrorSpaces.swift
       ;;
     MirrorTouchFeedbackProbe)
       printf '%s\n' MirrorGeometry.swift MirrorTouchFeedback.swift
       ;;
-    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe|MirrorWindowTitleProbe)
+    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe|MirrorWindowTitleProbe|MirrorCursorProbe)
       session_sources
       ;;
     HomeFileProbe)

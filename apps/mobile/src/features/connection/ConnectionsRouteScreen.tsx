@@ -19,7 +19,7 @@ import type { RootStackParamList } from "../../Stack";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
-import { Toolbar } from "../../components/ui/Toolbar";
+import { DuoRail } from "../../components/ui/DuoRail";
 import { home } from "../../connection/homePairing";
 import { canScanPairingCode } from "../../connection/pairing-command";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
@@ -424,39 +424,37 @@ export function ConnectionsRouteScreen({
             title: tabTitle,
           }}
         />
-        <Toolbar placement="right">
-          <Toolbar.Button
-            icon={searchOpen ? "xmark" : "magnifyingglass"}
-            accessibilityLabel={searchOpen ? gt`Clear search` : gt`Search`}
-            onPress={toggleSearch}
-            visibilityPriority="high"
-          />
-          {offerPairing ? (
-            <Toolbar.Button
-              icon="plus"
-              accessibilityLabel={gt`Add Mac`}
-              onPress={openPairing}
-              visibilityPriority="high"
-            />
-          ) : null}
-          <Toolbar.Button
-            icon={layoutIcon}
-            accessibilityLabel={layoutLabel}
-            onPress={() => toggleLayout()}
-          />
-          <Toolbar.Button
-            icon="point.3.connected.trianglepath.dotted"
-            accessibilityLabel={gt`AppShare Network`}
-            onPress={openNetwork}
-            visibilityPriority="low"
-          />
-          <Toolbar.Button
-            icon="person.crop.circle"
-            accessibilityLabel={gt`Settings`}
-            onPress={() => navigation.navigate("SettingsAppearance")}
-            visibilityPriority="low"
-          />
-        </Toolbar>
+        <DuoRail
+          actions={[
+            {
+              icon: searchOpen ? "xmark" : "magnifyingglass",
+              label: searchOpen ? gt`Clear search` : gt`Search`,
+              onPress: toggleSearch,
+              visibilityPriority: "high",
+            },
+            offerPairing
+              ? {
+                  icon: "plus",
+                  label: gt`Add Mac`,
+                  onPress: openPairing,
+                  visibilityPriority: "high",
+                }
+              : null,
+            { icon: layoutIcon, label: layoutLabel, onPress: () => toggleLayout() },
+            {
+              icon: "point.3.connected.trianglepath.dotted",
+              label: gt`AppShare Network`,
+              onPress: openNetwork,
+              visibilityPriority: "low",
+            },
+            {
+              icon: "person.crop.circle",
+              label: gt`Settings`,
+              onPress: () => navigation.navigate("SettingsAppearance"),
+              visibilityPriority: "low",
+            },
+          ]}
+        />
         <ConnectionsSystemTabs tab={tab} onChange={selectTab}>
           {list}
         </ConnectionsSystemTabs>

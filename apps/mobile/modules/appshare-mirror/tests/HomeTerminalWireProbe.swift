@@ -143,6 +143,12 @@ private struct HomeTerminalWireProbe {
     precondition(!HomeTerminalDelivery.admits(wireKind: 18, terminalMode: true, pictureGranted: false))
     precondition(HomeTerminalDelivery.admits(wireKind: 0, terminalMode: false, pictureGranted: true))
     precondition(!HomeTerminalDelivery.admits(wireKind: 0, terminalMode: false, pictureGranted: false))
+    // The Mac's pointer shape and its standard flag are display-only.
+    precondition(HomeTerminalDelivery.admits(wireKind: 14, terminalMode: false, pictureGranted: false))
+    precondition(HomeTerminalDelivery.admits(wireKind: 50, terminalMode: false, pictureGranted: false))
+    precondition(!HomeTerminalDelivery.admits(wireKind: 14, terminalMode: true, pictureGranted: true))
+    precondition(!HomeTerminalDelivery.admits(wireKind: 50, terminalMode: true, pictureGranted: true))
+    precondition(!HomeTerminalDelivery.admits(wireKind: 14, terminalMode: false, filesMode: true, pictureGranted: true))
   }
 
   private static func resizeOrdering() {

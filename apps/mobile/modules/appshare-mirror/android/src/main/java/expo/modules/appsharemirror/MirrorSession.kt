@@ -545,6 +545,15 @@ class MirrorSession internal constructor(
    */
   var onControlInputMode: ((String) -> Unit)? = null
   /**
+   * The Mac's current cursor image (kind 14), or null before one arrives and
+   * after a close. The view draws it under a hardware pointer; the host sends
+   * one only when the shape changes.
+   */
+  var cursorShape: MirrorCursorShape? = null
+    private set
+  /** One call per change of [cursorShape]; the view rebuilds its pointer icon. */
+  var onCursorShape: ((MirrorCursorShape?) -> Unit)? = null
+  /**
    * Direct Touch unless a Touchpad was selected while an armed full-display
    * grant allowed it. Authority loss resets it, so a stale selection never
    * outlives its grant.
@@ -1049,6 +1058,10 @@ class MirrorSession internal constructor(
       it.deferred.complete(null)
     }
     hostSettings = null
+    if (cursorShape != null) {
+      cursorShape = null
+      onCursorShape?.invoke(null)
+    }
     qualityPins.clear()
     clearReadyLocked()
     publishPictureLocked()
@@ -1293,7 +1306,26 @@ class MirrorSession internal constructor(
     }
   }
 
+  /**
+   * Kind 14: the Mac's cursor image. The blob is bounded and its PNG header
+   * checked before any bitmap; a malformed or oversized one keeps the last
+   * shape and writes one line.
+   */
+  private fun receiveCursorShape(inbound: MirrorInbound) {
+    val shape = MirrorCursorShape.parse(inbound.payload)
+    if (shape == null) {
+      Log.i("AppShareMirror", "cursorShape kept: ${inbound.payload.size} byte blob")
+      return
+    }
+    cursorShape = shape
+    onCursorShape?.invoke(shape)
+  }
+
   private suspend fun receive(inbound: MirrorInbound, home: Boolean) {
+    if (inbound.kind == MirrorWireKind.CURSOR_SHAPE) {
+      receiveCursorShape(inbound)
+      return
+    }
     if (home && (inbound.kind == MirrorWireKind.AUDIO || inbound.kind == MirrorWireKind.HOST_SETTINGS)) {
       shareMutex.withLock {
         val audio = audioSession?.takeIf { inbound.owner == connectEpoch && audioCurrentLocked(it) }

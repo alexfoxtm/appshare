@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import java.nio.ByteBuffer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -141,6 +142,31 @@ class MirrorPictureBindingSessionTest {
       assertEquals(2, replacement.notices.size)
       assertTrue(old.notices.isEmpty())
       rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun theMacsCursorShapeReachesTheViewAndClearsWithTheLink() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig(MirrorSession(UnavailableFrameDecoder(), { 0L }))
+      val link = rig.connect()
+      val seen = mutableListOf<MirrorCursorShape?>()
+      rig.session.onCursorShape = { seen += it }
+
+      link.cursor(cursorBlob(3f, 4f, 24f, 32f))
+      runCurrent()
+      assertEquals(1, seen.size)
+      assertEquals(3f, requireNotNull(seen[0]).hotspotX, 0f)
+      assertEquals(24f, requireNotNull(seen[0]).width, 0f)
+
+      rig.session.disconnect()
+      runCurrent()
+      assertNull(rig.session.cursorShape)
+      assertEquals(2, seen.size)
+      assertNull("a close clears the shape", seen[1])
     } finally {
       Dispatchers.resetMain()
     }
@@ -700,6 +726,8 @@ class MirrorPictureBindingSessionTest {
     override suspend fun close() = Unit
 
     suspend fun list(json: String) = receive(MirrorInbound(owner, MirrorWireKind.WINDOW_LIST, json.toByteArray()))
+
+    suspend fun cursor(payload: ByteArray) = receive(MirrorInbound(owner, MirrorWireKind.CURSOR_SHAPE, payload))
   }
 
   /** Fake platform: hold release completions explicitly and inject a render callback. */
@@ -789,6 +817,23 @@ class MirrorPictureBindingSessionTest {
 
     private const val builtInDisplay = "22222222-2222-4222-8222-222222222222"
     private const val externalDisplay = "33333333-3333-4333-8333-333333333333"
+
+    private fun cursorBlob(hotX: Float, hotY: Float, width: Float, height: Float): ByteArray {
+      val png = ByteBuffer.allocate(24).apply {
+        put(byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a))
+        putInt(13)
+        put("IHDR".toByteArray(Charsets.US_ASCII))
+        putInt(48)
+        putInt(48)
+      }.array()
+      return ByteBuffer.allocate(16 + png.size).apply {
+        putFloat(hotX)
+        putFloat(hotY)
+        putFloat(width)
+        putFloat(height)
+        put(png)
+      }.array()
+    }
 
     private fun offer(revision: Int, granted: Boolean = true, external: Boolean = false, rejected: Boolean = false): String {
       val display = if (external) externalDisplay else builtInDisplay
