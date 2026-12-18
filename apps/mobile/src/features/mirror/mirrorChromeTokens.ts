@@ -16,10 +16,11 @@ export const MIRROR_CHROME_KEY_ROW = "#141517";
 /** The selected menu row's tonal fill (`bg-[#232B3D]`). */
 export const MIRROR_CHROME_SELECTED_ROW = "#232B3D";
 /**
- * The selected choice pill. The iOS blue (`#0A84FF`) holds white 13 pt labels
- * at only 3.65:1, so the small-text pill is darker (5.65:1) on both platforms.
+ * The selected choice overlay. The iOS menu draws the system segmented
+ * control, whose tint and labels are UIKit's; Android and tests draw this
+ * white 16% overlay on the menu platter.
  */
-export const MIRROR_CHROME_CHOICE = "#0064CE";
+export const MIRROR_CHROME_CHOICE_OVERLAY = "#404042";
 /** Titles, headers and primary labels on the fixed surfaces. */
 export const MIRROR_CHROME_TITLE = "#F5F5F5";
 /** Rows, values, captions and secondary icons on the fixed surfaces. */

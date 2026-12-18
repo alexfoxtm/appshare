@@ -307,7 +307,6 @@ import {
 } from "./MirrorChromeSurface";
 import {
   MIRROR_CHROME_BODY,
-  MIRROR_CHROME_CHOICE,
   MIRROR_CHROME_MENU,
   MIRROR_CHROME_PANEL,
   MIRROR_CHROME_ROUND,
@@ -335,7 +334,7 @@ const fixedTitleText = `text-[${MIRROR_CHROME_TITLE}]`;
 const fixedBodyText = `text-[${MIRROR_CHROME_BODY}]`;
 const fixedTitleTint = `accent-[${MIRROR_CHROME_TITLE}]`;
 const fixedBodyTint = `accent-[${MIRROR_CHROME_BODY}]`;
-const choiceFill = `bg-[${MIRROR_CHROME_CHOICE}]`;
+const choiceFill = "bg-white/[0.16]";
 
 /** The text node under a class-bearing AppText mock, by its full copy. */
 function textNode(container: ParentNode, text: string): Element {
@@ -1118,20 +1117,21 @@ test("menu rows read title and value, hint at submenus, and keep text uncapped",
     }
     // The choice row's leading icon repeats the title: decorative, hidden.
     const group = screen.container.querySelector('[role="radiogroup"]')!;
-    const icon = group.querySelector("[data-symbol]")!;
+    const icon = screen.container.querySelector('[data-symbol="timer"]')!;
     expect(icon.parentElement!.getAttribute("data-a11y-hidden")).toBe("true");
     expect(icon.parentElement!.getAttribute("data-important")).toBe("no-hide-descendants");
-    // The choice pill is on the fixed platter: unselected labels use the fixed
-    // body pair, the selected one sits on the darker fill that holds white
-    // 13 pt labels at 5.65:1 (the iOS blue only reached 3.65:1).
+    // The selected segment is a light overlay on the fixed platter, so its
+    // white 13 pt label stays readable; the rest use the fixed body pair.
     const segments = [...group.querySelectorAll('button[role="radio"]')];
     const picked = segments.find((segment) => segment.getAttribute("aria-checked") === "true")!;
     const unpicked = segments.find((segment) => segment.getAttribute("aria-checked") === "false")!;
     expect(screen.cls(picked)).toContain(choiceFill);
     expect(textNode(picked, "Auto").getAttribute("data-class")).toContain("text-white");
     expect(textNode(unpicked, "60 fps").getAttribute("data-class")).toContain(fixedBodyText);
-    expect(textNode(group, "Frame rate").getAttribute("data-class")).toContain(fixedTitleText);
-    expect(textNode(group, "Screen shares only.").getAttribute("data-class")).toContain(
+    expect(textNode(screen.container, "Frame rate").getAttribute("data-class")).toContain(
+      fixedTitleText,
+    );
+    expect(textNode(screen.container, "Screen shares only.").getAttribute("data-class")).toContain(
       fixedBodyText,
     );
   } finally {
@@ -1160,7 +1160,7 @@ test("a disabled choice dims the control but keeps its reason readable", async (
       </MirrorMenuPanel>,
     );
     const group = screen.container.querySelector('[role="radiogroup"]')!;
-    const note = textNode(group, "Screen shares only.");
+    const note = textNode(screen.container, "Screen shares only.");
     // The note is the reason the control cannot act, so the disabled wash must
     // not cover it: the body pair stays 9.45:1 on the menu, while washed it fell
     // to 2.51:1.
@@ -1170,7 +1170,7 @@ test("a disabled choice dims the control but keeps its reason readable", async (
     ).toBeGreaterThanOrEqual(4.5);
     expect(noteOpacity).toBe(1);
     // The control itself still reads as disabled: same wash, no action.
-    expect(effectiveOpacity(textNode(group, "Frame rate"))).toBeCloseTo(0.38);
+    expect(effectiveOpacity(textNode(screen.container, "Frame rate"))).toBeCloseTo(0.38);
     for (const segment of group.querySelectorAll('button[role="radio"]')) {
       expect((segment as HTMLButtonElement).disabled).toBe(true);
       expect(segment.getAttribute("aria-disabled")).toBe("true");
