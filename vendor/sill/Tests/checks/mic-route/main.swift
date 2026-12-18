@@ -408,6 +408,55 @@ do { // A silent sound system is visible to the main actor, and clears when the 
     check(route.answering(), "it clears by itself when the queue answers again")
 }
 
+do { // A failed restore is finished without a relaunch: on an input change, and by the next share.
+    let (a, j, r) = fresh()
+    _ = r.begin()
+    a.failSet = true
+    check(r.end() == .failed, "a refused restore leaves the route idle")
+    a.failSet = false
+    r.observe()
+    check(a.current == "USBMic" && !a.routable && j.record == nil,
+          "an input change finishes the journalled restore")
+    check(r.begin() == .routed && a.current == appShare, "the next share routes normally")
+
+    let (b, k, s) = fresh()
+    _ = s.begin()
+    b.devices.remove("USBMic"); b.builtIn = nil
+    check(s.end() == .noTarget, "no target keeps the journal")
+    b.devices.insert("USBMic")
+    s.observe()
+    check(b.current == "USBMic" && k.record == nil, "the previous device's return finishes it")
+
+    let (c, m, t) = fresh()
+    _ = t.begin()
+    c.failSet = true
+    check(t.end() == .failed, "a refused restore")
+    c.failSet = false
+    let switches = c.events.filter { $0.hasPrefix("default:") }.count
+    check(t.begin() == .routed && c.events.filter { $0.hasPrefix("default:") }.count == switches
+          && m.record?.previousUID == "USBMic", "the next share adopts the journal without a second switch")
+    check(t.end() == .restored("USBMic") && c.current == "USBMic", "and its end restores from the journal")
+
+    let (d, n, u) = fresh()
+    _ = u.begin()
+    d.failSet = true
+    _ = u.end()
+    d.failSet = false
+    d.current = "BuiltInMic"
+    u.observe()
+    check(d.current == "BuiltInMic" && n.record == nil && !d.routable,
+          "a person's choice made meanwhile wins, never taken back")
+
+    let (e, o, v) = fresh()
+    _ = v.begin()
+    e.failSet = true
+    _ = v.end()
+    check(v.arm() == .kept, "the button joins the failed restore")
+    e.failSet = false
+    v.observe()
+    check(e.current == appShare && o.record != nil, "no restore runs under the button")
+}
+
 // MARK: Keeper
 
 do { // The keeper waits for the exact host, then restores a left journal once.
