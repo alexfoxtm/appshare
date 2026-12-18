@@ -215,6 +215,16 @@ final class DeviceIdleTimer {
 }
 
 struct StreamScreen: View {
+    /// The landscape stream bar's region VoiceOver names (issue #132): the TopBar with Apps, Menus,
+    /// Aa, Keyboard, Settings and the window strip. Its buttons keep their own labels.
+    enum Region: CaseIterable {
+        case bar
+        var label: String {
+            switch self {
+            case .bar: "Toolbar"
+            }
+        }
+    }
     @ObservedObject var client: StreamClient
     @ObservedObject private var fileSender: AppleFileSender
     @ObservedObject private var fileReceiver: AppleFileReceiver
@@ -2548,6 +2558,7 @@ struct StreamScreen: View {
                        toggleKeyboard: toggleStreamKeyboard,
                        setSettings: { setSettings($0, restoreKeyboard: $1) },
                        menusOpened: menusOpened, menusClosed: menusClosed)
+                    .regionLabel(StreamScreen.Region.bar.label)
                     .transition(chromeTransition)
             }
             contentArea(bar: bar, screen: screen, hidden: hidden, room: room, preview: preview)
@@ -4780,6 +4791,12 @@ struct WindowSwitchProgress: View {
         .foregroundStyle(Palette.text)
         .background(Palette.panel.ignoresSafeArea())
         .tint(Palette.accent)
+    }
+}
+
+private extension View {
+    func regionLabel(_ label: String) -> some View {
+        accessibilityElement(children: .contain).accessibilityLabel(label)
     }
 }
 
