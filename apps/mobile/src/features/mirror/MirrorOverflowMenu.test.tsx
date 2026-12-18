@@ -25,17 +25,20 @@ vi.mock("react-native", () => ({
     accessibilityLabel,
     accessibilityViewIsModal,
     onAccessibilityEscape,
+    className,
   }: {
     children?: ReactNode;
     accessibilityRole?: string;
     accessibilityLabel?: string;
     accessibilityViewIsModal?: boolean;
     onAccessibilityEscape?: () => void;
+    className?: string;
   }) => (
     <div
       role={accessibilityRole}
       aria-label={accessibilityLabel}
       aria-modal={accessibilityViewIsModal ? "true" : undefined}
+      data-class={className}
       onKeyDown={(event) => {
         if (event.key === "Escape") onAccessibilityEscape?.();
       }}
@@ -55,6 +58,7 @@ vi.mock("react-native", () => ({
     accessibilityValue,
     disabled,
     onPress,
+    className,
   }: {
     children?: ReactNode | (() => ReactNode);
     accessibilityLabel?: string;
@@ -63,6 +67,7 @@ vi.mock("react-native", () => ({
     accessibilityValue?: { text?: string };
     disabled?: boolean;
     onPress?: () => void;
+    className?: string;
   }) => (
     <button
       role={accessibilityRole}
@@ -70,6 +75,7 @@ vi.mock("react-native", () => ({
       aria-valuetext={accessibilityValue?.text}
       aria-checked={accessibilityState?.checked}
       aria-disabled={accessibilityState?.disabled ?? disabled}
+      data-class={className}
       disabled={disabled}
       onClick={onPress}
     >
@@ -337,7 +343,7 @@ it("draws every root row once, with Input, Scaling and Frame rate set in place",
   }
 });
 
-it("puts Send File to Mac in its own Files group as a full settings row", async () => {
+it("puts Send File to Mac in its own Files group as a full menu row", async () => {
   const onSendFiles = vi.fn();
   const ui = setup();
   try {
@@ -346,9 +352,33 @@ it("puts Send File to Mac in its own Files group as a full settings row", async 
     expect(ui.text()).toContain("Sending files closes Mirror on this iPad.");
     const row = ui.row("Send File to Mac…");
     expect(row).not.toBeNull();
-    expect(row!.getAttribute("aria-disabled")).not.toBe("true");
+    // The same row shape as every other root row: menu item semantics and the
+    // shared px-4 inset with the 16 pt icon column, not an inset settings card.
+    expect(row!.getAttribute("role")).toBe("menuitem");
+    expect(row!.getAttribute("data-class")).toBe(ui.row("Keys")!.getAttribute("data-class"));
+    for (let node = row!.parentElement; node && node !== ui.container; node = node.parentElement) {
+      expect(node.getAttribute("data-class") ?? "").not.toMatch(/\bpx-/);
+    }
     await act(async () => row!.click());
     expect(onSendFiles).toHaveBeenCalledOnce();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("keeps the menu up on Send File to Mac until the stage opens the send", async () => {
+  const onSendFiles = vi.fn();
+  const onClose = vi.fn();
+  const ui = setup();
+  try {
+    await ui.render({ sendFiles: { onPress: onSendFiles }, onClose });
+    await act(async () => ui.row("Send File to Mac…")!.click());
+    // The row asks the stage; it neither dismisses the menu nor starts a send
+    // of its own, so a cancelled disconnect confirmation leaves it as it was.
+    expect(onSendFiles).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(ui.open()).toBe(true);
+    expect(ui.row("Send File to Mac…")).not.toBeNull();
   } finally {
     await ui.dispose();
   }

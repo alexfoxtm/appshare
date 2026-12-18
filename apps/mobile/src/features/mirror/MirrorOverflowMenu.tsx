@@ -10,7 +10,6 @@ import type {
   QualityField,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { AppText } from "../../components/ui/AppText";
-import { SettingsRow } from "../settings/components/SettingsRow";
 import { MirrorMenuChoiceRow, MirrorMenuPanel, MirrorMenuRow } from "./MirrorChromeSurface";
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { MirrorQualitySection } from "./MirrorQualitySection";
@@ -241,21 +240,20 @@ export function MirrorOverflowMenu(props: {
               })
             : null}
           {props.sendFiles ? (
-            <View className="mt-1 border-t border-white/10 px-3 pt-2">
+            <View className="mt-1 border-t border-white/10 pt-2">
               <AppText
                 accessibilityRole="header"
-                className="px-1 pb-1 text-xs font-t3-bold uppercase text-[#BFC1C7]"
+                className="px-4 pb-1 text-xs font-t3-bold uppercase text-[#BFC1C7]"
               >
                 {gt`Files`}
               </AppText>
-              <SettingsRow
+              <MirrorMenuRow
                 icon="square.and.arrow.up"
-                label={gt`Send File to Mac…`}
-                tone="onDark"
-                accessibilityHint={gt`Leaves Mirror and opens the file picker.`}
+                title={gt`Send File to Mac…`}
+                chevron
                 onPress={props.sendFiles.onPress}
               />
-              <AppText className="px-1 pt-1.5 text-xs text-white/60">
+              <AppText className="px-4 pt-1.5 text-xs text-white/60">
                 {gt`Sending files closes Mirror on this iPad.`}
               </AppText>
             </View>

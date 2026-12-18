@@ -1194,17 +1194,45 @@ export function MirrorStage(props: {
     props.isRouteActive,
     session,
   );
-  // Files and Mirror share one Home route, so sending leaves Mirror first:
-  // replacing this route releases the mirror token before the send run opens.
+  // Files and Mirror share one Home route, so sending leaves Mirror first.
+  // The row exists only on a connected session, which the route's beforeRemove
+  // guard refuses to leave: ask here, keep the menu up, and open Send Files
+  // only after the Mirror token is released.
   const openSendFiles = () => {
     if (macName === null || !isSendFilesAvailable()) return;
-    const selection = beginSend({
-      macId: props.macId,
-      revision: props.revision,
-      name: macName.name,
+    const token = session.captureToken();
+    const owner = ++routeConfirmOwner.current;
+    const hold = (on: boolean) =>
+      dispatchChrome({
+        event: { type: "hold", key: "routeConfirm", on, owner },
+        env: chromeEnvRef.current,
+        now: Date.now(),
+      });
+    hold(true);
+    Dialog.confirm({
+      ...disconnectConfirmation(macName, token.owner),
+      destructive: true,
+      onCancel: () => hold(false),
+      onConfirm: () => {
+        void session
+          .stopAndDisconnect(token)
+          .then((message) => {
+            if (message !== null) {
+              setNotice(message);
+              return;
+            }
+            leavingRef.current = true;
+            const selection = beginSend({
+              macId: props.macId,
+              revision: props.revision,
+              name: macName.name,
+            });
+            setOverflowOpen(false);
+            navigation.dispatch(StackActions.replace("SendFiles", { selection }));
+          })
+          .finally(() => hold(false));
+      },
     });
-    setOverflowOpen(false);
-    navigation.dispatch(StackActions.replace("SendFiles", { selection }));
   };
   const closedReasonText = describeCloseReason(closedReason);
   const shareEndedReason = describeShareEndReason(
