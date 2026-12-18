@@ -5,7 +5,8 @@
  * it, and the picture takes the rest. The Neon horizontal grammar, from real insets.
  */
 
-import type { MirrorHinge, MirrorRect } from "./mirrorLayout.ts";
+import { MIRROR_DOCKED_TOP_PAD } from "./mirrorCapsuleMetrics.ts";
+import { bookControlsSide, type MirrorHinge, type MirrorRect } from "./mirrorLayout.ts";
 import {
   DUO_RAIL_BUTTON_SIZE,
   DUO_RAIL_GAP,
@@ -139,12 +140,31 @@ export type MirrorChrome = {
    * margins, so its row draws no extra horizontal inset. False full screen.
    */
   readonly topBarScoped: boolean;
+  /** The Galaxy's two-page plan while its fold is bent; null everywhere else. */
+  readonly fold: MirrorGalaxyFold | null;
+};
+
+/**
+ * A bent Galaxy fold splits the window into two pages, per Samsung's Flex guidance: the
+ * stream on one, the controls on the other, nothing on the crease. Flex (a horizontal fold)
+ * puts the stream on top; book (a vertical fold) gives the controls the side
+ * `bookControlsSide` picks.
+ */
+export type MirrorGalaxyFold = {
+  readonly posture: "flex" | "book";
+  /** The stream's page, inside the safe area and clear of the crease. */
+  readonly picturePage: MirrorRect;
+  /** The page that holds the top bar, the corner button and the key row. */
+  readonly controlsPage: MirrorRect;
+  /** The glass Fill may reach: the stream's page out to the window edges, never across the crease. */
+  readonly glass: MirrorRect;
 };
 
 const HINGE_CLEARANCE = 8;
 const CHROME_GAP = 4;
 const GALAXY_TARGET = 48;
 const GALAXY_INSET = 12;
+const GALAXY_BAR_HEIGHT = 56;
 /** The system's window buttons at the leading edge of a windowed iPad. */
 export const WINDOW_BUTTONS_INSET = 64;
 /** The session bar's trailing margin inside a window. */
@@ -380,6 +400,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       duoRailLayout: null,
       content: { x: 0, y: 0, width: w, height: h },
       topBarScoped: false,
+      fold: null,
     };
   }
   const android = input.platform === "android";
@@ -495,11 +516,17 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
         height: Math.max(0, contentBottom - contentTop),
       },
       topBarScoped: false,
+      fold: null,
     };
   }
 
+  if (android && hinge !== null && hinge.bent === true) {
+    const fold = deriveGalaxyFoldChrome(input, hinge, w, h);
+    if (fold !== null) return fold;
+  }
+
   const iphone = device === "iphone";
-  const topBarHeight = android ? 56 : 52;
+  const topBarHeight = android ? GALAXY_BAR_HEIGHT : 52;
   const round = android ? GALAXY_TARGET : 44;
   const edgeInset = android ? GALAXY_INSET : 16;
   const cornerBand = h < 480 ? 0 : android ? 56 : 52;
@@ -676,6 +703,101 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       height: Math.max(0, contentBottom - topFloor),
     },
     topBarScoped: windowedBar,
+    fold: null,
+  };
+}
+
+/**
+ * The Galaxy's bent-fold chrome: the ordinary Galaxy grammar laid out inside the controls'
+ * page, and the stream alone on the other page. Flex docks the bar below the crease at the
+ * deck's own top pad, so the Display card's deck plan lines up under it. Null when the IME
+ * covers the Flex deck: the flat grammar then keeps the bar in view above the crease.
+ */
+function deriveGalaxyFoldChrome(
+  input: MirrorChromeInput,
+  hinge: MirrorHinge,
+  w: number,
+  h: number,
+): MirrorChrome | null {
+  const safe = input.safeArea;
+  const keyboard = clampNonNegative(input.keyboardReservedHeight);
+  const right = w - safe.right;
+  const floor = Math.min(h - safe.bottom, h - keyboard);
+  if (hinge.orientation === "horizontal") {
+    const creaseTop = hinge.rect.y - HINGE_CLEARANCE;
+    const creaseBottom = hinge.rect.y + hinge.rect.height + HINGE_CLEARANCE;
+    const barTop = creaseBottom + MIRROR_DOCKED_TOP_PAD;
+    if (barTop + GALAXY_BAR_HEIGHT > floor) return null;
+    const controls = deriveMirrorChrome({
+      ...input,
+      hinge: null,
+      safeArea: { ...safe, top: barTop },
+    });
+    const picturePage: MirrorRect = {
+      x: safe.left,
+      y: safe.top,
+      width: clampNonNegative(right - safe.left),
+      height: clampNonNegative(creaseTop - safe.top),
+    };
+    return {
+      ...controls,
+      content: picturePage,
+      fold: {
+        posture: "flex",
+        picturePage,
+        controlsPage: {
+          x: safe.left,
+          y: creaseBottom,
+          width: picturePage.width,
+          height: clampNonNegative(h - safe.bottom - creaseBottom),
+        },
+        glass: { x: 0, y: 0, width: w, height: clampNonNegative(creaseTop) },
+      },
+    };
+  }
+  const creaseLeft = hinge.rect.x - HINGE_CLEARANCE;
+  const creaseRight = hinge.rect.x + hinge.rect.width + HINGE_CLEARANCE;
+  const controlsLeft = bookControlsSide(hinge, w) === "left";
+  // The controls page is laid out as its own window: its far edge is the crease.
+  const controls = deriveMirrorChrome({
+    ...input,
+    hinge: null,
+    safeArea: controlsLeft
+      ? { ...safe, right: Math.max(safe.right, w - creaseLeft) }
+      : { ...safe, left: Math.max(safe.left, creaseRight) },
+  });
+  const pageLeft = controlsLeft ? Math.max(safe.left, creaseRight) : safe.left;
+  const pageRight = controlsLeft ? right : Math.min(right, creaseLeft);
+  const picturePage: MirrorRect = {
+    x: pageLeft,
+    y: safe.top,
+    width: clampNonNegative(pageRight - pageLeft),
+    height: clampNonNegative(floor - safe.top),
+  };
+  const controlsPage: MirrorRect = controlsLeft
+    ? {
+        x: safe.left,
+        y: safe.top,
+        width: clampNonNegative(creaseLeft - safe.left),
+        height: clampNonNegative(h - safe.bottom - safe.top),
+      }
+    : {
+        x: creaseRight,
+        y: safe.top,
+        width: clampNonNegative(right - creaseRight),
+        height: clampNonNegative(h - safe.bottom - safe.top),
+      };
+  const glassLeft = controlsLeft ? creaseRight : 0;
+  const glassRight = controlsLeft ? w : creaseLeft;
+  return {
+    ...controls,
+    content: picturePage,
+    fold: {
+      posture: "book",
+      picturePage,
+      controlsPage,
+      glass: { x: glassLeft, y: 0, width: clampNonNegative(glassRight - glassLeft), height: h },
+    },
   };
 }
 
