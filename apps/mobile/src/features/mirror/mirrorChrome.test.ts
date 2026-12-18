@@ -1382,3 +1382,21 @@ test("the window chooser stays on one page of an active Duo fold", () => {
     deriveChooserPadding({ window, safeArea, slot, topBar: null, rail: null, bottom: 0 }),
   );
 });
+
+test("a tucked chrome reserves nothing: the picture takes the whole window", () => {
+  const window = { width: 1366, height: 1024 };
+  const chrome = deriveMirrorChrome(
+    base({
+      platform: "ios",
+      iphone: false,
+      window,
+      safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+      tucked: true,
+    }),
+  );
+  expect(chrome.topBar).toBeNull();
+  expect(chrome.keysStrip).toBeNull();
+  expect(chrome.duoRail).toBeNull();
+  expect(chrome.keyboardButton).toBeNull();
+  expect(chrome.content).toEqual({ x: 0, y: 0, width: window.width, height: window.height });
+});

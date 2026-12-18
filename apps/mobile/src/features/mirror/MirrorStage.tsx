@@ -40,6 +40,7 @@ import { mirrorFrameRateCap } from "../../lib/mirrorFrameRate";
 import { DUO_RAIL_BUTTON_SIZE } from "../../lib/duoRail";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import { AppText } from "../../components/ui/AppText";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import {
@@ -573,6 +574,11 @@ export function MirrorStage(props: {
     footerSize: showChrome ? DUO_RAIL_BUTTON_SIZE : undefined,
   };
   const reservedChrome = deriveMirrorChrome(chromeInput);
+  // Full screen in the horizontal grammar: the tuck policy has hidden the
+  // chrome, so nothing is reserved and the picture takes the window. A Duo
+  // rail never tucks away: its column is the only way back to the controls.
+  const chromeTucked =
+    showChrome && mountPicture && !chrome.visible && !reservedChrome.vertical;
   // What the picture slot is with the temporary bands gone: the size a Match
   // request asks for, never the IME-reduced one. Input keeps the live chrome.
   const restChrome = deriveMirrorChrome(restingChromeInput(chromeInput));
@@ -709,7 +715,9 @@ export function MirrorStage(props: {
   };
   // The Duo's one control set is its column: the reported side bar decides
   // where it sits, and it is never replaced by a floating toolbar.
-  const railChrome = reservedChrome;
+  const railChrome = chromeTucked
+    ? deriveMirrorChrome({ ...chromeInput, tucked: true })
+    : reservedChrome;
   const duoItems = railChrome.duoRailItems;
   const helpButtonVisible =
     duoItems !== null ? duoItems.height >= duoRailStackHeight(duoButtons) : railChrome.topBarHelp;
@@ -1145,7 +1153,11 @@ export function MirrorStage(props: {
   // clears the rail, bars and key row, and the planner adds the deck and fold.
   const zoomChipRect =
     // Below 1.05 it would read 1.0× while offering to fit.
-    showPicture && !waitingForWindow && !dropdownOpen && zoom.scale >= 1.05
+    showPicture &&
+    !chromeTucked &&
+    !waitingForWindow &&
+    !dropdownOpen &&
+    zoom.scale >= 1.05
       ? deriveZoomChipRect({
           picture: pictureRect,
           hinge,
@@ -2062,6 +2074,23 @@ export function MirrorStage(props: {
                 microphone={microphone}
               />
             ) : null
+          ) : null}
+
+          {chromeTucked ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Show controls`}
+              accessibilityHint={gt`Brings the Mirror controls back`}
+              onPress={interact}
+              style={{
+                position: "absolute",
+                left: insets.left + 8,
+                top: insets.top + 8,
+              }}
+              className="size-11 items-center justify-center rounded-full bg-black/60 active:opacity-70 focus:border-2 focus:border-[#0A84FF] android:size-12"
+            >
+              <SymbolView name="chevron.down" size={16} tintColorClassName="accent-[#F5F5F5]" />
+            </Pressable>
           ) : null}
 
           {showChrome ? (
