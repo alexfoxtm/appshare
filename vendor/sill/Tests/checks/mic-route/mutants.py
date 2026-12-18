@@ -56,5 +56,8 @@ MUTANTS = [
      "            guard !otherHostRunning() else { finished = true; return .leave }",
      "            guard true else { finished = true; return .leave }"),
     ("keeper restores twice", MK, "            guard !finished else { return .leave }\n", ""),
+    ("keeper restores for a reused pid's exit", MK,
+     "            guard !hostPIDReused else { finished = true; return .leave }",
+     "            guard true else { finished = true; return .leave }"),
 ]
 module.mutate("mic-route", MUTANTS, sys.argv[1] if len(sys.argv) > 1 else os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
