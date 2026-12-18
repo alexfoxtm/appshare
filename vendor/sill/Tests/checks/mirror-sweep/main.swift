@@ -19,8 +19,8 @@ func occurrences(of needle: String, in haystack: String) -> Int {
 
 // MARK: the wiring, read as text
 
-let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-    .deletingLastPathComponent().deletingLastPathComponent()
+let root = ProcessInfo.processInfo.environment["CHECK_ROOT"].map { URL(fileURLWithPath: $0) }
+    ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 func source(_ path: String) -> String {
     (try? String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)) ?? ""
 }
@@ -48,9 +48,7 @@ if let sample = sweepBody.range(of: "sampleMirrorPressure(client, now: now)") {
 } else {
     check(false, "the sample call is in the sweep")
 }
-check(server.contains("onMirrorPressure?(client.connection, generation, reading)"),
-      "an admitted sample is reported once")
-check(server.contains("if let credit = client.credit { client.mirrorPressure.acknowledged(credit) }"),
+check(occurrences(of: "if let credit = client.credit { client.mirrorPressure.acknowledged(credit) }", in: server) == 1,
       "an ACK is handed to the sampler as it arrives")
 check(occurrences(of: "client.mirrorPressure = MirrorPressure", in: server) == 2,
       "the sampler is re-created only for a new picture generation and a new stream")
@@ -61,16 +59,26 @@ if let start = server.range(of: "private func sampleMirrorPressure("),
     sampleBody = String(server[start.lowerBound..<end.upperBound])
 }
 check(!sampleBody.isEmpty, "sampleMirrorPressure is found")
+check(occurrences(of: "onMirrorPressure?(client.connection, generation, reading)", in: sampleBody) == 1,
+      "an admitted sample is reported once")
 check(!sampleBody.contains("MirrorPressure(credit"),
       "a sweep that cannot admit the picture keeps its sampler (the ACK is not discarded)")
 check(sampleBody.contains("admitsMirror(display: display, generation: generation, epoch: mirror?.epoch ?? scopedCaptureEpoch,"),
       "the sampler is gated on admission for this picture generation")
 
-check(coordinator.contains("takeMirrorPressure(connection: connection, generation: generation, reading: reading)"),
+check(occurrences(of: "takeMirrorPressure(connection: connection, generation: generation, reading: reading)", in: coordinator) == 1,
       "the coordinator takes each reading")
-check(coordinator.contains("let changed = lane.policy.sample(reading)"),
+var takeBody = ""
+if let start = coordinator.range(of: "private func takeMirrorPressure("),
+   let end = coordinator.range(of: "\n    }\n", range: start.upperBound..<coordinator.endIndex) {
+    takeBody = String(coordinator[start.lowerBound..<end.upperBound])
+}
+check(!takeBody.isEmpty, "takeMirrorPressure is found")
+check(occurrences(of: "lane.policy.sample(reading)", in: takeBody) == 1,
       "each reading samples the Auto policy once")
-check(coordinator.contains("if changed { applyMirrorLimits(lane.policy.caps, to: id) }"),
+check(takeBody.contains("autoStreams[id] = lane"),
+      "the sampled policy is stored back")
+check(occurrences(of: "if changed { applyMirrorLimits(lane.policy.caps, to: id) }", in: takeBody) == 1,
       "the caps are applied only when they change")
 
 // MARK: the per-second path, with the host's real credit, sampler and policy
@@ -121,10 +129,15 @@ struct Viewer {
 do {
     var viewer = Viewer()
     viewer.admittedFirstKeyframe()
-    for second in 1...3 {
+    for second in 1...2 {
         viewer.withheld = 3
         viewer.sweep(at: Double(second))
     }
+    check(viewer.policy.caps.fps == 30 && viewer.policy.caps.longEdge == 1280
+            && viewer.applied.count == 1,
+          "two pressured seconds do not fall yet")
+    viewer.withheld = 3
+    viewer.sweep(at: 3)
     check(viewer.readings == [.pressured, .pressured, .pressured],
           "one reading a second, all three pressured")
     check(viewer.policy.caps == AutoStreamPolicy.Caps(longEdge: 1280, fps: 24,
@@ -136,6 +149,10 @@ do {
         viewer.send(1_000, at: Double(second) - 0.5)
         viewer.acknowledge(at: Double(second) - 0.1)
         viewer.sweep(at: Double(second))
+        if second == 30 {
+            check(viewer.policy.caps.fps == 24 && viewer.policy.caps.longEdge == 1280,
+                  "27 healthy seconds still wait to raise")
+        }
     }
     check(viewer.readings.count == 31, "31 seconds, 31 readings")
     check(viewer.readings[3...].allSatisfy { $0 == .healthy },

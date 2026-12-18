@@ -1,0 +1,3 @@
+Sources/SillHost/FramePacing.swift
+Sources/SillHost/MirrorPressure.swift
+Sources/SillHost/AutoStreamPolicy.swift
