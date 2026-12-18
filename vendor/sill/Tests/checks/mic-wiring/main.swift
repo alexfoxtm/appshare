@@ -30,9 +30,11 @@ check(MicrophoneReaders.authorized([R(10, ""), R(20, "")], binding: .anyReader, 
 let app = MicrophoneReaders.App(pid: 500, bundleID: nil, bundlePath: "/")
 check(MicrophoneReaders.authorized([R(500, "")], binding: .app(app), facts: facts) == [500],
       "the granted app itself")
+check(MicrophoneReaders.authorized([R(500, ""), R(10, "")], binding: .app(app), facts: facts) == [500],
+      "another process is not the granted app")
 check(MicrophoneReaders.authorized([R(500, "")], binding: .app(app), facts: facts, writer: 500) == [],
       "but not when it is the feed writer")
-check(MicrophoneReaders.authorized([R(500, "")], binding: .none, facts: facts, writer: 500) == [],
+check(MicrophoneReaders.authorized([R(500, ""), R(10, "")], binding: .none, facts: facts, writer: 500) == [],
       "nothing bound: nobody, writer or not")
 
 // MARK: The trust gate
@@ -79,6 +81,26 @@ var cancel = MicrophoneOwnership()
 _ = cancel.armSession()
 cancel.cancelSession()
 check(!cancel.routeHeld, "a begin that failed leaves no owner")
+
+var cancelShare = MicrophoneOwnership()
+_ = cancelShare.beginShareRoute()
+cancelShare.cancelShareRoute()
+check(!cancelShare.routeHeld, "a share begin that failed leaves no owner")
+
+var cancelMixed = MicrophoneOwnership()
+_ = cancelMixed.beginShareRoute()
+_ = cancelMixed.armSession()
+cancelMixed.cancelShareRoute()
+check(cancelMixed.routeHeld && cancelMixed.binding == .anyReader,
+      "a failed share begin leaves the button's hold")
+
+var cancelSessionKeep = MicrophoneOwnership()
+cancelSessionKeep.bindShare(granted)
+_ = cancelSessionKeep.beginShareRoute()
+_ = cancelSessionKeep.armSession()
+cancelSessionKeep.cancelSession()
+check(cancelSessionKeep.routeHeld && cancelSessionKeep.binding == granted,
+      "a failed session begin leaves the share's route and binding")
 
 // MARK: The pass-through's source
 
