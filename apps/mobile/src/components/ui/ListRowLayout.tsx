@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Platform, useWindowDimensions, View } from "react-native";
 
 import { cn } from "../../lib/cn";
+import { MOBILE_LIST_TEXT_COLUMN } from "../../lib/designTokens";
 import { AppText } from "./AppText";
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
 
@@ -38,7 +39,8 @@ export function ListRowLayout({
   return (
     <View
       className={cn(
-        "min-h-14 flex-row items-center gap-3 px-4 py-3",
+        "min-h-14 flex-row items-center gap-3 py-3",
+        MOBILE_LIST_TEXT_COLUMN.className,
         description && "min-h-18",
         disabled && "opacity-45",
       )}

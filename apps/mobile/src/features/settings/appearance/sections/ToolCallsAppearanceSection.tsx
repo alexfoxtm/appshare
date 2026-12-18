@@ -6,6 +6,8 @@ import { View } from "react-native";
 
 import { AppText as Text } from "../../../../components/ui/AppText";
 import { ListChoiceRow } from "../../../../components/ui/ListChoiceRow";
+import { cn } from "../../../../lib/cn";
+import { MOBILE_LIST_TEXT_COLUMN } from "../../../../lib/designTokens";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../../../state/preferences";
 import { useAtomCommand } from "../../../../state/use-atom-command";
 import { SettingsSection } from "../../components/SettingsSection";
@@ -45,7 +47,7 @@ export function ToolCallsAppearanceSection() {
           />
         ))}
       </SettingsSection>
-      <Text className="px-2 text-sm text-foreground-muted">
+      <Text className={cn(MOBILE_LIST_TEXT_COLUMN.className, "text-sm text-foreground-muted")}>
         <T>
           Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen
           shows only final answers. Approvals, questions, and errors always show.

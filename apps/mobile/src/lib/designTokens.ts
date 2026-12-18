@@ -4,6 +4,13 @@ export const MOBILE_SHAPE = {
   glass: 32,
 } as const;
 
+/**
+ * The one leading column of a grouped list: a section heading, every row's text and readout, and
+ * the footnote under it start here, never at a second inset. 16 pt is Tailwind's `px-4`, the
+ * inset `ListRowLayout` already gives a row.
+ */
+export const MOBILE_LIST_TEXT_COLUMN = { inset: 16, className: "px-4" } as const;
+
 export const MOBILE_MOTION = {
   adjust: 120,
   enter: 200,
