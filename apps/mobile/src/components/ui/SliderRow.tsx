@@ -62,8 +62,8 @@ export function SliderRow(props: SliderRowProps) {
             <SymbolView name={props.icon} size={22} tintColorClassName="accent-icon" />
           ) : null}
         </View>
-        <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-4 gap-y-1">
-          <AppText textRole="body" className="shrink text-foreground">
+        <View className="min-w-0 flex-1 gap-1">
+          <AppText textRole="body" className="text-foreground">
             {props.label}
           </AppText>
           <AppText textRole="footnote" className="max-w-full text-foreground-muted">

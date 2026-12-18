@@ -110,9 +110,16 @@ it.each([
       expect(mark).not.toBeNull();
       const slot = mark!.parentElement as HTMLElement;
       expect(slot.style.left).toBe(`${MOBILE_LIST_TEXT_COLUMN.inset}px`);
+      const slotClass = slot.getAttribute("data-class") ?? "";
+      const slotTokens = slotClass.split(/\s+/);
       // Out of flow: an icon left in the row would push the label past the rail.
-      expect(slot.getAttribute("data-class")).toContain("absolute");
+      expect(slotClass).toContain("absolute");
       expect(slot.closest('[data-testid="list-row-text-column"]')).toBeNull();
+      // Both insets and no fixed height: the slot fills the row, so the symbol centers.
+      // A pinned slot (`top-0 bottom-0 size-6`) would still pass every check above.
+      expect(slotTokens).toContain("inset-y-0");
+      expect(slotTokens).not.toContain("top-0");
+      expect(slotTokens.some((token) => /^(h-|size-)/.test(token))).toBe(false);
     } else {
       expect(mark).toBeNull();
     }
