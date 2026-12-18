@@ -2270,12 +2270,71 @@ enum AppShareOwnHID {
 }
 
 /// Posts the verified click. Web tracking posts a HID-level click so Chromium sees pointerdown.
-/// A panel click uses a private event source and postToPid, and does not move the cursor.
+/// A native click is the window's own event, posted to the app's process in the window's
+/// coordinates, and does not move the cursor.
 enum ScopedPopupClickPoster {
+    /// The point in the target window's coordinates, from its top-left corner: `point` and
+    /// `frame` are the screen's top-left ones.
+    static func windowRelative(_ point: CGPoint, in frame: CGRect) -> CGPoint {
+        CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
+    }
+
+    /// `NSEvent`'s location parameter for a window event. A posted event is read back in the
+    /// window's coordinates, its y taken from the top, so the screen's height is flipped out
+    /// here: the event then carries `relative` itself.
+    static func eventLocation(_ relative: CGPoint, screenHeight: CGFloat) -> CGPoint {
+        CGPoint(x: relative.x, y: screenHeight - relative.y)
+    }
+
+    /// Raise and activate the window before posting: a window that is not key or frontmost drops
+    /// the click. The check runs after activation, which is what can change its answer.
+    static func activateThenPost(activate: () -> Void, canPress: () -> Bool, post: () -> Bool) -> Bool {
+        activate()
+        guard canPress() else { return false }
+        return post()
+    }
+
+    /// The window-addressed down and up of a native click. An event built with `postToPid` alone has
+    /// no window, and AppKit drops a mouse event without one; `NSEvent` carries the window number
+    /// and the window-relative location into the posted event.
+    static func nativeEvents(button: CGMouseButton, count: Int64, at point: CGPoint, within frame: CGRect,
+                             windowID: UInt32, screenHeight: CGFloat = NSScreen.screens.first?.frame.height ?? 0,
+                             timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime) -> [CGEvent] {
+        let relative = windowRelative(point, in: frame)
+        let location = eventLocation(relative, screenHeight: screenHeight)
+        let right = button == .right
+        func event(_ type: NSEvent.EventType) -> CGEvent? {
+            guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                                                 timestamp: timestamp, windowNumber: Int(windowID),
+                                                 context: nil, eventNumber: 0, clickCount: Int(count),
+                                                 pressure: 1),
+                  let cg = event.cgEvent else { return nil }
+            cg.setIntegerValueField(.mouseEventButtonNumber, value: Int64(button.rawValue))
+            cg.setIntegerValueField(.mouseEventClickState, value: count)
+            cg.setIntegerValueField(.mouseEventNumber, value: 0)
+            cg.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(windowID))
+            cg.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(windowID))
+            return cg
+        }
+        return [event(right ? .rightMouseDown : .leftMouseDown),
+                event(right ? .rightMouseUp : .leftMouseUp)].compactMap { $0 }
+    }
+
     static func click(pid: pid_t, windowID: UInt32, at point: CGPoint, within frame: CGRect,
-                      button: CGMouseButton, count: Int64, webTracking: Bool, canPress: () -> Bool) -> Bool {
+                      button: CGMouseButton, count: Int64, webTracking: Bool, canPress: () -> Bool,
+                      activate: () -> Void = {}) -> Bool {
         guard pid > 0, windowID > 0 else { return false }
-        guard let source = CGEventSource(stateID: webTracking ? .hidSystemState : .privateState) else { return false }
+        let right = button == .right
+        if !webTracking {
+            return activateThenPost(activate: activate, canPress: canPress) {
+                let events = nativeEvents(button: button, count: count, at: point, within: frame,
+                                          windowID: windowID)
+                guard events.count == 2 else { return false }
+                for event in events { event.postToPid(pid) }
+                return true
+            }
+        }
+        guard let source = CGEventSource(stateID: .hidSystemState) else { return false }
         source.localEventsSuppressionInterval = 0
         func event(_ type: CGEventType, at pos: CGPoint, clickState: Int64? = nil) -> CGEvent? {
             guard let event = CGEvent(mouseEventSource: source, mouseType: type,
@@ -2287,22 +2346,11 @@ enum ScopedPopupClickPoster {
                 event.setIntegerValueField(.mouseEventClickState, value: clickState)
             }
             event.setIntegerValueField(.mouseEventNumber, value: 0)
-            if !webTracking {
-                event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(windowID))
-                event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(windowID))
-            }
             return event
         }
-        let right = button == .right
         // Allocate both events before posting so a down always has its matching up.
         guard let down = event(right ? .rightMouseDown : .leftMouseDown, at: point, clickState: count),
               let up = event(right ? .rightMouseUp : .leftMouseUp, at: point, clickState: count) else { return false }
-        if !webTracking {
-            guard canPress() else { return false }
-            down.postToPid(pid)
-            up.postToPid(pid)
-            return true
-        }
 
         // Chromium drops PID-targeted clicks on Radix menus. A HID mouse move establishes
         // tracking at the target before the down/up pair.
