@@ -1,8 +1,8 @@
 /**
  * The Mirror session controls as the system's own navigation bar, for windows where UIKit
  * stands its bars on one edge (the iPhone Duo). UIKit places, spaces and folds the items:
- * Disconnect leads at the top, the session actions follow, and More is last, so the
- * system's overflow grows from the bottom.
+ * Close leads at the top, then Display, Keyboard, Input mode, and More is last, so the
+ * system's overflow grows from the bottom. Help lives in More, never a second bar glyph.
  */
 
 import { useGT } from "gt-react-native";
@@ -23,10 +23,15 @@ const ON_TINT = "#0A84FF";
 export function MirrorSystemBar(
   props: Pick<
     MirrorChromeActions,
-    "displayDisabled" | "onOpenDisplay" | "onDisconnect" | "onHelp" | "onOverflow" | "microphone"
+    "displayDisabled" | "onOpenDisplay" | "onDisconnect" | "onOverflow" | "microphone"
   > & {
     /** False hides the bar: the stage then draws no session controls at all. */
     readonly shown: boolean;
+    /**
+     * A sheet opened from the bar owns the screen: every bar item refuses, so
+     * a tap on the bar can never act behind it.
+     */
+    readonly inert?: boolean;
     readonly keyboard: MirrorKeyboardControl | null;
     readonly inputMode: MirrorInputModeToggle | null;
   },
@@ -35,6 +40,7 @@ export function MirrorSystemBar(
   const { keyboard, inputMode, microphone } = props;
   const trackpad = inputMode?.mode === "touchpad";
   const micOn = microphone ? microphoneOn(microphone.state) : false;
+  const inert = props.inert === true;
   return (
     <>
       <NativeStackScreenOptions
@@ -54,6 +60,7 @@ export function MirrorSystemBar(
               icon="xmark"
               accessibilityLabel={gt`Disconnect`}
               onPress={props.onDisconnect}
+              disabled={inert}
               visibilityPriority="high"
             />
           </Toolbar>
@@ -61,9 +68,8 @@ export function MirrorSystemBar(
             <Toolbar.Button
               icon="desktopcomputer"
               accessibilityLabel={gt`Open display options`}
-              disabled={props.displayDisabled}
+              disabled={props.displayDisabled || inert}
               onPress={props.onOpenDisplay}
-              visibilityPriority="high"
             />
             {keyboard ? (
               <Toolbar.Button
@@ -75,7 +81,7 @@ export function MirrorSystemBar(
                       ? gt`Hide keyboard`
                       : gt`Show keyboard`
                 }
-                disabled={keyboard.disabled}
+                disabled={keyboard.disabled || inert}
                 onPress={keyboard.onToggle}
                 visibilityPriority="high"
               />
@@ -84,7 +90,7 @@ export function MirrorSystemBar(
               <Toolbar.Button
                 icon={trackpad ? "computermouse" : "hand.point.up.left"}
                 accessibilityLabel={trackpad ? gt`Switch to Direct Touch` : gt`Switch to Trackpad`}
-                disabled={inputMode.disabled}
+                disabled={inputMode.disabled || inert}
                 onPress={() => inputMode.onSelect(trackpad ? "directTouch" : "touchpad")}
                 {...(trackpad ? { variant: "prominent" as const, tintColor: ON_TINT } : {})}
               />
@@ -93,21 +99,16 @@ export function MirrorSystemBar(
               <Toolbar.Button
                 icon={micOn ? "mic.fill" : "mic"}
                 accessibilityLabel={micOn ? gt`Microphone on` : gt`Microphone`}
-                disabled={microphoneDisabled(microphone.state)}
+                disabled={microphoneDisabled(microphone.state) || inert}
                 onPress={microphone.onPress}
                 {...(micOn ? { variant: "prominent" as const, tintColor: ON_TINT } : {})}
               />
             ) : null}
             <Toolbar.Button
-              icon="questionmark.bubble"
-              accessibilityLabel={gt`Gestures and help`}
-              onPress={props.onHelp}
-              visibilityPriority="low"
-            />
-            <Toolbar.Button
               icon="ellipsis"
               accessibilityLabel={gt`More options`}
               onPress={props.onOverflow}
+              disabled={inert}
             />
           </Toolbar>
         </>

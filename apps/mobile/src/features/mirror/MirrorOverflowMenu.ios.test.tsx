@@ -43,6 +43,18 @@ vi.mock("react-native", () => ({
     </div>
   ),
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  Switch: (props: {
+    value?: boolean;
+    onValueChange?: (value: boolean) => void;
+    accessibilityLabel?: string;
+  }) => (
+    <button
+      role="switch"
+      aria-checked={props.value}
+      aria-label={props.accessibilityLabel}
+      onClick={() => props.onValueChange?.(!props.value)}
+    />
+  ),
   Animated: { createAnimatedComponent: <T,>(component: T) => component },
   Pressable: ({
     children,
@@ -233,7 +245,7 @@ function setup() {
     },
     /** The header's labeled Close, for readers who cannot perform the gesture. */
     async close() {
-      const close = this.container.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!;
+      const close = this.container.querySelector<HTMLButtonElement>('button[aria-label="Done"]')!;
       await act(async () => close.click());
       await render(last);
     },

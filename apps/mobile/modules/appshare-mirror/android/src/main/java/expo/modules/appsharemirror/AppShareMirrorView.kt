@@ -942,9 +942,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       !picturePresented()
     ) return currentViewport()
     cancelZoomAnimation()
+    val baseChanged = base != MirrorBaseScale.FIT
     base = MirrorBaseScale.FIT
     gesture = "idle"
-    return moveZoomTo(picture, ceilingZoom, null, MirrorGeometry.MIN_ZOOM, animated)
+    return moveZoomTo(
+      picture, ceilingZoom, null, MirrorGeometry.MIN_ZOOM,
+      MirrorZoomAnimation.animates(animated, baseChanged),
+    )
   }
 
   /** The presented picture, or the same `noPicture` rejection as a failed draw. */

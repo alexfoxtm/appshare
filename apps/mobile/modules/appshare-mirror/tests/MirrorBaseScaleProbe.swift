@@ -42,8 +42,10 @@ private struct MirrorBaseScaleProbe {
     aFitStrokeCrossingTheCoverKeepsItsBase()
     theSettleRestsAtTheBaseInsideTheLowBandAndStaysOtherwise()
     matchingShapesCollapseTheFillFloorOntoFit()
+    theFloorIsTheBasesOwnRule()
     consecutiveStrokesFreezeWhateverBaseTheSwitchLeft()
     theViewFreezesItsBaseIntoEveryStroke()
+    theViewLandsAStoppedFillOnTheCover()
     theViewSettlesTheGestureFactorAgainstTheBase()
     theViewFloorsCommandsAndResizesAtTheBase()
     theViewMovesTheBaseOnlyThroughTheSwitchAndNewShares()
@@ -249,9 +251,44 @@ private struct MirrorBaseScaleProbe {
     }
     let rest = source[start.upperBound...]
     let next = ["\n  private func ", "\n  func ", "\n  private var ", "\n  private let ",
-                "\n  private static func "]
+                "\n  private static func ", "\n  override func "]
       .compactMap { rest.range(of: $0)?.lowerBound }.min() ?? rest.endIndex
     return String(rest[..<next])
+  }
+
+  /// The floor is one rule on the base: Fill at the cover, Fit at 1. A stroke,
+  /// a command and a stopped animation all read it, never a second copy.
+  private static func theFloorIsTheBasesOwnRule() {
+    expectClose(
+      MirrorBaseScale.fill.floor(pane: pane, picture: wide), cover, 0,
+      "Fill floors at the cover")
+    expectClose(
+      MirrorBaseScale.fit.floor(pane: pane, picture: wide), MirrorGeometry.minZoom, 0,
+      "Fit floors at the whole picture")
+    // A pane with no room has no cover to reach: Fill's floor collapses onto Fit.
+    expectClose(
+      MirrorBaseScale.fill.floor(pane: .zero, picture: wide), MirrorGeometry.minZoom, 0,
+      "no pane floors at 1")
+  }
+
+  /// A touch stops an animation where it is. For Fill that frame would show a
+  /// band while the mode still says Fill, so the base floor lands it first.
+  private static func theViewLandsAStoppedFillOnTheCover() {
+    let view = source("ios/AppShareMirrorView.swift")
+    let began = memberBody(view, "override func touchesBegan(")
+    guard let stopped = began.range(of: "cancelZoomAnimation()"),
+      let held = began.range(of: "holdBaseFloor()")
+    else {
+      preconditionFailure("a touch must stop the animation and then hold the base floor")
+    }
+    expect(stopped.upperBound <= held.lowerBound, "the floor is held after the animation stops")
+    let hold = memberBody(view, "private func holdBaseFloor()")
+    expect(
+      hold.contains("MirrorBaseScale.fill"),
+      "only a Fill base is held: a Fit animation still stops where it is")
+    expect(
+      hold.contains("base.floor("),
+      "the hold must read the base's own floor, never a second rule")
   }
 
   private static func theViewFreezesItsBaseIntoEveryStroke() {

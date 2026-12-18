@@ -1,6 +1,7 @@
 import { expect, test } from "vite-plus/test";
 
 import {
+  autoStartMode,
   chooseZoomSwitchMode,
   initialZoomSwitchState,
   readZoomSwitch,
@@ -122,4 +123,14 @@ test("between gestures the native base reading decides", () => {
 test("an unchanged viewport returns the same state", () => {
   const state = run([reading({ zoom: 2, isFit: false, isCover: true })]);
   expect(readZoomSwitch(state, reading({ zoom: 2, isFit: false, isCover: true }))).toBe(state);
+});
+
+test("a large cover crop starts at Fit, a sliver at Fill", () => {
+  // The 1.5× cover in the Duo hunt hides the Mac's sidebar and menu bar.
+  expect(autoStartMode({ coverZoom: 1.5 }, false)).toBe("fit");
+  // The iOS first-frame threshold: at or under 1.12 is a sliver.
+  expect(autoStartMode({ coverZoom: 1.12 }, false)).toBe("fill");
+  expect(autoStartMode({ coverZoom: 1.13 }, false)).toBe("fit");
+  // A shared window always fits, whatever its shape.
+  expect(autoStartMode({ coverZoom: 1.01 }, true)).toBe("fit");
 });

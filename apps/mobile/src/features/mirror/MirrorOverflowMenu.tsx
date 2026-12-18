@@ -10,6 +10,8 @@ import type {
   QualityField,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { AppText } from "../../components/ui/AppText";
+import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import {
   MIRROR_MAX_STREAM_LONG_EDGE_CHOICES,
@@ -47,7 +49,11 @@ export function MirrorOverflowMenu(props: {
     readonly enabled: boolean;
     readonly onSelect: (mode: "fit" | "fill") => void;
     readonly onReset?: (() => void) | undefined;
+    /** What a Fill crops and how to reach the rest, from the live viewport. */
+    readonly cropNote?: string | null;
   };
+  /** Match the Mac's display to this device, when the aspects are far apart. */
+  readonly match?: { readonly onPress: () => void } | null;
   readonly quality?: {
     readonly settings: HostSettings | null;
     readonly busy: boolean;
@@ -111,16 +117,20 @@ export function MirrorOverflowMenu(props: {
   const frameRateName = (value: (typeof frameRates)[number]) =>
     value === "auto" ? gt`Auto` : `${value} fps`;
   // The level lives here instead of over the picture: one decimal in the
-  // locale's own digits and separator, and nothing to read at fit.
+  // locale's own digits and separator, and nothing to read at fit. In Fill it
+  // says what is cropped, not a bare number.
   const scale = props.scaling.scale;
+  const scaleText = new Intl.NumberFormat(locale, {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  }).format(scale);
   const zoomNote = !props.scaling.enabled
     ? gt`Unavailable`
-    : scale >= 1.05
-      ? `${new Intl.NumberFormat(locale, {
-          minimumFractionDigits: 1,
-          maximumFractionDigits: 1,
-        }).format(scale)}×`
-      : null;
+    : props.scaling.mode === "fill" && props.scaling.cropNote
+      ? props.scaling.cropNote
+      : scale >= 1.05
+        ? `${scaleText}×`
+        : null;
 
   // Android hardware Back is owned by the stage, which pops one submenu level
   // before closing the anchored surface.
@@ -228,11 +238,13 @@ export function MirrorOverflowMenu(props: {
             />
           ) : null}
           {props.audio
-            ? (["sound", "mic"] as const).map((feature) => {
+            ? (["sound", "mic"] as const).flatMap((feature) => {
                 const audio = props.audio!;
                 const status = audio.state[feature];
+                // A row that cannot act is not drawn at all: no greyed dead end.
+                if (status === "unavailable") return [];
                 const active = status === "on" || status === "pending";
-                return (
+                return [
                   <MirrorMenuRow
                     key={feature}
                     icon={feature === "sound" ? "speaker.wave.2" : "mic"}
@@ -242,17 +254,14 @@ export function MirrorOverflowMenu(props: {
                         ? gt`Cancel request`
                         : status === "denied"
                           ? gt`Try again`
-                          : status === "unavailable"
-                            ? gt`Unavailable`
-                            : active
-                              ? gt`On`
-                              : gt`Off`
+                          : active
+                            ? gt`On`
+                            : gt`Off`
                     }
-                    disabled={status === "unavailable"}
                     checked={status === "on"}
                     onPress={() => audio.onChange(feature, !active)}
-                  />
-                );
+                  />,
+                ];
               })
             : null}
           {props.sendFiles ? (
@@ -276,12 +285,11 @@ export function MirrorOverflowMenu(props: {
             </View>
           ) : null}
           {props.gatherOnMatch ? (
-            <MirrorMenuRow
+            <MenuSwitchRow
               icon="macwindow"
               title={gt`Gather windows on Match`}
-              value={props.gatherOnMatch.value ? gt`On` : gt`Off`}
-              checked={props.gatherOnMatch.value}
-              onPress={() => props.gatherOnMatch?.onChange(!props.gatherOnMatch.value)}
+              value={props.gatherOnMatch.value}
+              onChange={props.gatherOnMatch.onChange}
             />
           ) : null}
           <MirrorMenuChoiceRow
@@ -297,6 +305,14 @@ export function MirrorOverflowMenu(props: {
             note={zoomNote}
             onSelect={props.scaling.onSelect}
           />
+          {props.match ? (
+            <MirrorMenuRow
+              icon="iphone"
+              title={gt`Use the whole screen`}
+              value={gt`Match this device`}
+              onPress={props.match.onPress}
+            />
+          ) : null}
           {props.scaling.onReset ? (
             <MirrorMenuRow
               icon="minus"
@@ -382,5 +398,32 @@ export function MirrorOverflowMenu(props: {
         <View className="px-3 py-2">{spacesRow}</View>
       ) : null}
     </MirrorMenuPanel>
+  );
+}
+
+/**
+ * A menu row that sets one preference: the same row geometry as an action, but
+ * the trailing control is the system switch. No highlight, no checkmark.
+ */
+function MenuSwitchRow(props: {
+  readonly icon: AppSymbolName;
+  readonly title: string;
+  readonly value: boolean;
+  readonly onChange: (value: boolean) => void;
+}) {
+  return (
+    <View className="min-h-[48px] flex-row items-center gap-3 px-4 py-1">
+      <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <SymbolView name={props.icon} size={16} tintColorClassName="accent-[#BFC1C7]" />
+      </View>
+      <AppText className="shrink flex-1 text-[15px] font-t3-medium text-[#F5F5F5]">
+        {props.title}
+      </AppText>
+      <ThemedSwitch
+        accessibilityLabel={props.title}
+        value={props.value}
+        onValueChange={props.onChange}
+      />
+    </View>
   );
 }
