@@ -197,6 +197,9 @@ vi.mock("../../components/ui/Toolbar", () => ({
         onClick={props.onPress}
       />
     ),
+    Spacer: (props: { readonly flexible?: boolean }) => (
+      <span data-spacer={props.flexible ? "flexible" : "fixed"} />
+    ),
   }),
 }));
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
@@ -301,24 +304,44 @@ test("the rail keeps its exact item set and order per device grammar", async () 
   }
 });
 
-/** The Mac's kind 16 settings, as the Quality row summarizes them. */
-const settings: HostSettings = {
-  supported: true,
-  bitrate: 15_000_000,
-  maxFPS: 60,
-  captureScale: 2,
-  stream: { width: 1512, height: 982, fps: 60, mbps: 15 },
-  away: null,
-  pinnedBitrate: null,
-  pinnedMaxFPS: null,
-  pinnedCaptureScale: null,
-  pendingBitrate: null,
-  pendingMaxFPS: null,
-  pendingCaptureScale: null,
-  presets: [4_000_000, 15_000_000, 25_000_000],
-  maxFPSChoices: [30, 60],
-  captureScaleChoices: [1, 2],
-};
+test("the system side bar centres its group with flexible space, not a top offset", async () => {
+  const view = await render(
+    <MirrorSystemBar {...railActions} shown keyboard={fullKeyboard} inputMode={fullInputMode} />,
+  );
+  try {
+    // One flexible spacer on each end: the system centres the rail in the safe
+    // area, and no fixed offset pins it under the status pill.
+    const spacers = [...view.container.querySelectorAll("[data-spacer]")];
+    expect(spacers.map((spacer) => spacer.getAttribute("data-spacer"))).toEqual([
+      "flexible",
+      "flexible",
+    ]);
+    const labels = view.labels();
+    expect(labels[0]).toBe("Disconnect");
+    expect(labels[labels.length - 1]).toBe("More options");
+  } finally {
+    await view.dispose();
+  }
+});
+
+/** The Mac's kind 16 settings, as the Quality row summarizes them. */ const settings: HostSettings =
+  {
+    supported: true,
+    bitrate: 15_000_000,
+    maxFPS: 60,
+    captureScale: 2,
+    stream: { width: 1512, height: 982, fps: 60, mbps: 15 },
+    away: null,
+    pinnedBitrate: null,
+    pinnedMaxFPS: null,
+    pinnedCaptureScale: null,
+    pendingBitrate: null,
+    pendingMaxFPS: null,
+    pendingCaptureScale: null,
+    presets: [4_000_000, 15_000_000, 25_000_000],
+    maxFPSChoices: [30, 60],
+    captureScaleChoices: [1, 2],
+  };
 
 /** One choice row's props, shared by the base fixture and the conditional rows. */
 const scalingRow = {

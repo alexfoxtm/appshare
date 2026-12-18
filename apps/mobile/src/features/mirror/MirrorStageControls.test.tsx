@@ -250,6 +250,7 @@ vi.mock("../../components/ui/Toolbar", () => ({
         onClick={props.onPress}
       />
     ),
+    Spacer: () => null,
   }),
 }));
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
