@@ -181,12 +181,33 @@ func checkDisconnectedHandoff(_ root: URL, socket: NWConnection) throws {
 }
 
 @MainActor
+func checkMacCancelWording(_ work: URL) {
+    let reasons = ["cantSave", "noRoom", "invalid", "hashMismatch", "cancelled", "busy", "timeout", "unconsented"]
+    let fallback = "The Mac stopped this transfer."
+    for reason in reasons + ["somethingNew"] {
+        let sentence = AppleFileSender.describeMacCancel(reason)
+        if sentence.isEmpty || sentence.contains(reason) || sentence.contains("(") {
+            print("FAIL raw upload reason"); exit(1)
+        }
+        if reason == "somethingNew" ? sentence != fallback : sentence == fallback {
+            print("FAIL raw upload reason"); exit(1)
+        }
+    }
+    guard let source = try? String(contentsOf: work.appendingPathComponent("AppleFileSender.swift"), encoding: .utf8),
+          !source.contains(#"\(v.reason)"#) else {
+        print("FAIL raw upload reason"); exit(1)
+    }
+    print("PASS Mac cancel reasons are shown as sentences on the Apple sender")
+}
+
+@MainActor
 func run() async throws {
     // HostFileStore accepts a folder only when its path is the kernel path. URL
     // resolution leaves /var in place; realpath matches that path.
     guard let resolved = realpath(CommandLine.arguments[1], nil) else { fatalError("fixture root") }
     defer { free(resolved) }
     let root = URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
+    checkMacCancelWording(root)
     let dest = root.appendingPathComponent("chosen")
     let fm = FileManager.default
     try fm.createDirectory(at: dest, withIntermediateDirectories: false)

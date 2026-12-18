@@ -284,6 +284,31 @@ final class AppleFileSender: ObservableObject {
     }
 
     private var now: Double { ProcessInfo.processInfo.systemUptime }
+
+    /// The reason the Mac sends with a cancel frame, as something a person can act on.
+    static func describeMacCancel(_ reason: String) -> String {
+        switch reason {
+        case "cantSave":
+            return "The Mac could not save the file. Check that the destination folder on the Mac can be written to, then try again."
+        case "noRoom":
+            return "The Mac does not have enough free space for this file. Free up space on the Mac, then try again."
+        case "invalid":
+            return "The Mac received data it could not use. Try sending the file again."
+        case "hashMismatch":
+            return "The file did not arrive intact. Try sending it again."
+        case "cancelled":
+            return "The transfer was stopped on the Mac."
+        case "busy":
+            return "The Mac is already receiving a file. Try again when it finishes."
+        case "timeout":
+            return "The transfer took too long and stopped. Try again."
+        case "unconsented":
+            return "The Mac no longer accepts files from this device. Allow it again on the Mac, then try again."
+        default:
+            return "The Mac stopped this transfer."
+        }
+    }
+
     func receive(_ frame: UploadWire.Frame, on socket: NWConnection) {
         guard current(.foreground), owner?.socket === socket, var s = session, s.id == frame.id else { return }
         switch frame {
@@ -296,7 +321,7 @@ final class AppleFileSender: ObservableObject {
                 let text = "Sending \(s.offer.name)… \(100 * s.ackedOffset / s.offer.size)%"
                 if text != status { status = text }
             }
-        case .cancel(let v): fail("The Mac stopped this transfer (\(v.reason))."); return
+        case .cancel(let v): fail(Self.describeMacCancel(v.reason)); return
         case .complete(let v):
             guard let path = v.path, s.onComplete(.init(id: v.id, verified: v.verified), now: now) else { return }
             releaseFile()
