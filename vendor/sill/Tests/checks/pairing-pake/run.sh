@@ -1,8 +1,11 @@
 #!/bin/bash
 # PairingPAKE (Sources/StreamProtocol/PairingPAKE.swift), the typed code's password-authenticated
-# exchange.   Tests/checks/pairing-pake/run.sh
+# exchange.
+#   Tests/checks/pairing-pake/run.sh             compile and run the check
+#   Tests/checks/pairing-pake/run.sh --mutants   mutants of PairingPAKE; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
+if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
 rm -f "$out/check"
 "$here/build.sh" "$root" "$out/check"
 [ -x "$out/check" ] || { echo "$name: did not compile" >&2; exit 1; }
