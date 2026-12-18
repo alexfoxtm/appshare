@@ -860,11 +860,7 @@ struct PermissionsPane: View {
                     }
                 }
             } header: {
-                switch step {
-                case .discovery: Text("Step 1 of 3 · Find this Mac")
-                case .capture: Text("Step 2 of 3 · Verify Screen Recording")
-                case .pair: Text("Step 3 of 3 · Connect your device")
-                }
+                Text(step.header)
             }
             Section {
                 // Open while something optional is missing, so its state is never hidden.
