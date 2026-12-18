@@ -41,6 +41,12 @@ const REPEAT_INTERVAL_MS = 83;
 const STRIP_SURFACE = "#141517";
 /** The sideways fade that says the row continues past the edge. */
 const EDGE_FADE_WIDTH = 18;
+/**
+ * The row's trailing inset. At the end of the scroll the last key would
+ * otherwise end under the fade (the screenshot's cut-off "hor" of home);
+ * the padding keeps it whole, just inside the fade.
+ */
+const EDGE_FADE_PAD = EDGE_FADE_WIDTH;
 /** Scroll noise below this is not an edge. */
 const EDGE_EPSILON = 4;
 
@@ -397,7 +403,9 @@ export function MirrorCommandStrip(props: {
         scrollEventThrottle={16}
         // A sideways drag takes the row away from the key: the hold ends.
         onScrollBeginDrag={endHold}
-        contentContainerStyle={{ alignItems: "center", gap: 6 }}
+        // The trailing pad gives the last key the fade's width back, so it is
+        // never half-drawn under the edge.
+        contentContainerStyle={{ alignItems: "center", gap: 6, paddingRight: EDGE_FADE_PAD }}
       >
         {MIRROR_MODIFIER_KEYS.map((entry) => (
           <KeyButton
@@ -487,7 +495,10 @@ export function MirrorCommandStrip(props: {
             width: EDGE_FADE_WIDTH,
             experimental_backgroundImage: `linear-gradient(to right, ${STRIP_SURFACE} 0%, transparent 100%)`,
           }}
-        />
+          className="items-center justify-center"
+        >
+          <AppText className="text-xs text-[#8E8E93]">‹</AppText>
+        </View>
       ) : null}
       {scrollEdges.showRightFade ? (
         <View
@@ -503,7 +514,10 @@ export function MirrorCommandStrip(props: {
             width: EDGE_FADE_WIDTH,
             experimental_backgroundImage: `linear-gradient(to right, transparent 0%, ${STRIP_SURFACE} 100%)`,
           }}
-        />
+          className="items-center justify-center"
+        >
+          <AppText className="text-xs text-[#8E8E93]">›</AppText>
+        </View>
       ) : null}
     </View>
   );

@@ -59,6 +59,7 @@ export function useMirrorZoomAccess({
   busy,
   windowShare,
   display,
+  galaxy,
   captureToken,
   isRouteActive,
   subscribeToRouteInactive,
@@ -73,6 +74,8 @@ export function useMirrorZoomAccess({
   windowShare: boolean;
   /** The window's size class and fold: a change picks Fit or Fill again for the new pane. */
   display: string;
+  /** The Galaxy view: its start rule allows a side-only crop to fill. */
+  galaxy?: boolean;
   captureToken: () => MirrorActionToken;
   isRouteActive: () => boolean;
   subscribeToRouteInactive: (retire: () => void) => () => void;
@@ -263,7 +266,7 @@ export function useMirrorZoomAccess({
       if (!due.pending || busy || settled === null || !current()) return;
       due.pending = false;
       due.viewport = null;
-      const mode = autoStartMode(settled, windowShare);
+      const mode = autoStartMode(settled, windowShare, galaxy);
       if (mode === "fit" ? !settled.isFit : !settled.isCover) void startAgain(mode);
     };
   });

@@ -787,7 +787,7 @@ it("hides a row the Mac cannot use and keeps Gather a plain switch", async () =>
       gatherOnMatch: { value: false, onChange: onGather },
     });
     // No greyed dead end: the unusable microphone row is gone.
-    expect(ui.row("Phone mic for Codex")).toBeNull();
+    expect(ui.row("Use phone mic on the Mac")).toBeNull();
     expect(ui.row("Mac audio")).not.toBeNull();
     const gather = ui.container.querySelector<HTMLElement>(
       '[role="switch"][aria-label="Gather windows on Match"]',
