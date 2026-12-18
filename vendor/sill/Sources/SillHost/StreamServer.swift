@@ -2884,6 +2884,22 @@ final class StreamServer {
         }
     }
 
+    /// The shared window's wait (kind 225, #390) to its exact recipient: only under that reserved
+    /// grant (live, or suspended by a recoverable loss), unlocked, on a ready connection. It
+    /// carries no picture and changes no grant state, so the dedicated viewer flow's list-only
+    /// rule does not apply to it.
+    func sendSharedWindowWait(_ message: StreamMessage, to connection: NWConnection, generation: UUID) {
+        let id = ObjectIdentifier(connection)
+        let data = message.serialized()
+        queue.async { [self] in
+            guard message.kind == .sharedWindowWait, let client = clients[id],
+                  client.connection === connection, !client.revoked, !client.evicted,
+                  client.connection.state == .ready, !lockGate.locked,
+                  scopedPublication?.allowsWindowWait(to: id, generation: generation) == true else { return }
+            send(data, to: client)
+        }
+    }
+
     /// Kind 202's one-shot open reply: the answer to the asking session's own installed-row press.
     /// It carries no picture, grant or list and goes nowhere else, so the installed page and the
     /// exact window choices are unchanged. Only a parsed InstalledChooserReply takes this path; a

@@ -169,6 +169,11 @@ public enum StreamMessageKind: UInt8 {
     // companions that are part of it. Older readers map it to `.unknown` and skip it. Sent only to a
     // device whose hello said `captureGeometry`, and only when the mapping changes.
     case captureGeometry = 224 // host → device: JSON CaptureGeometry (CaptureGeometry.swift)
+    // The shared window's wait (issue #390): the window is minimized, on another Space or its app is
+    // hidden, and again when it is back. Older readers map it to `.unknown` and skip it.
+    case sharedWindowWait = 225 // host → device: JSON SharedWindowWait (SharedWindowWait.swift), once
+                                // when the shared window goes off screen and once when it returns; the
+                                // share, grant and connection stay throughout
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 

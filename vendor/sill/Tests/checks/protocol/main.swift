@@ -801,5 +801,20 @@ check("kind 217 from an older Mac is unknown here, its length kept so the reader
       StreamMessageKind(rawValue: 217) == nil && olderMacHeader?.kind == .unknown
         && olderMacHeader?.payloadLength == 5)
 
+// The shared window's wait (#390): one kind carries the reason and the return. A reader that does
+// not know it keeps working: a kind this build has no case for is already a skippable `.unknown`.
+let waiting = SharedWindowWait(reason: .minimized)
+let waitingMessage = StreamMessage(kind: .sharedWindowWait, timestamp: 1, isKeyframe: false,
+                                   payload: Wire.encode(waiting))
+let waitingHeader = StreamMessage.parseHeader(waitingMessage.serialized())
+check("kind 225 carries the shared window's wait and its return",
+      StreamMessageKind.sharedWindowWait.rawValue == 225 && waitingHeader?.kind == .sharedWindowWait
+        && Wire.decode(SharedWindowWait.self, from: waitingMessage.payload) == waiting
+        && Wire.decode(SharedWindowWait.self, from: Wire.encode(SharedWindowWait(reason: nil)))?.reason == nil)
+check("the wait reasons are minimized, otherSpace and appHidden on the wire",
+      SharedWindowWait.Reason.minimized.rawValue == "minimized"
+        && SharedWindowWait.Reason.otherSpace.rawValue == "otherSpace"
+        && SharedWindowWait.Reason.appHidden.rawValue == "appHidden")
+
 print(fails == 0 ? "ALL PASS (\(passes) checks)" : "\(fails) FAILED of \(passes + fails)")
 exit(Int32(min(fails, 100)))

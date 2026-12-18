@@ -376,6 +376,8 @@ let known: [(StreamMessageKind, UInt8)] = [
     (.unlockDialog, 221),
     (.scopedSelectDrag, 222),
     (.mirrorAudio, 223),
+    (.captureGeometry, 224),
+    (.sharedWindowWait, 225),
     (.unknown, 255),
 ]
 for (kind, raw) in known {

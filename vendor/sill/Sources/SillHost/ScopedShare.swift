@@ -50,6 +50,14 @@ final class ScopedWindowShare {
     /// liveness watch once the window is back, which restarts capture then, never against stale bounds.
     struct CaptureResume: Equatable { var lostEpoch: UUID? }
     var captureResumePending: CaptureResume?
+    /// What the device was last told about its window's wait (#390): a named reason, or that the
+    /// look could not name one. Nil when the window is live or nothing was told yet. The liveness
+    /// watch and the capture loss share it, so one wait is one message.
+    enum WindowWaitReport: Equatable {
+        case reason(SharedWindowWait.Reason)
+        case unreadable
+    }
+    var reportedWindowWait: WindowWaitReport?
 
     let audioDisplay: SCDisplay?
     var usesPanelPointer = false
@@ -139,6 +147,15 @@ final class ScopedWindowShare {
     func windowPresence() -> CatalogWindows.ScopedPresence {
         guard !process.isTerminated else { return .closed }
         return Self.presence(windowID: window.windowID, pid: process.processIdentifier, launch: launched)
+    }
+
+    /// Why the picture waits for one off-screen look (#390): the app hidden, Accessibility's
+    /// minimized answer for this window, else another Space. Nil while it is live, closed or not
+    /// yet judged.
+    func windowWaitReason(_ presence: CatalogWindows.ScopedPresence) -> CatalogWindows.WaitReason? {
+        guard !process.isTerminated else { return nil }
+        return CatalogWindows.waitReason(presence, appHidden: process.isHidden,
+                                         minimized: process.isHidden ? nil : WindowSizer.isMinimized(window))
     }
 
     /// The selected window's row, by its exact id and owner process: on screen, off it (minimized,

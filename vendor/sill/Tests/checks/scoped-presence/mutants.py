@@ -32,6 +32,17 @@ MUTANTS = [
      "guard !client.evicted, client.route.encrypted, client.route.fingerprint != nil,", "guard !client.evicted,"),
     ("a moved window is reported closed", "Sources/SillHost/StreamCoordinator.swift",
      "presence == .closed ? .windowClosed : nil", "presence != nil ? .windowClosed : nil"),
+    ("a hidden app is named as another Space", "Sources/SillHost/CatalogWindows.swift",
+     "if appHidden { return .appHidden }", "if appHidden { return .otherSpace }"),
+    ("the wait is reported again every look", "Sources/SillHost/StreamCoordinator.swift",
+     "if case .reason = share.reportedWindowWait { return }", ""),
+    ("a returning window is never reported back", "Sources/SillHost/StreamCoordinator.swift",
+     "if presence.liveBounds != nil { self.reportWindowBack(share) }", ""),
+    ("the wait bypasses its grant", "Sources/SillHost/StreamCoordinator.swift",
+     "server.sendSharedWindowWait(message, to: share.connection, generation: share.publication.generation)",
+     "server.send(message, to: share.connection)"),
+    ("the wait ignores its grant", "Sources/SillHost/StreamServer.swift",
+     "allowsWindowWait(to: id, generation: generation) == true", "true"),
     ("waiting cancels the connection", "Sources/SillHost/StreamServer.swift",
      """                case .waiting:
                     // Kept, not cancelled: no picture passes while the window is off screen or

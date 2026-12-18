@@ -112,6 +112,13 @@ final class ScopedPublication: @unchecked Sendable {
 
     func contains(_ generation: UUID) -> Bool { lock.withLock { value?.generation == generation } }
 
+    /// Whether one shared-window wait (#390) may go to this recipient under this generation: the
+    /// exact grant is still reserved for it, live or suspended by a recoverable capture loss. A
+    /// revoked grant is gone, so a wait never outlives the share. It carries no picture.
+    func allowsWindowWait(to recipient: ObjectIdentifier, generation: UUID) -> Bool {
+        lock.withLock { value?.generation == generation && value?.recipient == recipient }
+    }
+
     func activate(_ generation: UUID) -> Bool {
         lock.withLock {
             guard value?.generation == generation, value?.mirrorDisplay == nil, value?.singleWindowID == nil, !captureInterrupted else { return false }
@@ -282,7 +289,7 @@ final class ScopedPublication: @unchecked Sendable {
     private func allowsPrimaryLocked(_ kind: StreamMessageKind, grant: Grant, generation: UUID?) -> Bool {
         if grant.singleWindowID != nil {
             return grant.generation == generation && (kind == .frame || kind == .parameterSets || kind == .windowList
-                || kind == .captureGeometry)
+                || kind == .captureGeometry || kind == .sharedWindowWait)
         }
         if grant.mirrorDisplay != nil {
             if kind == .audio { return grant.appAudio && grant.generation == generation && listening?.generation == generation }
@@ -290,10 +297,11 @@ final class ScopedPublication: @unchecked Sendable {
             // The settings answer (kind 16) to a kind-17 change the mirror grant permits.
             if kind == .hostSettings { return grant.generation == generation }
             return grant.generation == generation && (kind == .frame || kind == .parameterSets || kind == .windowList
-                || kind == .captureGeometry)
+                || kind == .captureGeometry || kind == .sharedWindowWait)
         }
         switch kind {
-        case .frame, .parameterSets, .windowList, .captureGeometry, .hostSettings, .macMenu, .scopedFieldEdit, .inlineFieldEdit:
+        case .frame, .parameterSets, .windowList, .captureGeometry, .sharedWindowWait,
+             .hostSettings, .macMenu, .scopedFieldEdit, .inlineFieldEdit:
             return grant.generation == generation
         case .sessionCheck, .sessionThumbnail:
             return grant.generation == generation
