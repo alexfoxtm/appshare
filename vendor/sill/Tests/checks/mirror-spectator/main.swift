@@ -25,10 +25,20 @@ let grant = ScopedPublication.Grant(generation: generation, recipient: owner, cl
 
 fence.prepare(grant)
 check(fence.bindCapture(epoch, generation: generation), "the owner's capture binds")
+check(!fence.allowsMirror(display: 1, generation: generation, epoch: epoch, to: owner),
+      "no owner capture before activation")
 check(fence.activateCapture(epoch, generation: generation), "the owner's capture activates")
 check(fence.setMirrorInput(true, generation: generation, epoch: epoch), "the owner's scope is minted")
 let ownerScope = fence.mirrorInputScope(for: owner, generation: generation)
 check(ownerScope != nil, "the owner holds the scope")
+check(fence.mirrorInputScope(for: owner, generation: watcherGeneration) == nil,
+      "another generation gets no input scope")
+check(!fence.allowsMirror(display: 2, generation: generation, epoch: epoch, to: owner),
+      "the owner's wrong display is refused")
+check(!fence.allowsMirror(display: 1, generation: watcherGeneration, epoch: epoch, to: owner),
+      "the owner's wrong generation is refused")
+check(!fence.allowsMirror(display: 1, generation: generation, epoch: watcherEpoch, to: owner),
+      "the owner's wrong epoch is refused")
 check(!fence.addIndependentMirror(owner, display: 2, generation: UUID(), epoch: UUID()), "owner collision")
 check(!fence.addIndependentMirror(watcher, display: 2, generation: generation, epoch: UUID()), "owner generation collision")
 check(!fence.addIndependentMirror(watcher, display: 2, generation: UUID(), epoch: epoch), "owner epoch collision")
@@ -73,10 +83,15 @@ fence.removeIndependentMirror(watcher, generation: watcherGeneration)
 check(!fence.isIndependentMirror(watcher), "only the departing viewer is removed")
 check(!fence.allows(.frame, to: watcher, generation: watcherGeneration), "queued frames stop on departure")
 check(!fence.allowsMirror(display: 2, generation: watcherGeneration, epoch: watcherEpoch, to: watcher), "old capture stops")
+check(!fence.allowsMirror(display: 1, generation: generation, epoch: epoch, to: watcher),
+      "a non-recipient cannot pass for the owner's capture")
+check(!fence.allows(.frame, to: watcher, generation: generation),
+      "a former viewer cannot receive the owner's frames")
 check(fence.allowsMirror(display: 2, generation: siblingGeneration, epoch: siblingEpoch, to: sibling), "sibling keeps watching")
 check(fence.grant == grant && fence.mirrorInputScope(for: owner, generation: generation) == ownerScope,
       "arrival and departure preserve the owner's grant and input")
 
+check(!fence.revoke(UUID()), "another generation cannot revoke the owner")
 check(fence.revoke(generation), "the owner stops its own capture")
 check(fence.allows(.frame, to: sibling, generation: siblingGeneration), "owner departure preserves sibling frames")
 let replacementGeneration = UUID()
@@ -95,6 +110,7 @@ check(fence.allows(.frame, to: sibling, generation: siblingGeneration), "owner r
 check(fence.allows(.frame, to: watcher, generation: replacementGeneration), "owner replacement preserves viewer frames")
 fence.revokeCurrent()
 check(fence.grant == nil && fence.independentMirrorIDs.isEmpty, "global Stop clears every publication")
+check(!fence.contains(nextGeneration), "global Stop forgets the retired generation")
 check(!fence.allows(.frame, to: watcher, generation: replacementGeneration), "global Stop blocks queued frames")
 check(!fence.allowsMirror(display: 2, generation: siblingGeneration, epoch: siblingEpoch, to: sibling),
       "global Stop also blocks sibling capture")
@@ -125,6 +141,7 @@ check(oldOwnerScope != nil, "the owner holds the scope")
 check(handover.addIndependentMirror(waiting, display: 1, generation: waitingGeneration, epoch: waitingEpoch),
       "a second device mirrors the same display")
 check(!handover.isPromoted(waiting), "a spectator is not the owner")
+check(!handover.isPromoted(oldOwner), "a normal owner is not promoted")
 check(!handover.allows(.scopedFieldFocus, to: waiting, generation: waitingGeneration),
       "a spectator gets no input-adjacent kind")
 check(handover.revoke(ownerGeneration), "the owner departs")
@@ -132,6 +149,14 @@ let promotedGrant = ScopedPublication.Grant(generation: waitingGeneration, recip
                                             clipboard: false, microphone: false, mirrorDisplay: 1)
 check(!handover.promoteIndependentMirror(waiting, grant: promotedGrant, epoch: UUID()),
       "a promotion cannot name another epoch")
+let wrongGenerationGrant = ScopedPublication.Grant(generation: UUID(), recipient: waiting,
+                                                   clipboard: false, microphone: false, mirrorDisplay: 1)
+check(!handover.promoteIndependentMirror(waiting, grant: wrongGenerationGrant, epoch: waitingEpoch),
+      "a promotion cannot name another generation")
+let wrongDisplayGrant = ScopedPublication.Grant(generation: waitingGeneration, recipient: waiting,
+                                                clipboard: false, microphone: false, mirrorDisplay: 2)
+check(!handover.promoteIndependentMirror(waiting, grant: wrongDisplayGrant, epoch: waitingEpoch),
+      "a promotion cannot name another display")
 check(handover.promoteIndependentMirror(waiting, grant: promotedGrant, epoch: waitingEpoch),
       "the survivor takes the owner slot")
 check(handover.isPromoted(waiting), "the survivor is promoted")
@@ -139,10 +164,20 @@ check(handover.allows(.frame, to: waiting, generation: waitingGeneration), "its 
 check(handover.allows(.windowList, to: waiting, generation: waitingGeneration), "its list passes as the owner's")
 check(handover.mirrorInputScope(for: waiting, generation: waitingGeneration) == nil,
       "no input before the Mac grants it")
+check(!handover.allows(.scopedFieldFocus, to: waiting, generation: waitingGeneration),
+      "focus waits for minted input")
+check(!handover.allows(.audio, to: waiting, generation: waitingGeneration),
+      "a mirror grant carries no unapproved audio")
+check(!handover.allows(.clipboard, to: waiting, generation: waitingGeneration),
+      "a mirror grant carries no clipboard")
+check(!handover.setMirrorInput(true, generation: ownerGeneration, epoch: waitingEpoch),
+      "another generation cannot mint input")
 check(!handover.setMirrorInput(true, generation: waitingGeneration, epoch: ownerEpoch),
       "the old epoch cannot mint input")
 check(handover.setMirrorInput(true, generation: waitingGeneration, epoch: waitingEpoch),
       "the promoted capture mints input")
+check(handover.allows(.scopedFieldFocus, to: waiting, generation: waitingGeneration),
+      "minted input carries focus")
 let promotedScope = handover.mirrorInputScope(for: waiting, generation: waitingGeneration)
 check(promotedScope != nil && promotedScope != oldOwnerScope, "the scope rotates at the move")
 check(handover.mirrorInputScope(for: oldOwner, generation: ownerGeneration) == nil,
