@@ -1,0 +1,43 @@
+name: Bug
+description: A viewer or the Mac host did the wrong thing
+title: " "
+labels:
+  - type:bug
+  - status:planned
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you saw, and what you expected.
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Mac host
+        - iPhone or iPad
+        - Galaxy or other Android
+        - More than one
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      options:
+        - P0, do this first
+        - P1, this release
+        - P2, after P0 and P1
+        - P3, backlog
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: The check or the on-device result that closes this.
+    validations:
+      required: true

@@ -1,0 +1,59 @@
+name: Story
+description: A capability or a chore for the current release
+title: " "
+labels:
+  - type:feature
+  - status:planned
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What to build
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - Feature
+        - Design
+        - Chore
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Mac host
+        - iPhone or iPad
+        - Galaxy or other Android
+        - More than one
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      options:
+        - P0, do this first
+        - P1, this release
+        - P2, after P0 and P1
+        - P3, backlog
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: Include the command or device check from docs/BUILD.md or docs/QUALIFICATION.md.
+    validations:
+      required: true
+  - type: textarea
+    id: out
+    attributes:
+      label: Out of scope
+      description: What this issue will leave alone.
+    validations:
+      required: false
