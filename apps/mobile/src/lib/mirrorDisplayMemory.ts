@@ -5,6 +5,7 @@
  */
 
 import { forgetMirrorMacQuality } from "./mirrorQualityMemory";
+import { forgetMirrorMacZoomMode } from "./mirrorZoomMemory";
 import type * as MobilePreferences from "../persistence/mobile-preferences";
 
 export type MirrorDisplayMap = Readonly<Record<string, string>>;
@@ -63,9 +64,9 @@ export function shouldForgetMirrorDisplayOnRemoval(status: MacRemovalStatus): bo
 }
 
 /**
- * Forget one removed Mac's display and quality picks through the preferences store in one
- * transaction. Resolves true when an entry was dropped, false when nothing was remembered;
- * rejects when the write fails, as the pairing itself is already gone.
+ * Forget one removed Mac's display, quality and Fit/Fill picks through the preferences store
+ * in one transaction. Resolves true when an entry was dropped, false when nothing was
+ * remembered; rejects when the write fails, as the pairing itself is already gone.
  */
 export async function forgetMirrorDisplayAfterRemoval(options: {
   readonly macId: string;
@@ -79,11 +80,14 @@ export async function forgetMirrorDisplayAfterRemoval(options: {
     const displayDropped = nextDisplay !== current.mirrorLastDisplayByMac;
     const nextQuality = forgetMirrorMacQuality(current.mirrorQualityByMac, options.macId);
     const qualityDropped = nextQuality !== current.mirrorQualityByMac;
-    forgotten = displayDropped || qualityDropped;
+    const nextZoomMode = forgetMirrorMacZoomMode(current.mirrorZoomModeByMac, options.macId);
+    const zoomModeDropped = nextZoomMode !== current.mirrorZoomModeByMac;
+    forgotten = displayDropped || qualityDropped || zoomModeDropped;
     if (!forgotten) return {};
     return {
       ...(displayDropped ? { mirrorLastDisplayByMac: nextDisplay } : {}),
       ...(qualityDropped ? { mirrorQualityByMac: nextQuality } : {}),
+      ...(zoomModeDropped ? { mirrorZoomModeByMac: nextZoomMode } : {}),
     };
   });
   return forgotten;

@@ -1705,10 +1705,10 @@ export function SavedMacMirrorSection({
         setOpenKey(null);
         const request = generation.current;
         const result = await home.forgetHomeMac(row.macId, row.revision);
-        // A confirmed removal forgets the Mac's remembered display and quality
-        // even if a blur retires this prompt mid-await; only `forgotten` clears
-        // them, and the write goes through the reactive preferences command so
-        // the Mirror screen sees it. A save failure surfaces in the notice.
+        // A confirmed removal forgets the Mac's remembered display, quality and
+        // Fit/Fill even if a blur retires this prompt mid-await; only `forgotten`
+        // clears them, through the reactive preferences command the Mirror
+        // screen reads. A save failure surfaces in the notice.
         let memoryLingered = false;
         if (shouldForgetMirrorDisplayOnRemoval(result.status)) {
           try {
@@ -1731,7 +1731,7 @@ export function SavedMacMirrorSection({
         if (!active()) return;
         report(
           memoryLingered
-            ? gt`Forgotten on this device, but its saved display or quality picks may linger.`
+            ? gt`Forgotten on this device, but its saved display, quality or Fit/Fill picks may linger.`
             : result.status === "forgotten"
               ? gt`Forgotten on this device.`
               : result.status === "stale"
