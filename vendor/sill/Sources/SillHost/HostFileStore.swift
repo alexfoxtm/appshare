@@ -70,11 +70,21 @@ final class HostFileStore {
         return placesFile(dir)
     }
 
+    /// Whether the folder can take a file now, or is the default AppShare can make again.
+    /// A chosen folder must already be there; AppShare never creates one the person chose.
+    static func usable(_ path: String) -> Bool {
+        if validate(path) { return true }
+        guard path == defaultPath else { return false }
+        var entry = stat()
+        guard lstat(path, &entry) != 0, errno == ENOENT else { return false }
+        return (try? directory((path as NSString).deletingLastPathComponent, createDefault: false)) != nil
+    }
+
     init(folder: String, offer: FileTransfer.Offer) throws {
         guard UploadWire.Frame.offer(offer).encoded() != nil else { throw Failure.invalid }
         self.folder = folder
         self.offer = offer
-        directory = try Self.directory(folder, createDefault: false)
+        directory = try Self.directory(folder, createDefault: true)
         let d = directory.fileDescriptor
         var space = statfs()
         guard fstatfs(d, &space) == 0, space.f_bavail >= (offer.size + 2_000_000_000) / UInt64(max(1, space.f_bsize)) + 1 else {

@@ -194,12 +194,104 @@ func checkDisconnectedHandoff(_ root: URL, socket: NWConnection) throws {
 }
 
 @MainActor
+func checkDefaultFolder(_ root: URL, socket: NWConnection, gate: LockGate, foreground: UploadForeground) async throws {
+    let fm = FileManager.default
+    let home = fm.homeDirectoryForCurrentUser
+    let expectedHome = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : root.appendingPathComponent("home").path
+    require(home.resolvingSymlinksInPath().path == URL(fileURLWithPath: expectedHome).resolvingSymlinksInPath().path,
+            "file-upload check must run with a disposable home")
+    let downloads = home.appendingPathComponent("Downloads")
+    try fm.createDirectory(at: downloads, withIntermediateDirectories: false)
+    let defaultFolder = HostFileStore.defaultPath
+    require(defaultFolder == downloads.appendingPathComponent("AppShare").path, "default folder path")
+    let settings = FolderFixture()
+    settings.fileFolder = defaultFolder
+    let server = StreamServer(gate: gate)
+    let routing = ConsentFixture(server: server, fileReceiver: HostFileReceiver(server: server, gate: gate))
+    let id = ObjectIdentifier(socket)
+    routing.remote = settings
+    routing.connections = [id: socket]
+    routing.fileSendHellos = [id: (socket, false)]
+    routing.scopedWindowMode = false
+    routing.connectFiles()
+
+    // The default folder is gone: Settings and the upload grant treat it as usable without
+    // creating it yet, and the next file makes it again and saves there.
+    require(!fm.fileExists(atPath: defaultFolder), "default folder fixture still exists")
+    require(settings.fileFolderUsable(), "deleted default folder was called unavailable")
+    require(HostFileStore.usable(defaultFolder), "deleted default folder was not usable")
+    require(!fm.fileExists(atPath: defaultFolder), "checking the default folder created it")
+    routing.refreshFilesConsent(for: nil)
+    let advertised = server.lastList.flatMap { Wire.decode(WindowList.self, from: $0.payload) }
+    require(server.uploadGrant(id) != nil && advertised?.hostFileReceive == UploadWire.generation,
+            "deleting the default folder took away the upload offer")
+    guard let grant = server.uploadGrant(id), let route = server.onUpload else { fatalError("no default upload grant") }
+    let bytes = Data([0x19, 0x20, 0x21])
+    let offer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "recreated.txt",
+                                   size: UInt64(bytes.count), sha256: digest(bytes))
+    var answered = false
+    route(.offer(offer), socket, grant, gate.snapshot, foreground) { answered = true }
+    try await until("default folder offer") { answered }
+    guard case .accept(let accept) = server.replies.last, accept.id == offer.id else { fatalError("default offer refused") }
+    await withCheckedContinuation { done in
+        route(.chunk(.init(id: offer.id, offset: 0, data: bytes)), socket, grant, gate.snapshot, foreground) { done.resume() }
+    }
+    guard case .complete(let receipt) = server.replies.last, receipt.id == offer.id,
+          receipt.savedFolder == defaultFolder, receipt.savedName == offer.name,
+          try Data(contentsOf: URL(fileURLWithPath: defaultFolder).appendingPathComponent(offer.name)) == bytes
+    else { fatalError("next file did not recreate the default folder and save there") }
+    print("PASS deleting the default folder kept its upload grant; the next file made it again and saved there")
+
+    // Downloads read-only: the default folder cannot be made. Settings calls it unusable and
+    // offers Reset to Default, which reports a failure until Downloads is writable again.
+    try fm.removeItem(atPath: defaultFolder)
+    try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: downloads.path)
+    defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: downloads.path) }
+    require(!HostFileStore.usable(defaultFolder) && !settings.fileFolderUsable(),
+            "an unmakable default folder was called usable")
+    routing.refreshFilesConsent(for: nil)
+    let refused = server.lastList.flatMap { Wire.decode(WindowList.self, from: $0.payload) }
+    require(server.uploadGrant(id) == nil && refused?.hostFileReceive == nil,
+            "an unmakable default folder kept its upload offer")
+    require(settings.setFileFolder(defaultFolder) != nil && !fm.fileExists(atPath: defaultFolder),
+            "Reset to Default made a folder in read-only Downloads or reported success")
+    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: downloads.path)
+    require(settings.setFileFolder(defaultFolder) == nil && fm.fileExists(atPath: defaultFolder),
+            "Reset to Default did not make the folder again")
+    print("PASS read-only Downloads made the default folder unavailable; Reset to Default reported the failure and then made it")
+
+    // A chosen folder that is gone stays unusable and is never created by checking, granting or
+    // receiving.
+    let chosen = root.appendingPathComponent("chosen-missing")
+    settings.fileFolder = chosen.path
+    require(!fm.fileExists(atPath: chosen.path) && !HostFileStore.usable(chosen.path) && !settings.fileFolderUsable(),
+            "missing chosen folder was called usable")
+    routing.refreshFilesConsent(for: nil)
+    let chosenList = server.lastList.flatMap { Wire.decode(WindowList.self, from: $0.payload) }
+    require(server.uploadGrant(id) == nil && chosenList?.hostFileReceive == nil,
+            "a missing chosen folder kept its upload offer")
+    let chosenOffer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "chosen.txt", size: 1,
+                                         sha256: digest(Data([1])))
+    require((try? HostFileStore(folder: chosen.path, offer: chosenOffer)) == nil && !fm.fileExists(atPath: chosen.path),
+            "AppShare created the chosen folder or accepted it when gone")
+    print("PASS a missing chosen folder stayed unusable and was never created")
+}
+
+func checkSettingsReset(_ work: URL) throws {
+    let source = try String(contentsOf: work.appendingPathComponent("SettingsPanes.swift.txt"), encoding: .utf8)
+    require(source.contains("if folder != remote.defaultFileFolder || !usable { Button(\"Reset to Default\")"),
+            "Received Files hides Reset to Default when the default folder is unusable")
+    print("PASS Received Files offers Reset to Default when the default folder is unusable")
+}
+
+@MainActor
 func run() async throws {
     // HostFileStore accepts a folder only when its path is the kernel path. URL
     // resolution leaves /var in place; realpath matches that path.
     guard let resolved = realpath(CommandLine.arguments[1], nil) else { fatalError("fixture root") }
     defer { free(resolved) }
     let root = URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
+    try checkSettingsReset(root)
     let dest = root.appendingPathComponent("chosen")
     let fm = FileManager.default
     try fm.createDirectory(at: dest, withIntermediateDirectories: false)
@@ -581,6 +673,7 @@ func run() async throws {
     require(!fm.fileExists(atPath: dest.appendingPathComponent("wrong").path), "commit after lock")
     gate.set(.unlocked)
     try await checkQueuedFolder(root, socket: a, gate: gate, foreground: UploadForeground(foreground)!)
+    try await checkDefaultFolder(root, socket: a, gate: gate, foreground: UploadForeground(foreground)!)
     try checkDisconnectedHandoff(root, socket: a)
     let viewer = StreamClient()
     let scene = UIWindowScene()

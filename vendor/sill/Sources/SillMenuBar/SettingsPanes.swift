@@ -1193,7 +1193,7 @@ private struct ReceivedFilesSection: View {
                     panel.resolvesAliases = false
                     if panel.runModal() == .OK, let url = panel.url { choose(url.path) }
                 }
-                if folder != remote.defaultFileFolder { Button("Reset to Default") { choose(remote.defaultFileFolder) } }
+                if folder != remote.defaultFileFolder || !usable { Button("Reset to Default") { choose(remote.defaultFileFolder) } }
                 if !folder.isEmpty {
                     Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
                 }

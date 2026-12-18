@@ -96,11 +96,11 @@ package final class RemoteAccess {
     }
 
     /// Whether the chosen folder can still take a file: it may have been deleted, unmounted or
-    /// made read-only since it was chosen. Received Files shows this; every upload grant is
-    /// checked against the folder again anyway.
+    /// made read-only since it was chosen. The default folder can be made again when deleted.
+    /// Received Files shows this; every upload grant is checked against the folder again anyway.
     package func fileFolderUsable() -> Bool {
         guard let fileFolder else { return true }
-        return HostFileStore.validate(fileFolder)
+        return HostFileStore.usable(fileFolder)
     }
 
     package func allowFiles(_ allowed: Bool, device: PairedDeviceSummary) -> String? {

@@ -75,6 +75,7 @@ with out.open("w") as target:
     for prop in ["var onFilesChanged:", "var canChangeFileFolder:"]:
         emit(next(line for line in remote.splitlines() if prop in line))
     emit(declaration(remote, "func setFileFolder("))
+    emit(declaration(remote, "func fileFolderUsable("))
     emit("}")
     emit("extension ConsentFixture {")
     emit("func connectFiles() {")

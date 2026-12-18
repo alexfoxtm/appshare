@@ -7390,7 +7390,7 @@ package final class StreamCoordinator {
         let id = ObjectIdentifier(connection)
         guard lock == lockGate.snapshot else { return nil }
         guard lock.reading == .unlocked, let hello = fileSendHellos[id],
-              let folder = uploadFolder(connection), HostFileStore.validate(folder) else {
+              let folder = uploadFolder(connection), HostFileStore.usable(folder) else {
             server.revokeUploadGrant(for: id)
             return nil
         }

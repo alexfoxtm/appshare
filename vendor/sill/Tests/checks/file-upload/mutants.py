@@ -18,6 +18,9 @@ AF = "iOSClient/AppleFileSender.swift"
 UW = "Sources/StreamProtocol/UploadWire.swift"
 UN = "Sources/StreamProtocol/UploadNames.swift"
 FT = "Sources/StreamProtocol/FileTransfer.swift"
+CO = "Sources/SillHost/StreamCoordinator.swift"
+RA = "Sources/SillHost/RemoteAccess.swift"
+SP = "Sources/SillMenuBar/SettingsPanes.swift"
 
 MUTANTS = [
     # HostFileStore: verification, metadata, and exclusive placement.
@@ -42,6 +45,28 @@ MUTANTS = [
     ("the reserved name is not exclusive", HS,
      "let placeholder = openat(d, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)",
      "let placeholder = openat(d, name, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)"),
+    # Default received-files folder: missing default is usable and remade; chosen folder is not.
+    ("the next file does not make the default folder", HS,
+     "directory = try Self.directory(folder, createDefault: true)",
+     "directory = try Self.directory(folder, createDefault: false)"),
+    ("a chosen folder is created", HS,
+     "if createDefault, path == defaultPath, index == parts.count - 1",
+     "if createDefault, index == parts.count - 1"),
+    ("a deleted default folder is unusable", HS,
+     "if validate(path) { return true }\n        guard path == defaultPath else { return false }",
+     "if validate(path) { return true }\n        guard path == defaultPath, false else { return false }"),
+    ("a missing chosen folder counts usable", HS,
+     "guard path == defaultPath else { return false }",
+     "guard path == defaultPath else { return true }"),
+    ("the upload grant ignores the missing default", CO,
+     "let folder = uploadFolder(connection), HostFileStore.usable(folder) else {",
+     "let folder = uploadFolder(connection), HostFileStore.validate(folder) else {"),
+    ("Settings calls a deleted default folder unusable", RA,
+     "return HostFileStore.usable(fileFolder)",
+     "return HostFileStore.validate(fileFolder)"),
+    ("Reset to Default hides for an unusable default folder", SP,
+     "if folder != remote.defaultFileFolder || !usable { Button(\"Reset to Default\")",
+     "if folder != remote.defaultFileFolder { Button(\"Reset to Default\")"),
     # HostFileReceiver: rows, admission, folder changes, verification and lock holds.
     ("a saved row is cleared by a disconnect", HR,
      "if case .receiving = status, (connection == nil || statusOwner == connection),",
@@ -156,6 +181,7 @@ def build_and_run(root, t):
     lines = open(os.path.join(sill, "iOSClient/AppleFileSender.swift")).readlines()
     with open(os.path.join(work, "AppleFileSender.swift"), "w") as out:
         out.writelines(l for l in lines if l.rstrip("\n") not in ("import UIKit", "import StreamProtocol"))
+    shutil.copyfile(os.path.join(sill, SP), os.path.join(work, "SettingsPanes.swift.txt"))
     seams = subprocess.run([sys.executable, os.path.join(HERE, "production-seams.py"),
                             os.path.join(sill, "iOSClient"), os.path.join(work, "AppleSeams.swift")],
                            capture_output=True, text=True)
@@ -170,11 +196,16 @@ def build_and_run(root, t):
                            capture_output=True, text=True)
     if built.returncode != 0:
         return None, "did not compile\n" + (built.stdout + built.stderr)[:400]
+    home = tempfile.mkdtemp(prefix="appshare-upload-home-", dir="/Users/Shared")
     try:
-        run = subprocess.run([exe, work], capture_output=True, text=True, timeout=300, cwd=sill)
-    except subprocess.TimeoutExpired:
-        return -1, "timed out"
-    return run.returncode, (run.stdout + run.stderr)
+        env = dict(os.environ, CFFIXED_USER_HOME=home, HOME=home)
+        try:
+            run = subprocess.run([exe, work, home], capture_output=True, text=True, timeout=300, cwd=sill, env=env)
+        except subprocess.TimeoutExpired:
+            return -1, "timed out"
+        return run.returncode, (run.stdout + run.stderr)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
 
 
 def main():
@@ -187,7 +218,7 @@ def main():
             continue
         with tempfile.TemporaryDirectory() as t:
             sill = os.path.join(t, "sill")
-            for path in set(DIRECT + SEAMS + ["iOSClient/AppleFileSender.swift", "iOSClient/MacTerminalSessionStore.swift"]):
+            for path in set(DIRECT + SEAMS + [SP, "iOSClient/AppleFileSender.swift", "iOSClient/MacTerminalSessionStore.swift"]):
                 dst = os.path.join(sill, path)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 shutil.copyfile(os.path.join(ROOT, path), dst)
