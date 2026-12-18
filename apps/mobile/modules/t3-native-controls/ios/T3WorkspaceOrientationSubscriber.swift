@@ -14,12 +14,19 @@ public final class T3WorkspaceOrientationSubscriber: ExpoAppDelegateSubscriber {
     hingeWindows.contains(window)
   }
 
-  /// A hinged window, or one UIKit already lays out at regular width, follows the device:
+  /// The short side below which a window takes the phone's grammar. The Mirror layout
+  /// uses the same fallback when a size class is missing.
+  private static let compactWindowShortSide: CGFloat = 600
+
+  /// A hinged window, or a tablet-sized regular-width window, follows the device:
   /// nothing pins it to portrait, so no geometry request ever fights a Duo pose.
-  /// Regular width is a size class, not an iPad: the Duo's outer display is compact.
+  /// A compact-width window keeps the portrait lock, and regular width alone is not
+  /// an iPad: a Max phone in landscape is regular but still phone-sized.
   static func rotatesFreely(_ window: UIWindow) -> Bool {
     if followsHinge(window) { return true }
-    return window.traitCollection.horizontalSizeClass == .regular
+    guard window.traitCollection.horizontalSizeClass == .regular else { return false }
+    let bounds = window.bounds
+    return min(bounds.width, bounds.height) >= compactWindowShortSide
   }
 
   public func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
