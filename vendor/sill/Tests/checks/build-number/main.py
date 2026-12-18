@@ -81,4 +81,12 @@ with tempfile.TemporaryDirectory(dir=scratch) as directory:
     for rel in ("scripts/build-mac-app.sh", "vendor/sill-android/app/build.gradle.kts"):
         assert "APPSHARE_BUILD_NUMBER" not in (root / rel).read_text(), rel
 
-    print("build-number: concurrent reservations, corrupt-state guard, shared release number and entry-point selection passed")
+    # The platform limit: the number just under it is still given, the one past it is refused.
+    exhausted = invoke("ipad", "--after", "999999999", check=False)
+    assert exhausted.returncode == 1 and "exhausted" in exhausted.stderr, exhausted
+    assert invoke("ipad", "--after", "999999998").stdout.strip() == "999999999"
+    # A platform that is not one of the three is a usage error.
+    unknown = invoke("watch", check=False)
+    assert unknown.returncode == 2, unknown
+
+    print("build-number: concurrent reservations, corrupt-state guard, shared release number, platform limits and entry-point selection passed")
