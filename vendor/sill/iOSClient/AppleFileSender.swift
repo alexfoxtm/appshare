@@ -300,6 +300,8 @@ final class AppleFileSender: ObservableObject {
             return "The transfer was stopped on the Mac."
         case "busy":
             return "The Mac is already receiving a file. Try again when it finishes."
+        case "rateLimited":
+            return "The Mac is receiving files too quickly. Wait a moment, then try again."
         case "timeout":
             return "The transfer took too long and stopped. Try again."
         case "unconsented":
