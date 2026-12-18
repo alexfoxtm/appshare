@@ -91,11 +91,20 @@ describe("one vector per failure class", () => {
     expect(result.action).toBe("retry");
   });
 
+  test("Mac unreachable: no route still says it, under `refused`", () => {
+    // `refused` is what a missing Home route, a blocked route retry and an
+    // offer timeout publish: the Mac has no reachable route.
+    const result = problem({ share: { phase: "none" }, connection: closed("refused") });
+    expect(result.kind).toBe("macUnreachable");
+    expect(result.title).toBe("Can’t reach this Mac");
+  });
+
   test("a deliberate Mac goodbye is not unreachability", () => {
-    // Remote Access or internet access was turned off: the Mac answered.
+    // Remote Access or internet access was turned off: the Mac answered, and
+    // its own close reason is published separately from `refused`.
     const result = classify({
       share: { phase: "none" },
-      connection: closed("refused"),
+      connection: closed("remoteAccessOff"),
     });
     expect(result).toBeNull();
   });

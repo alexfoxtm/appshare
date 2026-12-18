@@ -86,12 +86,10 @@ const ENGINE_STOP_REASONS: ReadonlySet<CloseReason> = new Set([
   "moduleDestroyed",
 ]);
 
-// `refused` is the Mac's own goodbye (Remote Access or internet access was
-// turned off), so the Mac answered and is not unreachable: its close line is
-// already honest. Only reasons that leave reachability in doubt belong here.
 const UNREACHABLE_REASONS: ReadonlySet<CloseReason> = new Set([
   "networkLost",
   "timeout",
+  "refused",
   "busy",
   "macSleeping",
   "macRestarting",

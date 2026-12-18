@@ -1028,8 +1028,9 @@ data class MirrorGoodbye(
       "removed" -> "removed"
       "windowClosed" -> "windowClosed"
       // Remote Access or internet access was turned off: the Mac closed on
-      // purpose, but the phone has no copy of its own for either.
-      "remoteOff", "internetOff" -> "refused"
+      // purpose. Keep it apart from `refused`, which is a missing Home route,
+      // a blocked route retry or an offer timeout.
+      "remoteOff", "internetOff" -> "remoteAccessOff"
       else -> null
     }
 }

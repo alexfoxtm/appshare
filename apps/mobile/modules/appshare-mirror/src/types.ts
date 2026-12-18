@@ -40,6 +40,8 @@ export type CloseReason =
   | "networkLost"
   | "windowClosed"
   | "refused"
+  // The Mac's own goodbye: Remote Access or internet access was turned off.
+  | "remoteAccessOff"
   | "timeout"
   | "macLocked"
   | "macSessionUnavailable"

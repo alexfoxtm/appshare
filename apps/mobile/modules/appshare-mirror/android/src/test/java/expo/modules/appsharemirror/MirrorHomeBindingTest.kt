@@ -124,8 +124,8 @@ class MirrorHomeBindingTest {
       """{"reason":"busy"}""" to "busy",
       """{"reason":"update","message":"Update AppShare."}""" to "updateRequired",
       """{"reason":"removed"}""" to "removed",
-      """{"reason":"remoteOff"}""" to "refused",
-      """{"reason":"internetOff"}""" to "refused",
+      """{"reason":"remoteOff"}""" to "remoteAccessOff",
+      """{"reason":"internetOff"}""" to "remoteAccessOff",
       """{"reason":"future","message":"later"}""" to "networkLost",
     )
     for ((goodbye, reason) in cases) {
