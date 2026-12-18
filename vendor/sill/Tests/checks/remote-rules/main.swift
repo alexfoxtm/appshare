@@ -327,6 +327,17 @@ check("#309: no answer over Tailscale: the Mac's end, as before",
       RemoteCopy.dialFailure(.noAnswer, mac: "Mac mini", candidate: vpnC, vpnName: "Tailscale", device: "iPhone")
         == "Mac mini didn’t answer. It may be asleep, or Tailscale may be off on the Mac.")
 
+// Issue 197: a revoked AppShare Network connection names this device, not always an iPad.
+check("embedded revoked: an iPhone says this iPhone",
+      RemoteCopy.embeddedRevoked(mac: "Mac mini", device: "iPhone")
+        == "Mac mini no longer accepts this iPhone. Open Pair Device in AppShare on the Mac and pair again.")
+check("embedded revoked: an iPad says this iPad",
+      RemoteCopy.embeddedRevoked(mac: "Mac mini", device: "iPad")
+        == "Mac mini no longer accepts this iPad. Open Pair Device in AppShare on the Mac and pair again.")
+let embeddedRemoteSource = (try? String(contentsOfFile: "iOSClient/StreamClient+Remote.swift", encoding: .utf8)) ?? ""
+check("embedded revoked uses StreamClient.deviceWord",
+      embeddedRemoteSource.contains("case .revoked where !pairing:\n            return RemoteCopy.embeddedRevoked(mac: mac, device: StreamClient.deviceWord)"))
+
 // #140: the launch, a pairing, a SIGKILL and the next launch with each Keychain and UserDefaults fault, in launch.swift.
 launchModel()
 

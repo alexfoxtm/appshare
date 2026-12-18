@@ -8,7 +8,8 @@
 # UserDefaults fault); and the VPN addresses a saved Mac keeps when a later list lacks them
 # (vpnmemory.swift, 2026-11-11: Noah's night as a model, the rule, the dial, the words, the records);
 # and a local address typed onto a saved Mac's record without pairing (typedadd.swift, 2026-11-27:
-# LAN-only policy, duplicates, cap, stale/revoked/embedded/pending guards, typed dial group).
+# LAN-only policy, duplicates, cap, stale/revoked/embedded/pending guards, typed dial group); and
+# the revoked AppShare Network sentence for an iPhone and an iPad (issue 197).
 #   Tests/checks/remote-rules/run.sh             compile and run the check
 #   Tests/checks/remote-rules/run.sh --mutants   one-line mutants of the three files; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"

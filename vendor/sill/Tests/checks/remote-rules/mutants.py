@@ -16,6 +16,8 @@ M = [
     (D, "sightings: a leave dated at the first sighting", "for name in previous.since.keys where !listed.contains(name) { next.leftAt[name] = now }",
         "for name in previous.since.keys where !listed.contains(name) { next.leftAt[name] = previous.since[name] }"),
     (D, "flat retries", "static let remoteRetry: [Double] = [2, 4, 8, 10]", "static let remoteRetry: [Double] = [2, 2, 2, 2]"),
+    (R, "#197: embedded revoked hard-codes iPad", '"\\(mac) no longer accepts this \\(device). Open Pair Device in AppShare on the Mac and pair again."',
+        '"\\(mac) no longer accepts this iPad. Open Pair Device in AppShare on the Mac and pair again."'),
     (R, "#309: VPN off blames this device alone", 'return "\\(name) looks off on this \\(device) or on \\(mac). Turn it on for both, then tap \\(mac)."',
         'return "\\(name) looks off on this \\(device). Turn it on, then tap \\(mac)."'),
     (R, "#309: a Tailscale name's lookup asks about this device alone", 'Is Tailscale on, here and on \\(mac)?"', 'Is Tailscale on?"'),

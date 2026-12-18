@@ -509,7 +509,7 @@ extension StreamClient {
         case .wrongMac:
             return "\(mac) presented a different key. If AppShare was reset on that Mac, forget it here and pair again."
         case .revoked where !pairing:
-            return "\(mac) no longer accepts this iPad. Open Pair Device in AppShare on the Mac and pair again."
+            return RemoteCopy.embeddedRevoked(mac: mac, device: StreamClient.deviceWord)
         case .revoked where pairing, .refused where pairing:
             return "Open Pair Device in AppShare on \(mac), then try again."
         case .busy:

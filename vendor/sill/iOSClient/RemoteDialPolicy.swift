@@ -489,6 +489,11 @@ enum RemoteDialPolicy {
 
 /// The status line's words for a remote dial that failed and for a goodbye (§7.8).
 enum RemoteCopy {
+    /// An AppShare Network connection refused because the Mac removed this device (`embeddedFailure`).
+    static func embeddedRevoked(mac: String, device: String) -> String {
+        "\(mac) no longer accepts this \(device). Open Pair Device in AppShare on the Mac and pair again."
+    }
+
     static func dialFailure(_ failure: RemoteDialPolicy.Failure, mac: String, candidate: RemoteDialPolicy.Candidate?,
                             vpnName: String?, device: String) -> String {
         let at = candidate?.display ?? "its address"
