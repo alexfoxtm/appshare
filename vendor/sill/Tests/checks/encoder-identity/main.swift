@@ -22,6 +22,9 @@ check(!EncoderIdentity(false).takesHardware(created: false), "software identity 
 // Hardware.
 check(EncoderIdentity(true) == .hardware && EncoderIdentity(true).label == "hardware",
       "a measured hardware session is hardware")
+check(EncoderIdentity(false).measured == false, "a software identity says false")
+check(EncoderIdentity(true).measured == true, "a hardware identity says true")
+check(EncoderIdentity(nil).measured == nil, "an unknown identity says nothing")
 check(EncoderIdentity(true).takesHardware(created: true), "a created hardware session takes the size")
 check(!EncoderIdentity(true).takesHardware(created: false), "hardware identity without a session takes nothing")
 
