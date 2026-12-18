@@ -442,7 +442,7 @@ public enum SessionDialer {
     /// first (a non-P-256 key never reaches the point-shape check); trust is
     /// the pin alone — names, dates and chains mean nothing.
     static func tlsOptions(identity: RemoteIdentity,
-                           pin: Data,
+                           pin: Data?,
                            verification: Verification,
                            alpn: String,
                            requireChallenge: Bool = false,
@@ -475,7 +475,10 @@ public enum SessionDialer {
                 return
             }
             let digest = SPKI.fingerprint(point: point)
-            let matched = constantTimeEqual(digest, pinCopy)
+            // A typed code dials without a pin: the PAKE binds this key, and
+            // the six-digit comparison is what the person trusts. Every other
+            // path requires the pin to match exactly.
+            let matched = pinCopy.map { constantTimeEqual(digest, $0) } ?? true
             verification.record(presented: digest, matched: matched)
             complete(matched)
         }, queue)
