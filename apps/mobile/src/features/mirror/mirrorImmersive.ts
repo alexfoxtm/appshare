@@ -145,7 +145,7 @@ export function mirrorPictureBottom(input: {
 }
 
 /**
- * The glass Fill may reach on a Duo: the window less the rail column. A left
+ * The glass Fill may reach beside a side bar: the window less the bar column. A left
  * rail keeps its right edge, a right rail its left edge. The top strip is not
  * an exclusion: it draws no background, so the picture runs under it.
  */
@@ -153,12 +153,20 @@ export function mirrorFillBounds(input: {
   readonly picture: MirrorRect;
   readonly window: { readonly width: number; readonly height: number };
   readonly rail: MirrorRect | null;
+  /** An active book fold: Fill stays on the picture's own pane. */
+  readonly hinge?: MirrorHinge | null;
 }): MirrorRect {
   const { picture, window, rail } = input;
   const railOnLeft = rail !== null && rail.x + rail.width <= picture.x;
   const railOnRight = rail !== null && rail.x >= picture.x + picture.width;
-  const left = railOnLeft ? Math.max(0, Math.min(window.width, rail.x + rail.width)) : 0;
-  const right = railOnRight ? Math.max(left, Math.min(window.width, rail.x)) : window.width;
+  let left = railOnLeft ? Math.max(0, Math.min(window.width, rail.x + rail.width)) : 0;
+  let right = railOnRight ? Math.max(left, Math.min(window.width, rail.x)) : window.width;
+  const fold = input.hinge?.orientation === "vertical" ? input.hinge.rect : null;
+  if (fold !== null && fold.x + fold.width <= picture.x) {
+    left = Math.max(left, Math.min(right, fold.x + fold.width + MIRROR_HINGE_CLEARANCE));
+  } else if (fold !== null && fold.x >= picture.x + picture.width) {
+    right = Math.min(right, Math.max(left, fold.x - MIRROR_HINGE_CLEARANCE));
+  }
   return {
     x: left,
     y: 0,

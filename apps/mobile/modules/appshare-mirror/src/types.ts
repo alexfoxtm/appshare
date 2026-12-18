@@ -262,7 +262,8 @@ export type MirrorError = {
   message: string;
 };
 
-export type StartAt = "fit" | "cover";
+/** `auto` fills only when covering crops little of the picture (`MIRROR_AUTO_FILL_MAX_COVER`). */
+export type StartAt = "fit" | "cover" | "auto";
 
 /**
  * Kind 16's host settings for a quality control (`HostSettingsState`, sill's
@@ -311,11 +312,8 @@ export type HostSettings =
     };
 
 /**
- * One picture for a window choice, as `onWindowArtwork` delivers it: a
- * bounded data URI an Image can draw. An icon is the app's PNG shared by
- * every row with an equal app name; a still is one window's JPEG drawn only
- * in its own row. In memory only, for the one live choices list; never a
- * file and never logged.
+ * One picture for a window choice: a bounded data URI. An icon is shared by every row of
+ * one app; a still belongs to one window's row. Held in memory only, never written or logged.
  */
 export type WindowArtworkKind = "icon" | "still";
 

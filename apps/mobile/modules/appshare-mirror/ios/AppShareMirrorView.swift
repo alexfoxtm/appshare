@@ -32,7 +32,7 @@ final class AppShareMirrorView: ExpoView {
   let onTextSelectionChange = EventDispatcher()
 
   var startAt: String = "fit" {
-    didSet { if startAt != "fit" && startAt != "cover" { startAt = "fit" } }
+    didSet { if startAt != "fit" && startAt != "cover" && startAt != "auto" { startAt = "fit" } }
   }
   var pinchEnabled = true
   // Only a new prop batch may publish choices. Layout and rehosting can
@@ -369,14 +369,16 @@ final class AppShareMirrorView: ExpoView {
       self.target = target
       // A window share always starts at fit and ignores `startAt`; a screen
       // share starts at `startAt`. Read once here, never on rotation (§5.5).
-      if target == .window || startAt == "fit" {
+      let cover = MirrorGeometry.coverZoom(pane: pane, picture: size)
+      if target == .window || startAt == "fit"
+        || (startAt == "auto" && cover > MirrorGeometry.autoFillMaxCover) {
         base = MirrorBaseScale.fit
         zoom = MirrorGeometry.minZoom
       } else {
         base = MirrorBaseScale.fill
-        zoom = MirrorGeometry.coverZoom(pane: pane, picture: size)
+        zoom = cover
       }
-      lastDrawable = LastDrawable(pane: pane, cover: MirrorGeometry.coverZoom(pane: pane, picture: size))
+      lastDrawable = LastDrawable(pane: pane, cover: cover)
       pan = .zero
       gesture = "idle"
       sendViewportChange()

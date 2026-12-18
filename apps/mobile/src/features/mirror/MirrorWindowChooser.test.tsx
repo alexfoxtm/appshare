@@ -310,6 +310,23 @@ vi.mock("react-native-gesture-handler", () => ({
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ addListener: () => () => {}, setOptions: () => {} }),
 }));
+// The system bar's items are UIKit bar buttons; here each one draws as a labelled button.
+vi.mock("../../components/ui/Toolbar", () => ({
+  Toolbar: Object.assign((props: { readonly children?: ReactNode }) => <>{props.children}</>, {
+    Button: (props: {
+      readonly accessibilityLabel: string;
+      readonly disabled?: boolean;
+      readonly onPress?: () => void;
+    }) => (
+      <button
+        aria-label={props.accessibilityLabel}
+        disabled={props.disabled}
+        onClick={props.onPress}
+      />
+    ),
+  }),
+}));
+vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
 vi.mock("expo", () => ({
   Platform: { OS: "ios" },
   requireNativeView: () => () => null,

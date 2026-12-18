@@ -15,6 +15,7 @@ import {
   isDrawablePaneAndPicture,
   isInsideFrame,
   maxZoomFor,
+  MIRROR_AUTO_FILL_MAX_COVER,
   MIRROR_MIN_ZOOM,
   panLimits,
   pinchStep,
@@ -115,7 +116,11 @@ export function applyFirstFrame(
   picture: Size,
   target: ShareTarget,
 ): MirrorViewState {
-  const startFilled = target === "screen" && state.startAt !== "fit";
+  const startFilled =
+    target === "screen" &&
+    (state.startAt === "cover" ||
+      (state.startAt === "auto" &&
+        coverZoomFor(state.pane, picture) <= MIRROR_AUTO_FILL_MAX_COVER));
   const startZoom = startFilled ? coverZoomFor(state.pane, picture) : MIRROR_MIN_ZOOM;
   return {
     ...state,

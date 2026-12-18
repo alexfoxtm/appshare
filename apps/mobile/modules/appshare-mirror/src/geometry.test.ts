@@ -495,6 +495,21 @@ describe("behaviour checks (pure)", () => {
     expect(drawnHeight).toBeGreaterThanOrEqual(pane.height - 1e-6);
   });
 
+  test("10b: startAt=auto fills a near-shape screen and fits one it would crop", () => {
+    const start = (pane: Size, picture: Size) =>
+      viewportOf(
+        applyFirstFrame(initialMirrorViewState(pane, { startAt: "auto" }), picture, "screen"),
+      );
+    expect(start({ width: 1400, height: 960 }, { width: 1512, height: 982 })).toMatchObject({
+      isCover: true,
+    });
+    // The Duo's open landscape pane against a 16:10 Mac: a 23% cut, so it fits.
+    expect(start({ width: 860, height: 669 }, { width: 1728, height: 1080 })).toMatchObject({
+      zoom: 1,
+      isFit: true,
+    });
+  });
+
   test("11: fit() on a screen that started at cover returns to zoom 1", () => {
     const state = applyFirstFrame(
       initialMirrorViewState(pane, { startAt: "cover" }),

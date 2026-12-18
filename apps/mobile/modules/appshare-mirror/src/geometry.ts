@@ -16,6 +16,11 @@ export const MIRROR_MAGNIFY = 5;
  * and starts, commands and resizes never settle.
  */
 export const MIRROR_PINCH_SETTLE = 1.02;
+/**
+ * `startAt: "auto"` fills while the cover is at most this: about 5% cut from each side of one
+ * axis. A larger cut would hide the Mac's menu bar or Dock, so the share starts at fit.
+ */
+export const MIRROR_AUTO_FILL_MAX_COVER = 1.12;
 
 function isPositiveFinite(value: number): boolean {
   return Number.isFinite(value) && value > 0;

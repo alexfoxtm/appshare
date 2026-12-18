@@ -20,6 +20,8 @@ enum MirrorGeometry {
   /// Pinch settle band (§5.4). Ends a pinch only; `fitAvailable` never uses
   /// it, and starts, commands and resizes never settle.
   static let pinchSettle = 1.02
+  /// `startAt: "auto"` fills while the cover is at most this (`MIRROR_AUTO_FILL_MAX_COVER`).
+  static let autoFillMaxCover = 1.12
   /// Fractions this close to a frame edge are the edge, not the letterbox.
   static let edgeTolerance = 1e-9
 
