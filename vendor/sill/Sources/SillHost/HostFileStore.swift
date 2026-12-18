@@ -48,8 +48,8 @@ final class HostFileStore {
     }
 
     /// Whether this Mac can put a file in the folder: a probe is created and renamed there, then
-    /// removed. A volume without RENAME_EXCL still passes, because `commit` falls back to a
-    /// reserved rename; one that cannot take a file at all fails here, when the folder is chosen,
+    /// removed. A volume without RENAME_EXCL still passes, because `commit` falls back to claiming
+    /// the name; one that cannot take a file at all fails here, when the folder is chosen,
     /// rather than after a whole transfer.
     private static func placesFile(_ dir: FileHandle) -> Bool {
         let name = ".AppShare Probe " + UUID().uuidString

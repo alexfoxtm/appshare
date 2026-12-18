@@ -533,7 +533,32 @@ func run() async throws {
     require(swapSaved == "swap (2).bin", "a swapped claimed name was reported as saved")
     require(swapKept == newcomer, "a file that took the claimed name was replaced")
     require(swapReceived == arriving, "the received bytes were lost instead of saved under the next name")
-    print("PASS a volume without RENAME_EXCL saves, numbers a second file, keeps an incumbent, and never replaces a name swapped in after the claim")
+    // Cleaning up a cancelled claim unlinks only while the name is still ours: a newcomer that
+    // took it in that window is never removed.
+    let cancelledOffer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "cancelled.bin",
+                                            size: UInt64(arriving.count), sha256: digest(arriving))
+    let cancelledStore = try HostFileStore(folder: exfat.path, offer: cancelledOffer)
+    try cancelledStore.write(.init(id: cancelledOffer.id, offset: 0, data: arriving))
+    try cancelledStore.verify()
+    let cancelledPath = exfat.appendingPathComponent("cancelled.bin")
+    var cancelledSave = false
+    do {
+        _ = try cancelledStore.commit { placement, operation in
+            if placement == .exclusive { return ENOTSUP }
+            if placement == .claim {
+                // The claim exists, then another process replaces it before the cancel lands.
+                _ = operation()
+                try! fm.removeItem(at: cancelledPath)
+                try! newcomer.write(to: cancelledPath)
+                return nil
+            }
+            return operation()
+        }
+    } catch { cancelledSave = true }
+    let cancelledKept = try Data(contentsOf: cancelledPath)
+    require(cancelledSave, "a cancelled claim reported a save")
+    require(cancelledKept == newcomer, "a cancelled claim removed a name that was no longer its own")
+    print("PASS a volume without RENAME_EXCL saves, numbers a second file, keeps an incumbent, and never replaces or removes a name swapped in after the claim")
     let saveWords = FileTransfer.CancelReason.pathFailureSentence("cantSave")
     let roomWords = FileTransfer.CancelReason.pathFailureSentence("noRoom")
     require(saveWords != nil && roomWords != nil && FileTransfer.CancelReason.pathFailureSentence("hashMismatch") == nil,
