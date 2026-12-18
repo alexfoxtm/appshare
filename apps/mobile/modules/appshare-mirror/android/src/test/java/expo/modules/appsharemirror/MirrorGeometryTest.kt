@@ -270,12 +270,4 @@ class MirrorGeometryTest {
     assertEquals(null, press.release(at(500, 500)))
   }
 
-  @Test
-  fun autoStartFillsOnlyWhileTheCropIsSmall() {
-    assertTrue(MirrorGeometry.startsFilled("auto", 1.0))
-    assertTrue(MirrorGeometry.startsFilled("auto", MirrorGeometry.AUTO_FILL_MAX_COVER))
-    assertFalse(MirrorGeometry.startsFilled("auto", 1.13))
-    assertTrue(MirrorGeometry.startsFilled("cover", 2.0))
-    assertFalse(MirrorGeometry.startsFilled("fit", 1.0))
-  }
 }

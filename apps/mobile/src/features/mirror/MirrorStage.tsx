@@ -2514,7 +2514,7 @@ export function MirrorStage(props: {
               <MirrorView
                 key={zoom.key}
                 ref={zoom.ref}
-                startAt={Platform.OS === "android" ? "auto" : "fit"}
+                startAt="auto"
                 pointerEvents={dropdownOpen || waitingForWindow ? "none" : "auto"}
                 pinchEnabled
                 {...streamPreferences}

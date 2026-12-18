@@ -235,6 +235,7 @@ let loadState: "loading" | "failed" | "ready" = "ready";
 const retryLoad = vi.fn();
 let viewStream: {
   accessibilityActions?: readonly { name: string; label?: string }[];
+  startAt?: string;
   onTakeControl?: () => void;
   maxFrameRate?: number;
   maxStreamLongEdge?: number;
@@ -1086,6 +1087,13 @@ async function startSharedControl(ui: Awaited<ReturnType<typeof openPopover>>) {
   await act(async () => ui.emit(activeControl));
   await act(async () => ui.emitViewport(viewport));
 }
+
+it("starts a share on the auto rule, so a near shape opens filled", async () => {
+  // iOS used to pass "fit", so its first frame never took the cover even a sliver away.
+  await using ui = await openPopover();
+  await startSharedControl(ui);
+  expect(viewStream.startAt).toBe("auto");
+});
 
 it("keeps the Spaces row at a width where the capsule shortcut cannot fit", async () => {
   // 390 pt: the capsule pane is 358, short of the 705 the shortcut needs with
