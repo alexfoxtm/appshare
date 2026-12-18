@@ -53,7 +53,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   var startAt: String = "fit"
     set(value) {
-      field = if (value == "cover") "cover" else "fit"
+      field = if (value == "cover" || value == "auto") value else "fit"
     }
   var pinchEnabled: Boolean = true
 
@@ -646,7 +646,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     picture = size
     this.target = target
     // A window share always starts at fit and ignores startAt.
-    base = if (target == MirrorSession.ShareTarget.WINDOW || startAt == "fit") {
+    base = if (
+      target == MirrorSession.ShareTarget.WINDOW || !MirrorGeometry.startsFilled(startAt, pane, size)
+    ) {
       MirrorBaseScale.FIT
     } else {
       MirrorBaseScale.FILL

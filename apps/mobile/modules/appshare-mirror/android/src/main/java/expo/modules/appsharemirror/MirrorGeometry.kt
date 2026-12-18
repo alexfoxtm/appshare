@@ -27,6 +27,9 @@ object MirrorGeometry {
    */
   const val PINCH_SETTLE = 1.02
 
+  /** `startAt = "auto"` fills while the cover crops at most a sixth of one axis. */
+  const val AUTO_FILL_COVER = 1.2
+
   /** Fractions this close to a frame edge are the edge, not the letterbox. */
   const val EDGE_TOLERANCE = 1e-9
 
@@ -106,6 +109,13 @@ object MirrorGeometry {
     val lo = minOf(a, d)
     if (!isPositiveFinite(lo)) return 1.0
     return maxOf(a, d) / lo
+  }
+
+  /** Whether a screen share's first frame starts at the cover (`fit`, `cover` or `auto`). */
+  fun startsFilled(startAt: String, pane: Size, picture: Size): Boolean = when (startAt) {
+    "auto" -> isDrawable(pane, picture) && coverZoom(pane, picture) <= AUTO_FILL_COVER
+    "cover" -> true
+    else -> false
   }
 
   /** Five times the cover (§5.2). Callers read `maxZoom`, never compute it. */

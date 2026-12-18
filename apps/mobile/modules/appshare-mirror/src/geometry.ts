@@ -5,7 +5,7 @@
  * ratio against the aspect fit: zoom 1 is the whole picture fitted in the pane.
  */
 
-import type { Point, Rect, Size, Viewport } from "./types.ts";
+import type { Point, Rect, Size, StartAt, Viewport } from "./types.ts";
 
 /** Zoom 1 is the aspect fit and the floor. A pinch never goes below it. */
 export const MIRROR_MIN_ZOOM = 1;
@@ -16,6 +16,11 @@ export const MIRROR_MAGNIFY = 5;
  * and starts, commands and resizes never settle.
  */
 export const MIRROR_PINCH_SETTLE = 1.02;
+/**
+ * `startAt: "auto"` fills when the cover crops at most a sixth of one axis: close shapes lose
+ * a thin bar instead of showing one, and a far shape keeps the whole Mac in view.
+ */
+export const MIRROR_AUTO_FILL_COVER = 1.2;
 
 function isPositiveFinite(value: number): boolean {
   return Number.isFinite(value) && value > 0;
@@ -49,6 +54,17 @@ export function fittedSize(pane: Size, picture: Size): Size {
  * 1 when the pane or picture has a zero or non-finite side, or when their
  * shapes already match.
  */
+/** Whether a screen share's first frame starts at the cover. */
+export function startsFilled(startAt: StartAt, pane: Size, picture: Size): boolean {
+  if (startAt === "auto") {
+    return (
+      isDrawablePaneAndPicture(pane, picture) &&
+      coverZoomFor(pane, picture) <= MIRROR_AUTO_FILL_COVER
+    );
+  }
+  return startAt === "cover";
+}
+
 export function coverZoomFor(pane: Size, picture: Size): number {
   if (!isDrawablePaneAndPicture(pane, picture)) return 1;
   const a = pane.width / picture.width;

@@ -19,6 +19,7 @@ import {
   panLimits,
   pinchStep,
   settleZoom,
+  startsFilled,
 } from "./geometry.ts";
 import type { Point, Size, StartAt, Viewport } from "./types.ts";
 
@@ -115,7 +116,7 @@ export function applyFirstFrame(
   picture: Size,
   target: ShareTarget,
 ): MirrorViewState {
-  const startFilled = target === "screen" && state.startAt !== "fit";
+  const startFilled = target === "screen" && startsFilled(state.startAt, state.pane, picture);
   const startZoom = startFilled ? coverZoomFor(state.pane, picture) : MIRROR_MIN_ZOOM;
   return {
     ...state,
