@@ -3,8 +3,9 @@
 
 /**
  * Regression pins for the Neon rail and menus (rail spec §3–§5): exact item set and order per
- * device grammar, one menu order on both platforms, grant gating that disables but never
- * removes, outside-tap dismissal claiming the touch once, and the system side bar's geometry.
+ * device grammar, one menu order on both platforms, grant gating that disables Keyboard and
+ * Input but never removes them, outside-tap dismissal claiming the touch once, and the system
+ * side bar's geometry.
  * Behaviour pins only; a red pin is a spec change needing sign-off or a real regression.
  */
 
@@ -610,7 +611,7 @@ test("before sharing, the root keeps the only Frame rate control", async () => {
   }
 });
 
-test("without a grant Keyboard, Input and Keys disable but stay; a grant enables them", async () => {
+test("without a grant Keyboard and Input disable but stay and Keys is absent; a grant enables them", async () => {
   const onKeyboard = vi.fn();
   const onInput = vi.fn();
   const onKeys = vi.fn();
@@ -649,11 +650,11 @@ test("without a grant Keyboard, Input and Keys disable but stay; a grant enables
     ] as HTMLButtonElement[];
     expect(segments.length).toBeGreaterThan(0);
     for (const segment of segments) expect(segment.disabled).toBe(true);
+    // …and Keys is absent: no key control means no dead row to press.
     const keysRow = locked.container.querySelector(
       'button[role="menuitem"][aria-label="Keys"]',
     ) as HTMLButtonElement | null;
-    expect(keysRow).not.toBeNull();
-    expect(keysRow!.disabled).toBe(true);
+    expect(keysRow).toBeNull();
     // …and the key strip draws its keys disabled instead of hiding them.
     const stripKeys = [
       ...locked.container.querySelectorAll('[aria-label="Key row"] button'),
@@ -663,7 +664,6 @@ test("without a grant Keyboard, Input and Keys disable but stay; a grant enables
     await act(async () => {
       keyboard.click();
       railToggle.click();
-      keysRow!.click();
     });
     expect(onKeyboard).not.toHaveBeenCalled();
     expect(onInput).not.toHaveBeenCalled();
