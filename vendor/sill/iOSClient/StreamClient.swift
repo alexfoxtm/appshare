@@ -265,6 +265,10 @@ final class StreamClient: ObservableObject {
     /// A appshare://pair link from outside the app (Camera, Messages, simctl openurl): never acted on
     /// until the person confirms it.
     @Published var pendingLink: PairLink?
+    /// An outside appshare://pair link that could not be read. It is shown on the connect screen and
+    /// over a session, and spoken, not put into `pairing`: a bad link must never replace a pairing
+    /// that is running. A valid link, or Dismiss, clears it.
+    @Published var pairLinkProblem: PairingProblem?
     @Published var connectionLinkPrompt: ConnectionLinkPrompt?
     var pendingConnectionLink: ConnectionLink.Target?
     var savedDialTarget: SavedMacPairing?

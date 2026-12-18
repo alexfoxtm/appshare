@@ -522,26 +522,42 @@ struct StreamScreen: View {
                 }
             }
             .overlay(alignment: .top) {
-                let terminalUnavailable = client.terminalInputUnavailable
-                let message = terminalUnavailable
-                    ? "iTerm2 keyboard unavailable. Reopen the share. On the Mac, check iTerm2’s Python API and AppShare’s Automation permission."
-                    : (fieldInsertionMessage ?? client.sessionInputNotice)
-                if let message, scenePhase == .active, !settingsOpen, client.macTerminal == nil {
-                    HStack(spacing: 12) {
-                        Text(message).font(.callout)
-                        if !terminalUnavailable {
-                            Button("Dismiss", systemImage: "xmark") {
-                                fieldInsertionMessage = nil
-                                client.sessionInputNotice = nil
-                            }
+                VStack(spacing: 8) {
+                    // A bad outside pair link is shown here, over the stream, and spoken. It is not
+                    // the pairing's state, so a pairing in progress keeps its own progress line.
+                    if let problem = client.pairLinkProblem {
+                        HStack(spacing: 12) {
+                            Text(problem.text).font(.callout)
+                            Button("Dismiss", systemImage: "xmark") { client.pairLinkProblem = nil }
                                 .labelStyle(.iconOnly)
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Palette.control, in: RoundedRectangle(cornerRadius: 12))
+                        .onAppear { AccessibilityNotification.Announcement(problem.text).post() }
+                        .onChange(of: problem.text) { _, text in AccessibilityNotification.Announcement(text).post() }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(Palette.control, in: RoundedRectangle(cornerRadius: 12))
-                    .padding()
+                    let terminalUnavailable = client.terminalInputUnavailable
+                    let message = terminalUnavailable
+                        ? "iTerm2 keyboard unavailable. Reopen the share. On the Mac, check iTerm2’s Python API and AppShare’s Automation permission."
+                        : (fieldInsertionMessage ?? client.sessionInputNotice)
+                    if let message, scenePhase == .active, !settingsOpen, client.macTerminal == nil {
+                        HStack(spacing: 12) {
+                            Text(message).font(.callout)
+                            if !terminalUnavailable {
+                                Button("Dismiss", systemImage: "xmark") {
+                                    fieldInsertionMessage = nil
+                                    client.sessionInputNotice = nil
+                                }
+                                    .labelStyle(.iconOnly)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Palette.control, in: RoundedRectangle(cornerRadius: 12))
+                    }
                 }
+                .padding()
             }
             .overlay { incomingFileNotice }
             .overlay { scopedSliderOverlay }

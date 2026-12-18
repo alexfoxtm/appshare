@@ -2805,6 +2805,18 @@ struct ConnectScreen: View {
             }
             .padding(.leading, windowButtonsInset)
 
+            if let problem = client.pairLinkProblem {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    ProblemLine(text: problem.text)
+                    Spacer(minLength: 0)
+                    Button("Dismiss") { client.pairLinkProblem = nil }
+                        .font(.footnote.weight(.semibold))
+                        .frame(minHeight: AppShareDesign.MinTarget.ios)
+                }
+                .padding(12)
+                .background(WorkspacePalette.surface, in: .rect(cornerRadius: 12))
+            }
+
             if let link = client.pendingLink {
                 LinkConfirmation(link: link, pair: {
                     // The card shows the pairing's progress; should it fail, the scanner (or the
