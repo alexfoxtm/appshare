@@ -1209,6 +1209,8 @@ it("answers a Windows press in window terms when the Mac offers no window picker
     }),
   );
   expect(ui.container.textContent).toContain("The Mac isn’t offering a window right now.");
+  // The mirror sentence is not repeated under the window problem.
+  expect(ui.container.textContent).not.toContain("The Mac is not offering a mirror right now.");
   // The screen list stays reachable as the named fallback, never as the only answer.
   expect(ui.button("Display")).not.toBeNull();
   expect(native.shareRoute).not.toHaveBeenCalled();

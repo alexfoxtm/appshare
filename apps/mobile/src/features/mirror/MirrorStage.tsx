@@ -1804,10 +1804,13 @@ export function MirrorStage(props: {
 
   // The update line and the Display card's notice are sheets, not gestures:
   // they keep their sentence through `inactive` and act on nothing.
+  // The window problem panel already carries the reason, so the session error
+  // is not repeated as a notice under it.
+  const windowProblemShown = props.intent === "window" && problem?.kind === "windowNotOffered";
   const actionLine =
     chromeInForeground && session.sources.deniedPermission !== "screenRecording"
       ? // A person leaving owns no failure line; an explicit notice still shows.
-        (notice ?? (session.leaving ? null : session.error))
+        (notice ?? (session.leaving || windowProblemShown ? null : session.error))
       : null;
   const livePicture = showPicture && MirrorView !== null && !waitingForWindow;
   // The update line is a sheet: it keeps its text through `inactive` and is
