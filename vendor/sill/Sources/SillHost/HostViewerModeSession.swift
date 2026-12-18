@@ -1100,6 +1100,19 @@ final class HostViewerModeSession: @unchecked Sendable {
         }
     }
 
+    /// Replaces the note beside an app share that keeps its Windows selection after retry
+    /// exhaustion. Unlike `reset` it never ends the selection, so the device can choose again.
+    @discardableResult
+    func retryNote(_ message: String) -> Bool {
+        lock.withLock {
+            guard !dedicated else { return false }
+            let bounded = String(message.prefix(WindowPickerState.maxNote))
+            guard note != bounded else { return false }
+            note = bounded
+            return true
+        }
+    }
+
     func reset(note: String? = nil, keepingSingleWindowPicker: Bool = false) {
         lock.withLock {
             closedWindow = nil
