@@ -182,7 +182,7 @@ func checkDisconnectedHandoff(_ root: URL, socket: NWConnection) throws {
 
 @MainActor
 func checkMacCancelWording(_ work: URL) {
-    let reasons = ["cantSave", "noRoom", "invalid", "hashMismatch", "cancelled", "busy", "timeout", "unconsented"]
+    let reasons = ["cantSave", "noRoom", "invalid", "hashMismatch", "cancelled", "busy", "rateLimited", "timeout", "unconsented"]
     let fallback = "The Mac stopped this transfer."
     for reason in reasons + ["somethingNew"] {
         let sentence = AppleFileSender.describeMacCancel(reason)
