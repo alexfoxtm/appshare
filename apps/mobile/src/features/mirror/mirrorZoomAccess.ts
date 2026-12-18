@@ -1,5 +1,5 @@
 import { msg, useMessages } from "gt-react-native";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AccessibilityInfo } from "react-native";
 
 import {
@@ -21,6 +21,17 @@ import {
 import type { MirrorActionToken } from "./useMirrorSession";
 
 type Mount = { view: AppShareMirrorViewHandle; token: MirrorActionToken };
+
+/**
+ * How long a pane must stay unchanged before a display-change re-choice reads it. A rotation
+ * or fold reports several panes while the view moves; the last one is the destination.
+ */
+export const MIRROR_RECHOICE_SETTLE_MS = 200;
+
+/** The same pane, within layout rounding. */
+function samePane(a: Viewport["pane"], b: Viewport["pane"]): boolean {
+  return Math.abs(a.width - b.width) <= 0.5 && Math.abs(a.height - b.height) <= 0.5;
+}
 
 function zoomValue(viewport: Viewport, resolve: MessageResolver) {
   if (viewport.isFit) return resolve(msg("Fit"));
@@ -86,18 +97,42 @@ export function useMirrorZoomAccess({
   const request = useRef(0);
   const controls = useMemo(() => ({ busy }), [busy]);
   const enabled = useRef(controls);
-  /** A display change waiting for the first settled viewport whose pane is not `from`. */
-  const restart = useRef<{ display: string; from: Viewport["pane"] | null; pending: boolean }>({
-    display,
-    from: null,
-    pending: false,
-  });
+  /**
+   * A display change waiting for its pane to stop changing. Every report past the old pane
+   * replaces the candidate and re-arms the quiet period, so an in-between pane of a rotation
+   * or fold can never be the one the choice reads.
+   */
+  const restart = useRef<{
+    display: string;
+    from: Viewport["pane"] | null;
+    pending: boolean;
+    /** The newest viewport at a pane that differs from the one before the change. */
+    viewport: Viewport | null;
+    /** The quiet period after the last pane report. */
+    timer: ReturnType<typeof setTimeout> | null;
+  }>({ display, from: null, pending: false, viewport: null, timer: null });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the native pane resizes after this commit; the restart waits for its viewport
   useLayoutEffect(() => {
-    if (restart.current.display === display) return;
-    restart.current = { display, from: latest.current?.pane ?? null, pending: true };
+    const due = restart.current;
+    if (due.display === display) return;
+    if (due.timer !== null) clearTimeout(due.timer);
+    restart.current = {
+      display,
+      from: latest.current?.pane ?? null,
+      pending: true,
+      viewport: null,
+      timer: null,
+    };
   }, [display]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the settle timer belongs to this hook's lifetime
+  useEffect(
+    () => () => {
+      if (restart.current.timer !== null) clearTimeout(restart.current.timer);
+    },
+    [],
+  );
 
   const ref = useCallback(
     (view: AppShareMirrorViewHandle | null) => {
@@ -137,6 +172,9 @@ export function useMirrorZoomAccess({
   const current = () =>
     owned && live.current === mount && isRouteActive() && sameToken(mount.token, captureToken());
 
+  /** Applies the pending re-choice to the pane that stopped changing. */
+  const applyRestart = useRef<() => void>(() => {});
+
   function record(next: Viewport) {
     if (!current()) return;
     if (next.picture.width > 0 && next.picture.height > 0) lastPicture.current = next.picture;
@@ -151,16 +189,15 @@ export function useMirrorZoomAccess({
       return;
     }
     const due = restart.current;
-    if (
-      due.pending &&
-      !busy &&
-      (due.from === null ||
-        due.from.width !== next.pane.width ||
-        due.from.height !== next.pane.height)
-    ) {
-      due.pending = false;
-      const mode = autoStartMode(next, windowShare);
-      if (mode === "fit" ? !next.isFit : !next.isCover) void startAgain(mode);
+    if (due.pending && !busy && (due.from === null || !samePane(due.from, next.pane))) {
+      due.viewport = next;
+      if (due.timer !== null) clearTimeout(due.timer);
+      due.timer = setTimeout(() => {
+        due.timer = null;
+        // A newer display change or a finished choice owns the restart now.
+        if (restart.current !== due || !due.pending) return;
+        applyRestart.current();
+      }, MIRROR_RECHOICE_SETTLE_MS);
     }
     const previous = latest.current;
     if (
@@ -179,7 +216,12 @@ export function useMirrorZoomAccess({
     if (!mount || busy) return;
     const id = ++request.current;
     try {
-      const after = mode === "fit" ? await mount.view.fit() : await mount.view.fill();
+      // No animation: this runs while a resize is still settling, and the next layout would
+      // cancel an animation short of its target. The choice must land whole.
+      const after =
+        mode === "fit"
+          ? await mount.view.fit({ animated: false })
+          : await mount.view.fill({ animated: false });
       if (id !== request.current || !current()) return;
       record(after);
       setZoomSwitch((state) => chooseZoomSwitchMode(state, mode));
@@ -187,6 +229,20 @@ export function useMirrorZoomAccess({
       // Nobody pressed anything: a share that ended meanwhile needs no notice.
     }
   }
+
+  // The settle timer runs after this commit, so it reads this render's guards and commands.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the timer is outside React; this keeps its callback on the latest render
+  useLayoutEffect(() => {
+    applyRestart.current = () => {
+      const due = restart.current;
+      const settled = due.viewport;
+      if (!due.pending || busy || settled === null || !current()) return;
+      due.pending = false;
+      due.viewport = null;
+      const mode = autoStartMode(settled, windowShare);
+      if (mode === "fit" ? !settled.isFit : !settled.isCover) void startAgain(mode);
+    };
+  });
 
   async function run(action: string) {
     const before = latest.current;

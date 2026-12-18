@@ -16,6 +16,7 @@ import { MirrorStage } from "./MirrorStage";
 import { MIRROR_KEEP_AWAKE_IDLE_MS, MIRROR_KEEP_AWAKE_TAG } from "./mirrorKeepAwake";
 import { helpPanelMinimums } from "./MirrorChromeSurface";
 import { deriveMirrorLayout, derivePopoverSlot, type MirrorRect } from "./mirrorLayout.ts";
+import { MIRROR_RECHOICE_SETTLE_MS } from "./mirrorZoomAccess.ts";
 
 /** The inlined Platform.OS of this transform, as other platform tests read it. */
 const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
@@ -1942,7 +1943,7 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
   ]);
 });
 
-it("picks Fit or Fill again when the fold changes", async () => {
+it("picks Fit or Fill from the settled pane, not an in-between one", async () => {
   const cover = { width: 360, height: 840 };
   const inner = { width: 712, height: 844 };
   await using ui = await openPopover({ window: cover });
@@ -1952,53 +1953,83 @@ it("picks Fit or Fill again when the fold changes", async () => {
     ui.emitViewport({ ...closeCover, zoom: 1.1, pane: { width: 360, height: 700 } }),
   );
   expect(native.fit).not.toHaveBeenCalled();
+  vi.useFakeTimers();
+  try {
+    environment.window = inner;
+    environment.posture = {
+      orientation: "vertical",
+      bent: true,
+      rect: { x: 356, y: 0, width: 24, height: 844 },
+    };
+    await ui.rerender();
 
-  environment.window = inner;
-  environment.posture = {
-    orientation: "vertical",
-    bent: true,
-    rect: { x: 356, y: 0, width: 24, height: 844 },
-  };
-  await ui.rerender();
-  // The inner pane would crop far more: the share goes back to Fit.
-  const cropped: Viewport = {
-    ...viewport,
-    zoom: 1.9,
-    coverZoom: 1.9,
-    maxZoom: 9.5,
-    pane: { width: 712, height: 700 },
-  };
-  const fitted: Viewport = {
-    ...cropped,
-    zoom: 1,
-    isFit: true,
-    isCover: false,
-    fitAvailable: false,
-  };
-  native.fit.mockResolvedValue(fitted);
-  await act(async () => ui.emitViewport(cropped));
-  expect(native.fit).toHaveBeenCalledOnce();
-  // Later reports on the same display leave the choice alone.
-  await act(async () => ui.emitViewport({ ...fitted, zoom: 2, isFit: false, fitAvailable: true }));
-  expect(native.fit).toHaveBeenCalledOnce();
+    // The first pane after the size class flips is still moving. Its tiny crop would
+    // pick Fill if it were read, leaving the destination letterboxed.
+    await act(async () =>
+      ui.emitViewport({
+        ...viewport,
+        zoom: 1.05,
+        coverZoom: 1.05,
+        maxZoom: 5.25,
+        pane: { width: 600, height: 700 },
+      }),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(MIRROR_RECHOICE_SETTLE_MS - 1));
+    expect(native.fill).not.toHaveBeenCalled();
+    expect(native.fit).not.toHaveBeenCalled();
 
-  // Folding back finds a small crop again and fills.
-  environment.window = cover;
-  environment.posture = null;
-  await ui.rerender();
-  const small: Viewport = {
-    ...fitted,
-    coverZoom: 1.1,
-    maxZoom: 5.5,
-    pane: { width: 360, height: 700 },
-  };
-  native.fill.mockResolvedValue({ ...small, zoom: 1.1, isFit: false, isCover: true });
-  await act(async () => ui.emitViewport(small));
-  expect(native.fill).toHaveBeenCalledOnce();
-  expect(captured.viewCommands).toEqual([
-    { view: 1, command: "fit" },
-    { view: 1, command: "fill" },
-  ]);
+    // The pane stops changing. It crops far more, so the same rule picks Fit.
+    const settled: Viewport = {
+      ...viewport,
+      zoom: 1.9,
+      coverZoom: 1.9,
+      maxZoom: 9.5,
+      pane: { width: 712, height: 700 },
+    };
+    const fitted: Viewport = {
+      ...settled,
+      zoom: 1,
+      isFit: true,
+      isCover: false,
+      fitAvailable: false,
+    };
+    native.fit.mockResolvedValue(fitted);
+    await act(async () => ui.emitViewport(settled));
+    await act(async () => vi.advanceTimersByTimeAsync(MIRROR_RECHOICE_SETTLE_MS));
+    expect(native.fill).not.toHaveBeenCalled();
+    expect(native.fit).toHaveBeenCalledOnce();
+    // A later layout cannot cancel it short: the re-choice never animates.
+    expect(native.fit).toHaveBeenCalledWith({ animated: false });
+
+    // Later reports on the same display leave the choice alone.
+    await act(async () =>
+      ui.emitViewport({ ...fitted, zoom: 2, isFit: false, fitAvailable: true }),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(MIRROR_RECHOICE_SETTLE_MS));
+    expect(native.fit).toHaveBeenCalledOnce();
+
+    // Folding back finds a small crop again and fills.
+    environment.window = cover;
+    environment.posture = null;
+    await ui.rerender();
+    const small: Viewport = {
+      ...fitted,
+      coverZoom: 1.1,
+      maxZoom: 5.5,
+      pane: { width: 360, height: 700 },
+    };
+    native.fill.mockResolvedValue({ ...small, zoom: 1.1, isFit: false, isCover: true });
+    await act(async () => ui.emitViewport(small));
+    await act(async () => vi.advanceTimersByTimeAsync(MIRROR_RECHOICE_SETTLE_MS));
+    expect(native.fill).toHaveBeenCalledOnce();
+    expect(native.fill).toHaveBeenCalledWith({ animated: false });
+    expect(captured.viewCommands).toEqual([
+      { view: 1, command: "fit" },
+      { view: 1, command: "fill" },
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("withdraws the active grant before switching displays after a stream resize", async () => {
