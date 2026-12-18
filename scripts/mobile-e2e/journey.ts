@@ -72,18 +72,8 @@ export async function runJourney(
 ): Promise<void> {
   const phone = device.pose.form === "phone";
   const tap = async (node: SnapshotNode | undefined, label: string) => {
-    if (!node?.ref || !node.rect) throw new Error(`no ${label} to tap`);
-    // agent-device refuses refs it considers covered, such as on the unfolded Duo's inner
-    // display; the element's centre still takes the tap.
-    await device
-      .agent(["press", `@${node.ref}`])
-      .catch(() =>
-        device.agent([
-          "press",
-          String(Math.round(node.rect!.x + node.rect!.width / 2)),
-          String(Math.round(node.rect!.y + node.rect!.height / 2)),
-        ]),
-      );
+    if (!node) throw new Error(`no ${label} to tap`);
+    await device.tap(node);
   };
 
   /** Screenshot and check the settled screen, and record it as a step. */
@@ -132,10 +122,7 @@ export async function runJourney(
       await capture("launch error", snapshot, [
         check("no error dialog on launch", false, dialog.label ?? "error dialog"),
       ]);
-      await device.agent([
-        "press",
-        `label="${findLabel(snapshot, /^(Dismiss|OK|Close)$/)!.label}"`,
-      ]);
+      await device.tap(`label="${findLabel(snapshot, /^(Dismiss|OK|Close)$/)!.label}"`);
       await delay(1_000);
     }
   };
@@ -281,8 +268,8 @@ export async function runJourney(
     });
   }
 
-  // The labelled tab is not always the hittable node; agent-device resolves the press.
-  await device.agent(["press", 'label="Settings"']);
+  // The labelled tab is not always the hittable node; the tap resolves its rect.
+  await device.tap('label="Settings"');
   await delay(1_500);
   await capture("settings", await device.snapshot());
 

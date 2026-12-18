@@ -68,6 +68,21 @@ Restart `vp run dev --share` and open its printed pairing URL once per browser p
 - `apps/web` uses real Chromium (`*.browser.test.{ts,tsx}`) for DOM/React tests (no jsdom) and Node for `*.test.ts`.
 - Typechecking uses `effect-tsgo tsrs --noEmit` (`@effect/tsgo`), not `typescript` (except `apps/marketing` for Astro). On Windows, open the workspace through WSL for VS Code's `.vscode/tsdk/tsgo`.
 
+## iPhone Duo
+
+The Duo has two panels, an outer cover display and an inner display, and only one is lit at a time. On a real Duo, `agent-device` treats the switched-off cover display as primary: its screenshots are black and ref presses are refused, even though the snapshot describes the inner display.
+
+- Tap by the centre of the snapshot rect (`agent-device press X Y`), not by ref. The mobile e2e journey does this automatically.
+- Capture the active display with `devicectl` instead of `agent-device`:
+
+  ```sh
+  xcrun devicectl device info displays --device <udid>   # the entry marked (active)
+  xcrun devicectl device capture screenshot --device <udid> \
+    --display-unique-id <that entry's uniqueId> --destination shot.png
+  ```
+
+On a simulator, `agent-device` picks the lit panel itself. `xcrun simctl io <udid> enumerate` lists the panels, and the showcase captures `--display 1` folded and `--display 3` unfolded.
+
 ## Desktop artifacts
 
 Unsigned local builds write to `release/`:

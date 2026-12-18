@@ -1,11 +1,13 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Host-side device automation uses Node subprocess and timing APIs directly.
 
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import * as Schema from "effect/Schema";
+import { PNG } from "pngjs";
 
-import type { Snapshot } from "./checks.ts";
+import { findTarget, type Snapshot, type SnapshotNode } from "./checks.ts";
 import type { Pose } from "./poses.ts";
 
 export const DEV_IOS_ID = "dev.appshare.ipad.dev";
@@ -79,6 +81,32 @@ export const poolError = (message: string) =>
   /Daemon connection closed|Failed to read daemon response|WORKER_UNREACHABLE|xcrun timed out|refused by simlock|is not available on this simlock/i.test(
     message,
   );
+
+export interface Frame {
+  readonly width: number;
+  readonly height: number;
+  /** No sampled pixel is brighter than the floor, so the frame shows nothing. */
+  readonly black: boolean;
+}
+
+/** Reads a PNG's size and whether it is an empty black frame. */
+export function readFrame(bytes: Uint8Array): Frame {
+  const png = PNG.sync.read(Buffer.from(bytes));
+  let black = true;
+  for (let offset = 0; offset < png.data.length && black; offset += 4 * 997) {
+    black =
+      (png.data[offset] ?? 0) <= 8 &&
+      (png.data[offset + 1] ?? 0) <= 8 &&
+      (png.data[offset + 2] ?? 0) <= 8;
+  }
+  return { width: png.width, height: png.height, black };
+}
+
+/** Whether two sizes have the same shape, within rounding of a pixel density. */
+export const sameShape = (
+  a: { readonly width: number; readonly height: number },
+  b: { readonly width: number; readonly height: number },
+) => Math.abs(a.width / a.height - b.width / b.height) < 0.02;
 
 export class Device {
   readonly pose: Pose;
@@ -222,7 +250,21 @@ export class Device {
   private async acceptOpenPrompt() {
     if (this.pose.platform !== "ios") return;
     await delay(1_500);
-    await this.agent(["alert", "accept"]).catch(() => undefined);
+    const accepted = await this.agent(["alert", "accept"]).then(
+      () => true,
+      () => false,
+    );
+    if (accepted) return;
+    // On the Duo the prompt is invisible to `alert accept`. Its Open button sits just right
+    // of and below the screen's centre; only a foldable gets that blind tap, where the
+    // prompt is expected, so an absent prompt cannot turn into a stray tap elsewhere.
+    if (this.pose.fold === undefined) return;
+    const viewport = await this.snapshot().then(
+      (snapshot) => snapshot.viewport,
+      () => null,
+    );
+    if (viewport)
+      await this.pressAt(viewport.width / 2 + 76, viewport.height / 2 + 8).catch(() => undefined);
   }
 
   async snapshot(): Promise<Snapshot> {
@@ -239,13 +281,85 @@ export class Device {
     throw new Error(`timed out waiting for ${label}`);
   }
 
-  async screenshot(path: string) {
-    // iOS defaults to 1x points, too coarse for anyone reviewing the screenshot.
+  private async capture(
+    path: string,
+    options: { readonly density?: boolean; readonly runner?: boolean } = {},
+  ) {
     await this.agent([
       "screenshot",
       path,
-      ...(this.pose.platform === "ios" ? ["--pixel-density", "2"] : []),
+      // iOS defaults to 1x points, too coarse for anyone reviewing the screenshot.
+      ...(this.pose.platform === "ios" && options.density !== false
+        ? ["--pixel-density", "2"]
+        : []),
+      ...(options.runner ? ["--capture-backend", "xctest"] : []),
     ]);
+  }
+
+  /**
+   * Captures the active app screen. On a real Duo agent-device treats the switched-off
+   * cover display as primary and saves a black frame; the snapshot's viewport is the
+   * active window, so a black capture of a different shape is the wrong panel. Retry
+   * once, then ask the XCTest runner, which captures the app window instead of the
+   * primary display, and fail loudly rather than keep a black frame as evidence.
+   */
+  async screenshot(path: string) {
+    await this.capture(path);
+    const first = readFrame(await NodeFSP.readFile(path));
+    if (!first.black) return;
+    const viewport = await this.snapshot().then(
+      (snapshot) => snapshot.viewport,
+      () => null,
+    );
+    // A screen that really is black has the active window's shape; keep it.
+    if (!viewport || sameShape(first, viewport)) return;
+    await delay(1_000);
+    await this.capture(path);
+    const retried = readFrame(await NodeFSP.readFile(path));
+    if (!retried.black || sameShape(retried, viewport)) return;
+    await this.capture(path, { density: false, runner: true }).catch(() => undefined);
+    const runner = readFrame(await NodeFSP.readFile(path));
+    if (!runner.black || sameShape(runner, viewport)) return;
+    throw new AgentDeviceError({
+      message: `screenshot ${path} is an all-black ${first.width}×${first.height} frame while the app window is ${viewport.width}×${viewport.height}: on the iPhone Duo the switched-off cover display is primary. Capture the active display instead (docs/operations/00_development.md#iphone-duo).`,
+    });
+  }
+
+  /** Presses a ref or selector, falling back to the centre of the target's snapshot rect. */
+  async tap(target: string | SnapshotNode) {
+    const selector = typeof target === "string" ? target : target.ref ? `@${target.ref}` : null;
+    if (selector) {
+      // Resolve before pressing: refs belong to the latest snapshot, and a refused press
+      // must still have a rect to fall back on.
+      const node =
+        typeof target === "string"
+          ? await this.snapshot().then(
+              (snapshot) => findTarget(snapshot, target),
+              () => undefined,
+            )
+          : target;
+      try {
+        await this.agent(["press", selector]);
+        return;
+      } catch (error) {
+        if (!node?.rect) throw error;
+        await this.pressCenter(node);
+        return;
+      }
+    }
+    if (typeof target === "string")
+      throw new AgentDeviceError({ message: `cannot tap ${target} without a snapshot rect` });
+    await this.pressCenter(target);
+  }
+
+  private async pressCenter(node: SnapshotNode) {
+    if (!node.rect)
+      throw new AgentDeviceError({ message: `no rect for ${node.label ?? node.ref ?? "target"}` });
+    await this.pressAt(node.rect.x + node.rect.width / 2, node.rect.y + node.rect.height / 2);
+  }
+
+  private async pressAt(x: number, y: number) {
+    await this.agent(["press", String(Math.round(x)), String(Math.round(y))]);
   }
 
   /** Runs an action while recording, so transitions can be checked frame by frame. */
