@@ -20,6 +20,7 @@ let v1 = android.replacingOccurrences(of: #""singleWindow":2"#, with: #""singleW
 let unmarked = v1.replacingOccurrences(of: #","mirrorControlConsent":1"#, with: "")
 let terminal = unmarked.replacingOccurrences(of: #""singleWindow":1"#, with: #""terminalConsent":1"#)
 let extra = android.replacingOccurrences(of: "}", with: #","matchDisplay":1}"#)
+let unknownMarker = android.replacingOccurrences(of: #""singleWindow":2"#, with: #""singleWindow":3"#)
 
 func choices(_ json: String) -> [ViewerMirrorState.Display]? {
     let bytes = Data(json.utf8)
@@ -36,6 +37,7 @@ check(choices(unmarked) == physical, "an unmarked viewer keeps only its physical
 check(TerminalHello.judge(Data(terminal.utf8)) == .valid && choices(terminal) == physical,
       "the dedicated Terminal Hello does not qualify")
 check(TerminalHello.judge(Data(extra.utf8)) == .invalid, "a marked Hello with an extra matchDisplay key is refused")
+check(TerminalHello.judge(Data(unknownMarker.utf8)) == .invalid, "a marked Hello with an unknown singleWindow marker is refused")
 check(MatchDisplay.choices(physical, current: current, mirrorControlConsent: true, canMatch: false) == physical,
       "host admission still applies")
 check(MatchDisplay.choices(physical, current: match, mirrorControlConsent: true, canMatch: true) == physical,

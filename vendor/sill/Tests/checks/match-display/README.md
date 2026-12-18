@@ -11,5 +11,9 @@ the picker uses the negotiated session flag, only a fresh Match needs the marked
 admission before switching, and creation rechecks the current session after capture qualification.
 The test opens no connection and creates no display.
 
+**Mutants:** `run.sh --mutants` changes one behavior at a time in its own copy of the sources (one
+folder per mutant under `.build/checks/match-display/mutants/`, never the file itself) and requires
+this check to fail on every one.
+
 **Compiles:** `Sources/StreamProtocol/Switcher.swift`, `ScopedDivider.swift`, `StreamMessage.swift`
 and `Compatibility.swift` as one module with `main.swift` (`module.txt`, `module.py`).
