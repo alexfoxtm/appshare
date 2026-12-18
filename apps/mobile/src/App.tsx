@@ -15,6 +15,7 @@ import {
   installAppearanceRuntime,
   useAppearancePreferences,
 } from "./features/settings/appearance/AppearancePreferencesProvider";
+import { PairLinkIngress } from "./features/connection/PairLinkIngress";
 import { AdaptiveWorkspaceProvider } from "./features/layout/AdaptiveWorkspaceLayout";
 import { useIncomingShareIntake } from "./features/sharing/useIncomingShareIntake";
 import { HomeTerminalHost } from "./features/terminal/HomeTerminalHost";
@@ -96,6 +97,7 @@ function AppContent() {
                 </RootNavigationHost>
               </NavigationContainer>
             </AdaptiveWorkspaceProvider>
+            <PairLinkIngress />
           </NativeLayoutMetricsProvider>
           <Dialog.Host />
           <OverlayPortalHost />
