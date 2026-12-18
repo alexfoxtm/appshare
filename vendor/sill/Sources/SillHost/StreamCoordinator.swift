@@ -10009,7 +10009,8 @@ extension StreamCoordinator {
             cancelBackgroundHold()
             return
         }
-        cancelBackgroundHold()
+        // The hold stays until the window is proven: a failed or not-yet-listed lookup leaves it
+        // for this device's next hello in the remaining time.
         if scopedViewports[id] == nil, let viewport = hold.viewport {
             scopedViewports[id] = (connection, viewport)
         }
@@ -10023,6 +10024,7 @@ extension StreamCoordinator {
             guard let self else { return }
             @MainActor func current() -> Bool {
                 !Task.isCancelled && !self.sharingOneWindow && !self.shuttingDown
+                    && self.backgroundHold?.generation == hold.generation
                     && self.grantEpoch == epoch && self.lastScopedGeneration == hold.generation
                     && self.lockGate.snapshot == claimLock && claimLock.reading == .unlocked
                     && !self.explicitDisconnects.contains(id) && self.scopedRecipientIsCurrent(recipient)
@@ -10034,11 +10036,12 @@ extension StreamCoordinator {
                 guard current(), ProcessInfo.processInfo.systemUptime < hold.expiresAt else { return }
             }
             let (content, _) = await self.lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)
-            guard current(),
-                  let liveWindow = content?.windows.first(where: {
+            guard current() else { return }
+            guard let liveWindow = content?.windows.first(where: {
                 $0.windowID == hold.windowID && $0.owningApplication?.processID == liveApp.processIdentifier
             }) else {
                 self.sessionLog.notice("bg.holdClaim.missingWindow win=\(hold.windowID)")
+                self.sendScopedList(to: connection, switchFailed: true)
                 return
             }
             let updatedInfo = WindowInfo(
@@ -10062,6 +10065,11 @@ extension StreamCoordinator {
                     return self.grantEpoch == epoch && !self.explicitDisconnects.contains(id)
                 }
             )
+            if ok {
+                if self.backgroundHold?.generation == hold.generation { self.cancelBackgroundHold() }
+            } else if current() {
+                self.sendScopedList(to: connection, switchFailed: true)
+            }
             self.sessionLog.notice("bg.holdClaim.done win=\(hold.windowID) ok=\(ok)")
         }
     }
