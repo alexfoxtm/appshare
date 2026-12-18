@@ -408,12 +408,12 @@ internal object AndroidLanBrowse {
     @TargetApi(34)
     private fun parkForRetry(key: String, row: Row, route: ObservedNet, gen: Int) {
       park(key, row, route)
-      val delay = row.retryBudget.claim(store.currentOwners().any { it.isCurrent }) ?: return
+      val delay = row.retryBudget.claim(enrolling || store.currentOwners().any { it.isCurrent }) ?: return
       val retry = object : Runnable {
         override fun run() {
           if (row.retry !== this || gen != generation || rows[key] !== row) return
           row.retry = null
-          if (store.currentOwners().none { it.isCurrent }) return
+          if (!enrolling && store.currentOwners().none { it.isCurrent }) return
           if (!routeIsCurrent(route)) {
             networkLost(gen)
             return
@@ -597,18 +597,20 @@ internal object AndroidLanBrowse {
 }
 
 internal class LanNsdRetryBudget {
-  var isRetry = false
-    private set
+  private var failures = 0
+  val isRetry get() = failures > 0
 
   val timeoutMillis: Long get() = if (isRetry) 10_000 else 5_000
 
-  fun claim(hasSavedOwner: Boolean): Long? {
-    if (!hasSavedOwner || isRetry) return null
-    isRetry = true
-    return 1_000
+  /** Backoff 1 s, 2 s, 4 s, then 8 s for as long as the row stays announced. */
+  fun claim(canRetry: Boolean): Long? {
+    if (!canRetry) return null
+    val delay = 1_000L shl failures.coerceAtMost(3)
+    failures++
+    return delay
   }
 
-  fun reset() { isRetry = false }
+  fun reset() { failures = 0 }
 }
 
 internal class LanNsdRegistrations<T : Any>(private val capacity: Int) {
