@@ -391,6 +391,25 @@ it("keeps an open Display card closable while a window request blocks new ones",
   expect(ui.card()).toBeNull();
 });
 
+it("hides the input toggle during a window share: Direct Touch is the only input", async () => {
+  await using ui = await renderStage();
+  expect(ui.button("Switch to Trackpad")).not.toBeNull();
+
+  current = session({
+    share: {
+      phase: "sharing",
+      target: "window",
+      app: "Finder",
+      title: "Desktop",
+      picture: { width: 100, height: 100 },
+    },
+  });
+  await ui.rerender();
+  // The rail/top bar no longer offers a mode a window share cannot use.
+  expect(ui.button("Switch to Trackpad")).toBeNull();
+  expect(ui.button("Switch to Direct Touch")).toBeNull();
+});
+
 it("stages a stalled window start, offers Try again, and a late picture removes both", async () => {
   vi.useFakeTimers();
   try {

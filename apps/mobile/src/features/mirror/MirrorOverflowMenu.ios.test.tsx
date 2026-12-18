@@ -339,16 +339,17 @@ it("switches Input and Frame rate in one tap and ignores a tap on the current pi
     expect(onRate).not.toHaveBeenCalled();
     await act(async () => ui.choice("Frame rate")!.segment("Auto").click());
     expect(onRate).toHaveBeenCalledExactlyOnceWith("auto");
-    // Disabled: the segments ignore taps and the note says why.
+    // Disabled: the Input segments ignore taps, and the device frame rate
+    // that a window share cannot use is not drawn at all.
     await ui.render({
       input: { mode: "touchpad", enabled: false, onChange: onInput },
       frameRate: { value: 30, disabled: true, onChange: onRate },
     });
     ui.choice("Input")!.segment("Direct Touch").click();
-    ui.choice("Frame rate")!.segment("120 fps").click();
+    expect(ui.choice("Frame rate")).toBeNull();
     expect(onInput).toHaveBeenCalledOnce();
     expect(onRate).toHaveBeenCalledOnce();
-    expect(ui.container.textContent).toContain("Screen shares only.");
+    expect(ui.container.textContent).not.toContain("Screen shares only.");
   } finally {
     await ui.dispose();
   }

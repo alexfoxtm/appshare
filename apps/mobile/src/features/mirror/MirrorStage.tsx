@@ -639,12 +639,15 @@ export function MirrorStage(props: {
     setHelpOpen(false);
   }, [mountPicture, props.active]);
   /* oxlint-enable react/set-state-in-effect */
+  // A single Mac window fixes input to Direct Touch: the hand toggle, the key
+  // strip and the device frame-rate cap all belong to whole-display shares.
+  const windowShareLive = session.share?.phase === "sharing" && session.share.target === "window";
   const zoom = useMirrorZoomAccess({
     macId: props.macId,
     owner: connectionOwner,
     generation: session.generation,
     busy: session.acting || session.disconnecting,
-    windowShare: session.share?.phase === "sharing" && session.share.target === "window",
+    windowShare: windowShareLive,
     display: `${metrics?.horizontalSizeClass ?? "unknown"} ${hinge === null ? "none" : "crease"}`,
     captureToken: session.captureToken,
     isRouteActive: props.isRouteActive,
@@ -708,24 +711,25 @@ export function MirrorStage(props: {
     : undefined;
   // Before consent, the switch changes only this viewer's preference.
   const inputModeControlState = session.control.inputMode;
-  const inputModeControl = capsuleSlotFree
-    ? {
-        mode: inputModeControlState?.mode ?? "directTouch",
-        pending: inputModeControlState?.pending ?? false,
-        disabled:
-          !showPicture ||
-          MirrorView === null ||
-          inputModeControlState === null ||
-          !inputModeControlState.canSelect,
-        onSelect: (mode: MirrorInputMode) => {
-          if (!mayBeginOpening(openingRef.current) || !props.isRouteActive()) return;
-          if (inputModeControlState === null || !inputModeControlState.canSelect) return;
-          void inputModeControlState.select(mode).then((message) => {
-            if (message !== null) setNotice(message);
-          });
-        },
-      }
-    : undefined;
+  const inputModeControl =
+    capsuleSlotFree && !windowShareLive
+      ? {
+          mode: inputModeControlState?.mode ?? "directTouch",
+          pending: inputModeControlState?.pending ?? false,
+          disabled:
+            !showPicture ||
+            MirrorView === null ||
+            inputModeControlState === null ||
+            !inputModeControlState.canSelect,
+          onSelect: (mode: MirrorInputMode) => {
+            if (!mayBeginOpening(openingRef.current) || !props.isRouteActive()) return;
+            if (inputModeControlState === null || !inputModeControlState.canSelect) return;
+            void inputModeControlState.select(mode).then((message) => {
+              if (message !== null) setNotice(message);
+            });
+          },
+        }
+      : undefined;
   // The compact key row lives in the Display card: it exists only on a live
   // control grant with the native HID tap path, and each press is fenced
   // again by the session's send path before anything reaches the Mac.
@@ -2306,7 +2310,7 @@ export function MirrorStage(props: {
                 macName !== null && isSendFilesAvailable() ? { onPress: openSendFiles } : null
               }
               keys={
-                textSelecting
+                textSelecting || windowShareLive
                   ? null
                   : {
                       open: keysOpen || keyboardVisible,
@@ -2358,6 +2362,7 @@ export function MirrorStage(props: {
                   : null
               }
               help={helpButtonVisible ? null : () => openHelp("more")}
+              windowShare={windowShareLive}
             />
           </>
         ) : null}
