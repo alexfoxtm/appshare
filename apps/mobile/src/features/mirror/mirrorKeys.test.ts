@@ -1,6 +1,11 @@
 import { expect, test } from "vite-plus/test";
 
-import { isMirrorKeyUsage, MIRROR_KEY_ROW, mirrorKeyRowState } from "./mirrorKeys.ts";
+import {
+  isMirrorKeyUsage,
+  MIRROR_KEY_ROW,
+  mirrorKeyRowState,
+  mirrorKeysShown,
+} from "./mirrorKeys.ts";
 
 test("the row carries the exact HID usages the native key path sends", () => {
   // MirrorHID (iOS) and MirrorHid (Android): Esc 41, Tab 43, ← 80, ↓ 81,
@@ -58,4 +63,15 @@ test("in-flight work disables the row instead of removing it", () => {
   expect(mirrorKeyRowState({ ...active, acting: true })).toEqual({ disabled: true });
   expect(mirrorKeyRowState({ ...active, disconnecting: true })).toEqual({ disabled: true });
   expect(mirrorKeyRowState({ ...active, controlStopping: true })).toEqual({ disabled: true });
+});
+
+test("one drawn state for the menu row, the bar toggle and the strip", () => {
+  // The menu's own toggle draws the row.
+  expect(mirrorKeysShown({ keysOpen: true, keyboardReservedHeight: 0 })).toBe(true);
+  // The IME's band draws it too, through its reserved height - the value the
+  // strip lays out from, kept through the hide animation while the height
+  // itself already reads zero. The menu may not say Off over a drawn row.
+  expect(mirrorKeysShown({ keysOpen: false, keyboardReservedHeight: 336 })).toBe(true);
+  // Nothing drawn: no row, no band.
+  expect(mirrorKeysShown({ keysOpen: false, keyboardReservedHeight: 0 })).toBe(false);
 });

@@ -83,6 +83,7 @@ import {
   deriveMirrorMenuRect,
   derivePopoverSlot,
   deriveRailPickerBounds,
+  galaxyPictureSpansWindow,
   isDeckPanelReachable,
   MIRROR_HINGE_CLEARANCE,
   MIRROR_MENU_MIN_HEIGHT,
@@ -121,6 +122,7 @@ import {
 } from "./MicrophoneControl.ts";
 import { MirrorOverflowMenu, type MirrorMenuPage } from "./MirrorOverflowMenu";
 import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
+import { mirrorKeysShown } from "./mirrorKeys.ts";
 import { MirrorSpacesRow } from "./MirrorSpacesRow";
 import {
   spacesMenuModel,
@@ -668,6 +670,7 @@ export function MirrorStage(props: {
     busy: session.acting || session.disconnecting,
     windowShare: windowShareLive,
     display: `${metrics?.horizontalSizeClass ?? "unknown"} ${hinge === null ? "none" : "crease"}`,
+    galaxy: Platform.OS === "android",
     captureToken: session.captureToken,
     isRouteActive: props.isRouteActive,
     subscribeToRouteInactive: props.subscribeToRouteInactive,
@@ -680,7 +683,7 @@ export function MirrorStage(props: {
   // local-keyboard claim so the Mac key row comes back for the next screen.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the chooser is an external owner of this claim
   useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- the chooser is an external owner of this claim and unmounts without a callback
+    // oxlint-disable-next-line react/set-state-in-effect -- the chooser closing is the event that ends its keyboard claim
     if (!chooserShowing) setChooserSearching(false);
   }, [chooserShowing]);
   const MirrorView = useMemo(getOptionalAppShareMirrorView, []);
@@ -713,6 +716,9 @@ export function MirrorStage(props: {
   // free and is disabled - never removed - while no live grant can act.
   // Hiding is local, so a drawn IME stays dismissible after the grant ends.
   const keyboardDrawn = session.control.keyboardVisible || keyboardVisible;
+  // The key row's one drawn state: the menu's Keys row and the bar's toggle
+  // read this same value, so they never disagree with the strip.
+  const keysShown = mirrorKeysShown({ keysOpen, keyboardReservedHeight });
   const keyboardControl = capsuleSlotFree
     ? {
         checked: keyboardDrawn,
@@ -811,7 +817,7 @@ export function MirrorStage(props: {
     // oxlint-disable-next-line react/refs -- the refs are read when the rail's Keyboard button is pressed, not here
     keyboardControl === undefined || keyboardControl === null
       ? null
-      : keyboardVisible || keysOpen
+      : keysShown
         ? {
             // The same act the strip's Hide button had: drop the IME if it
             // is up, and close the key row either way.
@@ -1136,26 +1142,15 @@ export function MirrorStage(props: {
     inputDeck: trackpadDeck,
     rail: inactiveRail,
   });
-  // The live view keeps its planned frame through a transient interruption;
-  // only the inactive page takes the recovered slot.
-  // Fit and Fill need the same viewport. Matching the displayed aspect can
-  // make them identical, so resizing on zoom mode would toggle the layout.
-  const overlayGalaxyAt = (moment: {
-    readonly ime: boolean;
-    readonly keyboard: number;
-    readonly keys: boolean;
-  }) =>
-    Platform.OS === "android" &&
-    pictureHinge === null &&
-    trackpadDeck === null &&
-    !moment.ime &&
-    moment.keyboard === 0 &&
-    !moment.keys &&
-    !screenReader;
-  const overlayGalaxy = overlayGalaxyAt({
-    ime: keyboardVisible,
-    keyboard: keyboardReservedHeight,
-    keys: keysOpen,
+  // The picture keeps one frame through an interruption; only the inactive
+  // page takes the recovered slot. Fit and Fill share it (a matching aspect
+  // makes them identical). The Galaxy overlay spans the window - bar, key
+  // strip and IME float over it - unless a screen reader needs the slot.
+  const overlayGalaxy = galaxyPictureSpansWindow({
+    platform: Platform.OS === "android" ? "android" : "ios",
+    hinge: pictureHinge,
+    inputDeck: trackpadDeck,
+    screenReader,
   });
   // While the bars are away Fill reaches the glass, cleared only by the IME
   // or a laptop hinge; Fit keeps its planned slot. The Duo's system bar floats
@@ -1211,7 +1206,7 @@ export function MirrorStage(props: {
     restChrome,
     { width, height },
     {
-      overlay: overlayGalaxyAt({ ime: false, keyboard: 0, keys: false }),
+      overlay: overlayGalaxy,
       // The Duo's bar floats over the picture, so Match takes the whole window
       // and its display takes the Duo's aspect with no bands and no crop.
       floating: restChrome.vertical,
@@ -1287,9 +1282,12 @@ export function MirrorStage(props: {
 
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
   // A fold page holds the controls: tucking would hand the crease to the picture.
-  // Book keeps its chrome too, so the stream never spans the active fold.
+  // The Duo's system rail is not a page: it floats over a picture that already
+  // keeps off the fold, so a reported hinge alone must not pin it.
   const tuckBlocked =
-    layout.posture === "laptop" || layout.posture === "book" || foldPosture !== null;
+    layout.posture === "laptop" ||
+    foldPosture !== null ||
+    (layout.posture === "book" && !reservedChrome.vertical);
   const chromeEnv = useMemo<ChromeEnv>(
     () => ({
       active: showChrome,
@@ -1419,8 +1417,17 @@ export function MirrorStage(props: {
    */
   const onDropFiles = (event: NativeSyntheticEvent<{ token: string }>) => {
     const { token } = event.nativeEvent;
-    if (dropInFlightRef.current || macName === null || !isSendFilesAvailable()) {
+    if (dropInFlightRef.current) {
       discardHomeFileDrop(token);
+      return;
+    }
+    if (macName === null || !isSendFilesAvailable()) {
+      discardHomeFileDrop(token);
+      setNotice(
+        macName === null
+          ? gt`Connect to a Mac to send dropped files.`
+          : gt`Sending files isn’t available in this build.`,
+      );
       return;
     }
     dropInFlightRef.current = true;
@@ -1495,7 +1502,9 @@ export function MirrorStage(props: {
       ? null
       : classifyMirrorProblem({
           connection: session.connection,
-          sources: session.sources,
+          // No held publication is no reason: the substituted empty catalog
+          // would read as a Mac offering nothing.
+          sources: waitingSources,
           share: session.share,
           control: session.control.phase,
           savedMac: null,
@@ -1503,6 +1512,7 @@ export function MirrorStage(props: {
           permissions: { localNetwork: localNetworkAccess },
           macVersion: session.sources.hostVersion ?? null,
           clientVersion: Constants.expoConfig?.version ?? null,
+          windowIntent: props.intent === "window",
         });
 
   // Latest session for the removal guard below (the guard must not go stale).
@@ -1849,10 +1859,13 @@ export function MirrorStage(props: {
 
   // The update line and the Display card's notice are sheets, not gestures:
   // they keep their sentence through `inactive` and act on nothing.
+  // The window problem panel already carries the reason, so the session error
+  // is not repeated as a notice under it.
+  const windowProblemShown = props.intent === "window" && problem?.kind === "windowNotOffered";
   const actionLine =
     chromeInForeground && session.sources.deniedPermission !== "screenRecording"
       ? // A person leaving owns no failure line; an explicit notice still shows.
-        (notice ?? (session.leaving ? null : session.error))
+        (notice ?? (session.leaving || windowProblemShown ? null : session.error))
       : null;
   const livePicture = showPicture && MirrorView !== null && !waitingForWindow;
   // The update line is a sheet: it keeps its text through `inactive` and is
@@ -2488,10 +2501,10 @@ export function MirrorStage(props: {
                 textSelecting || windowShareLive
                   ? null
                   : {
-                      open: keysOpen || keyboardVisible,
+                      open: keysShown,
                       available: keyControl !== null,
                       onToggle: () => {
-                        if (keysOpen || keyboardVisible) {
+                        if (keysShown) {
                           closeKeys();
                         } else {
                           setKeysOpen(true);

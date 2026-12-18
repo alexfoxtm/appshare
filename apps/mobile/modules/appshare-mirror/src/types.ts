@@ -266,9 +266,9 @@ export type MirrorError = {
 
 /**
  * Where a screen share starts. `auto` takes the cover when the picture and the pane are close
- * to the same shape, else the fit. The Galaxy view reads `MIRROR_AUTO_FILL_COVER`; the iOS
- * view's first frame and the re-chosen Fit or Fill after a fold read
- * `MIRROR_AUTO_FILL_MAX_COVER`.
+ * to the same shape, else the fit. On the Galaxy the Kotlin view allows a wider cover - 2.0 -
+ * when filling crops only the picture's sides; the iOS view's first frame and the re-chosen
+ * Fit or Fill after a fold read `MIRROR_AUTO_FILL_MAX_COVER`.
  */
 export type StartAt = "fit" | "cover" | "auto";
 

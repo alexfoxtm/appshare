@@ -570,6 +570,25 @@ function intersects(a: MirrorRect, b: MirrorRect): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
 
+/**
+ * Whether the Galaxy draws the picture across the whole window with the top bar, the key
+ * strip and the IME floating over it: flat, no input deck, no screen reader. Opening the
+ * keyboard then never shrinks the Mac's screen into a letterboxed box.
+ */
+export function galaxyPictureSpansWindow(input: {
+  readonly platform: "ios" | "android";
+  readonly hinge: MirrorHinge | null;
+  readonly inputDeck?: MirrorRect | null;
+  readonly screenReader?: boolean;
+}): boolean {
+  return (
+    input.platform === "android" &&
+    input.hinge === null &&
+    (input.inputDeck ?? null) === null &&
+    input.screenReader !== true
+  );
+}
+
 /** The smallest card worth opening instead of a zero-height modal. */
 export const MIRROR_POPOVER_MIN = { width: 240, height: 160 } as const;
 
