@@ -251,6 +251,7 @@ export function MirrorOverflowMenu(props: {
                 icon="square.and.arrow.up"
                 title={gt`Send File to Mac…`}
                 chevron
+                filled
                 onPress={props.sendFiles.onPress}
               />
               <AppText className="px-4 pt-1.5 text-xs text-white/60">
