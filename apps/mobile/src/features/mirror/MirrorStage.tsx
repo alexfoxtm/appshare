@@ -2122,7 +2122,7 @@ export function MirrorStage(props: {
                     helpVisible={helpButtonVisible}
                     helpOpen={helpOpen}
                     overflowOpen={overflowOpen}
-                    keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
+                    keyboard={railChrome.keyboardInTopBar ? railKeyboard : null}
                     inputMode={inputButtonVisible ? (inputModeControl ?? null) : null}
                     microphone={microphone}
                   />
@@ -2167,7 +2167,7 @@ export function MirrorStage(props: {
                 disabled={keyRow?.disabled ?? true}
                 onPress={keyRow?.onPress ?? (() => {})}
                 screenReader={screenReader}
-                {...(railChrome.vertical
+                {...(railChrome.vertical || railChrome.keyboardInTopBar
                   ? {}
                   : {
                       onHide: closeKeys,
