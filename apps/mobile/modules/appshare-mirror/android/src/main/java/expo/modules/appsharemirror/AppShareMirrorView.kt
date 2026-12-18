@@ -53,7 +53,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   var startAt: String = "fit"
     set(value) {
-      field = if (value == "cover") "cover" else "fit"
+      field = if (value == "cover" || value == "auto") value else "fit"
     }
   var pinchEnabled: Boolean = true
 
@@ -292,6 +292,22 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    */
   private val baseFloor: Double get() =
     if (base == MirrorBaseScale.FILL) coverZoom else MirrorGeometry.MIN_ZOOM
+
+  /**
+   * Fill's base is a floor even when a touch stops its animation: the drawing
+   * lands on the cover instead of resting letterboxed while still reporting
+   * Fill. Fit is not held, so a Fit animation still stops where it is.
+   */
+  private fun holdBaseFloor() {
+    if (base != MirrorBaseScale.FILL) return
+    val picture = picture ?: return
+    if (!MirrorGeometry.isDrawable(pane, picture)) return
+    val floor = baseFloor
+    if (zoom >= floor) return
+    zoom = floor
+    val fitted = MirrorGeometry.fittedSize(pane, picture)
+    pan = MirrorGeometry.clampPan(pan, MirrorGeometry.panLimits(pane, fitted, floor))
+  }
 
   init {
     // The JavaScript chrome replaces this with its translated label when it
@@ -646,7 +662,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     picture = size
     this.target = target
     // A window share always starts at fit and ignores startAt.
-    base = if (target == MirrorSession.ShareTarget.WINDOW || startAt == "fit") {
+    base = if (
+      target == MirrorSession.ShareTarget.WINDOW || !MirrorGeometry.startsFilled(startAt, pane, size)
+    ) {
       MirrorBaseScale.FIT
     } else {
       MirrorBaseScale.FILL
@@ -940,9 +958,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       !picturePresented()
     ) return currentViewport()
     cancelZoomAnimation()
+    val baseChanged = base != MirrorBaseScale.FIT
     base = MirrorBaseScale.FIT
     gesture = "idle"
-    return moveZoomTo(picture, ceilingZoom, null, MirrorGeometry.MIN_ZOOM, animated)
+    return moveZoomTo(
+      picture, ceilingZoom, null, MirrorGeometry.MIN_ZOOM,
+      MirrorZoomAnimation.animates(animated, baseChanged),
+    )
   }
 
   /** The presented picture, or the same `noPicture` rejection as a failed draw. */
@@ -1122,7 +1144,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   /** §5.5 state update without emission: the layout pass emits exactly once below. */
   private fun updatePane(next: MirrorGeometry.Size) {
-    // The animation froze the old pane; a resize supersedes it.
+    // A resize supersedes the animation's frozen pane, not its command: land
+    // on the target so Fit stays at 1 and Fill retargets the new cover.
+    // Stopping at the last frame would stick a Fit from Fill at, say, 1.4x.
+    zoomAnimation?.let { animation ->
+      zoom = animation.targetZoom
+      pan = animation.targetPan
+    }
     cancelZoomAnimation()
     val picture = picture
     val oldPane = pane
@@ -1259,8 +1287,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       }
       return true
     }
-    // A contact owns the drawing: a zoom command still moving stops here.
-    if (event.actionMasked == MotionEvent.ACTION_DOWN) cancelZoomAnimation()
+    // A contact owns the drawing: a zoom command still moving stops here, and
+    // a stopped Fill lands on its cover rather than a letterboxed frame.
+    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+      cancelZoomAnimation()
+      holdBaseFloor()
+    }
     when (event.actionMasked) {
       // This view owns the whole stream, multi-touch included: an ancestor
       // must not steal a pinch halfway (its ACTION_CANCEL would end it).

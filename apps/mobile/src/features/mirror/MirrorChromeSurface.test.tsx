@@ -297,7 +297,6 @@ import { deriveMirrorChrome } from "./mirrorChrome.ts";
 import { themeColorContrastRatio } from "../../lib/mobileTheme";
 import {
   MirrorCornerButtons,
-  MirrorDuoRail,
   MirrorHelpPopover,
   MirrorKeyStrip,
   MirrorMenuChoiceRow,
@@ -308,14 +307,12 @@ import {
 } from "./MirrorChromeSurface";
 import {
   MIRROR_CHROME_BODY,
-  MIRROR_CHROME_CHOICE,
   MIRROR_CHROME_MENU,
   MIRROR_CHROME_PANEL,
   MIRROR_CHROME_ROUND,
   MIRROR_CHROME_SELECTED_ROW,
   MIRROR_CHROME_TITLE,
 } from "./mirrorChromeTokens";
-import { resolveDuoRail } from "../../lib/duoRail";
 import {
   MICROPHONE_ARM,
   MICROPHONE_IDLE,
@@ -337,7 +334,7 @@ const fixedTitleText = `text-[${MIRROR_CHROME_TITLE}]`;
 const fixedBodyText = `text-[${MIRROR_CHROME_BODY}]`;
 const fixedTitleTint = `accent-[${MIRROR_CHROME_TITLE}]`;
 const fixedBodyTint = `accent-[${MIRROR_CHROME_BODY}]`;
-const choiceFill = `bg-[${MIRROR_CHROME_CHOICE}]`;
+const choiceFill = "bg-white/[0.16]";
 
 /** The text node under a class-bearing AppText mock, by its full copy. */
 function textNode(container: ParentNode, text: string): Element {
@@ -761,106 +758,6 @@ test("the horizontal top bar holds the full item set: a missing grant disables, 
   }
 });
 
-test("the Duo rail is a flush full-height edge panel, in rail order", async () => {
-  const layout = resolveDuoRail({
-    metrics: {
-      width: 900,
-      height: 1350,
-      safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
-    },
-    targetSize: 44,
-    footerSize: 44,
-  });
-  const screen = setup();
-  try {
-    await screen.mount(
-      <MirrorDuoRail
-        {...actions}
-        layout={layout}
-        keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
-      />,
-    );
-    const rail = screen.container.querySelector('[data-testid="mirror-chrome"]')!;
-    expect(rail.hasAttribute("data-glass")).toBe(true);
-    expect(screen.styleOf(rail)).toMatchObject({
-      position: "absolute",
-      left: 844,
-      top: 0,
-      width: 56,
-      height: 1350,
-      borderRadius: 0,
-      // Safe top and safe floor, less GlassSurface's 1 pt border.
-      paddingTop: 31,
-      paddingBottom: 19,
-      paddingRight: 0,
-    });
-    expect(screen.cls(rail)).toContain("border-l");
-    const labels = [...rail.querySelectorAll("button")].map((button) =>
-      button.getAttribute("aria-label"),
-    );
-    expect(labels).toEqual([
-      "Disconnect",
-      "Open display options",
-      "Gestures and help",
-      "More options",
-      "Show keyboard",
-    ]);
-    const exit = rail.querySelector('button[aria-label="Disconnect"]')!;
-    expect(screen.cls(exit)).toContain("bg-[#FF6961]/[0.16]");
-    expect(exit.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(destructiveTint);
-
-    // The native bar can clamp the confirmed lane off the band's axis. The
-    // column must follow it in either direction, in the scroller and the foot.
-    const laneCases = [
-      // The bar spans [903, 951]: the whole hit lane sits right of the 909 axis.
-      { left: 903, right: 0, center: 927, padding: [36, 0] },
-      // The bar ends at 915: the hit lane is clamped left of the 909 axis.
-      { left: 0, right: 36, center: 891, padding: [0, 36] },
-    ] as const;
-    for (const laneCase of laneCases) {
-      await screen.mount(
-        <MirrorDuoRail
-          {...actions}
-          layout={resolveDuoRail({
-            metrics: {
-              width: 951,
-              height: 669,
-              safeArea: { top: 60, bottom: 34, left: 0, right: 84 },
-              rightBarInsets: {
-                top: 60,
-                bottom: 0,
-                left: laneCase.left,
-                right: laneCase.right,
-              },
-            },
-            targetSize: 44,
-            footerSize: 44,
-          })}
-          keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
-        />,
-      );
-      const band = screen.container.querySelector('[data-testid="mirror-chrome"]')!;
-      // The 84 pt band is kept; only the column moves inside it.
-      expect(screen.styleOf(band)).toMatchObject({ left: 867, width: 84 });
-      const scroll = band.querySelector("[data-scroll]")!;
-      expect(scroll.getAttribute("data-pad-left")).toBe(String(laneCase.padding[0]));
-      expect(scroll.getAttribute("data-pad-right")).toBe(String(laneCase.padding[1]));
-      const foot = screen.styleOf(band.querySelector('[data-testid="mirror-rail-bottom"]'));
-      expect([foot.paddingLeft, foot.paddingRight]).toEqual(laneCase.padding);
-      // The centered content box lands on the confirmed center, not the axis.
-      const innerWidth = 84 - 2;
-      const contentCenter =
-        867 +
-        1 +
-        laneCase.padding[0] +
-        (innerWidth - laneCase.padding[0] - laneCase.padding[1]) / 2;
-      expect(contentCenter).toBe(laneCase.center);
-    }
-  } finally {
-    await screen.dispose();
-  }
-});
-
 test("corner buttons draw keyboard only until a clipboard capability exists", async () => {
   const screen = setup();
   try {
@@ -904,15 +801,13 @@ test("the overflow panel is the dark M3 surface with a 48 back header", async ()
     // title, Back chevron and Close x are fixed pairs, not theme roles.
     expect(back.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(fixedBodyTint);
     expect(textNode(panel, "Scaling").getAttribute("data-class")).toContain(fixedTitleText);
-    expect(screen.button("Close").querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(
-      fixedBodyTint,
-    );
+    expect(screen.button("Done").textContent).toBe("Done");
   } finally {
     await screen.dispose();
   }
 });
 
-test("the menu panel is a named modal with a labeled Close and an escape route", async () => {
+test("the menu panel is a named modal with a labeled Done and an escape route", async () => {
   const screen = setup();
   const onClose = vi.fn();
   const onEscape = vi.fn();
@@ -934,9 +829,9 @@ test("the menu panel is a named modal with a labeled Close and an escape route",
       panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     expect(onEscape).toHaveBeenCalledOnce();
-    // The root has no Back; the labeled Close is the visible way out.
+    // The root has no Back; the labeled Done is the visible way out.
     expect(screen.container.querySelector('button[aria-label="Back"]')).toBeNull();
-    await act(async () => (screen.button("Close") as HTMLElement).click());
+    await act(async () => (screen.button("Done") as HTMLElement).click());
     expect(onClose).toHaveBeenCalledOnce();
   } finally {
     await screen.dispose();
@@ -1146,36 +1041,9 @@ test("a cramped help sheet keeps its floor and asks the IME to drop", async () =
   }
 });
 
-test("the display item reads the current display as its value; open surfaces report expanded", async () => {
+test("the display item reads the current display as its value; an open surface reports expanded", async () => {
   const screen = setup();
   try {
-    await screen.mount(
-      <MirrorDuoRail
-        {...actions}
-        layout={resolveDuoRail({
-          metrics: {
-            width: 900,
-            height: 1350,
-            safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
-          },
-          targetSize: 44,
-        })}
-        keyboard={null}
-        displayOpen
-        overflowOpen
-      />,
-    );
-    expect(screen.button("Open display options").getAttribute("aria-valuetext")).toBe(
-      "Studio Display (2)",
-    );
-    expect(screen.button("Open display options").getAttribute("aria-expanded")).toBe("true");
-    expect(screen.button("More options").getAttribute("aria-expanded")).toBe("true");
-    expect(screen.button("Gestures and help").getAttribute("aria-expanded")).toBe("false");
-    // Every rail item is a 44 pt target.
-    for (const item of screen.container.querySelectorAll("button")) {
-      expect(item.getAttribute("data-class")).toContain("min-h-[44px]");
-    }
-
     await screen.mount(
       <MirrorTopBar
         {...actions}
@@ -1247,20 +1115,21 @@ test("menu rows read title and value, hint at submenus, and keep text uncapped",
     }
     // The choice row's leading icon repeats the title: decorative, hidden.
     const group = screen.container.querySelector('[role="radiogroup"]')!;
-    const icon = group.querySelector("[data-symbol]")!;
+    const icon = screen.container.querySelector('[data-symbol="timer"]')!;
     expect(icon.parentElement!.getAttribute("data-a11y-hidden")).toBe("true");
     expect(icon.parentElement!.getAttribute("data-important")).toBe("no-hide-descendants");
-    // The choice pill is on the fixed platter: unselected labels use the fixed
-    // body pair, the selected one sits on the darker fill that holds white
-    // 13 pt labels at 5.65:1 (the iOS blue only reached 3.65:1).
+    // The selected segment is a light overlay on the fixed platter, so its
+    // white 13 pt label stays readable; the rest use the fixed body pair.
     const segments = [...group.querySelectorAll('button[role="radio"]')];
     const picked = segments.find((segment) => segment.getAttribute("aria-checked") === "true")!;
     const unpicked = segments.find((segment) => segment.getAttribute("aria-checked") === "false")!;
     expect(screen.cls(picked)).toContain(choiceFill);
     expect(textNode(picked, "Auto").getAttribute("data-class")).toContain("text-white");
     expect(textNode(unpicked, "60 fps").getAttribute("data-class")).toContain(fixedBodyText);
-    expect(textNode(group, "Frame rate").getAttribute("data-class")).toContain(fixedTitleText);
-    expect(textNode(group, "Screen shares only.").getAttribute("data-class")).toContain(
+    expect(textNode(screen.container, "Frame rate").getAttribute("data-class")).toContain(
+      fixedTitleText,
+    );
+    expect(textNode(screen.container, "Screen shares only.").getAttribute("data-class")).toContain(
       fixedBodyText,
     );
   } finally {
@@ -1289,7 +1158,7 @@ test("a disabled choice dims the control but keeps its reason readable", async (
       </MirrorMenuPanel>,
     );
     const group = screen.container.querySelector('[role="radiogroup"]')!;
-    const note = textNode(group, "Screen shares only.");
+    const note = textNode(screen.container, "Screen shares only.");
     // The note is the reason the control cannot act, so the disabled wash must
     // not cover it: the body pair stays 9.45:1 on the menu, while washed it fell
     // to 2.51:1.
@@ -1299,13 +1168,44 @@ test("a disabled choice dims the control but keeps its reason readable", async (
     ).toBeGreaterThanOrEqual(4.5);
     expect(noteOpacity).toBe(1);
     // The control itself still reads as disabled: same wash, no action.
-    expect(effectiveOpacity(textNode(group, "Frame rate"))).toBeCloseTo(0.38);
+    expect(effectiveOpacity(textNode(screen.container, "Frame rate"))).toBeCloseTo(0.38);
     for (const segment of group.querySelectorAll('button[role="radio"]')) {
       expect((segment as HTMLButtonElement).disabled).toBe(true);
       expect(segment.getAttribute("aria-disabled")).toBe("true");
       (segment as HTMLButtonElement).click();
     }
     expect(onSelect).not.toHaveBeenCalled();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("a single disabled choice keeps its own wash while the row stays active", async () => {
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorMenuPanel rect={{ x: 98, y: 92, width: 280, height: 300 }}>
+        <MirrorMenuChoiceRow
+          icon="arrow.up.left.and.arrow.down.right"
+          title="Scaling"
+          choices={[
+            { value: "fit", label: "Fit screen" },
+            { value: "fill", label: "Fill screen", disabled: true },
+          ]}
+          selected="fit"
+          onSelect={() => {}}
+        />
+      </MirrorMenuPanel>,
+    );
+    const group = screen.container.querySelector('[role="radiogroup"]')!;
+    const segment = (label: string) =>
+      [...group.querySelectorAll('button[role="radio"]')].find(
+        (candidate) => candidate.getAttribute("aria-label") === label,
+      )!;
+    // Only the unavailable segment is washed; the row itself is not.
+    expect(screen.cls(segment("Fill screen"))).toContain("opacity-[0.38]");
+    expect(screen.cls(segment("Fit screen"))).not.toContain("opacity-[0.38]");
+    expect(effectiveOpacity(segment("Fill screen"))).toBeCloseTo(0.38);
   } finally {
     await screen.dispose();
   }
@@ -1385,7 +1285,7 @@ test("the session microphone keeps one icon at any phone width and announces eac
       ["replaced", "Another phone took the microphone"],
     ] as const;
     for (const [notice, copy] of notices) {
-      state = { ...state, phase: "off", notice };
+      state = Object.assign({}, state, { phase: "off" as const, notice });
       await mountAt(390);
       expect(motion.announced.at(-1)).toBe(copy);
       const count = motion.announced.length;

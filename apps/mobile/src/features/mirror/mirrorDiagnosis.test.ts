@@ -91,6 +91,32 @@ describe("one vector per failure class", () => {
     expect(result.action).toBe("retry");
   });
 
+  test("Mac busy: the refusal is named, not a network failure", () => {
+    const result = problem({ connection: closed("busy") });
+    expect(result.kind).toBe("macBusy");
+    expect(result.title).toBe("The Mac is busy.");
+    expect(result.detail).toBe("Try again in a little while.");
+    expect(result.action).toBe("retry");
+  });
+
+  test("Mac unreachable: no route still says it, under `refused`", () => {
+    // `refused` is what a missing Home route, a blocked route retry and an
+    // offer timeout publish: the Mac has no reachable route.
+    const result = problem({ share: { phase: "none" }, connection: closed("refused") });
+    expect(result.kind).toBe("macUnreachable");
+    expect(result.title).toBe("Can’t reach this Mac");
+  });
+
+  test("a deliberate Mac goodbye is not unreachability", () => {
+    // Remote Access or internet access was turned off: the Mac answered, and
+    // its own close reason is published separately from `refused`.
+    const result = classify({
+      share: { phase: "none" },
+      connection: closed("remoteAccessOff"),
+    });
+    expect(result).toBeNull();
+  });
+
   test("Mac unreachable: the Mac is locked", () => {
     const result = problem({ connection: closed("macLocked") });
     expect(result.kind).toBe("macUnreachable");
@@ -222,6 +248,19 @@ describe("an older Mac host is named, never guessed", () => {
     expect(result.action).toBe("retry");
   });
 
+  test("a patch behind is the same protocol line, never stale", () => {
+    // The Mac host stays on mac/0.7.0 while its bundle version lags this app:
+    // 0.7.4 against 0.7.5 is one protocol line, and the mirror works on it.
+    expect(classify({ ...idle, macVersion: "0.7.4", clientVersion: "0.7.5" })).toBeNull();
+    expect(classify({ ...idle, macVersion: "0.7", clientVersion: "0.7.5" })).toBeNull();
+    expect(classify({ ...idle, macVersion: "0.7.9", clientVersion: "0.7.0" })).toBeNull();
+  });
+
+  test("the next protocol line is stale", () => {
+    const result = problem({ ...idle, macVersion: "0.7.9", clientVersion: "0.8.0" });
+    expect(result.kind).toBe("macOutdated");
+  });
+
   test("a current or newer Mac has no class", () => {
     expect(classify({ ...idle, macVersion: "0.7.0", clientVersion: "0.7.0" })).toBeNull();
     expect(classify({ ...idle, macVersion: "0.7.1", clientVersion: "0.7.0" })).toBeNull();
@@ -304,6 +343,7 @@ describe("the action always names an affordance that can exist", () => {
   const fixtures: ReadonlyArray<readonly [MirrorProblemKind, Partial<MirrorProblemInput>]> = [
     ["permissionDenied", { permissions: { localNetwork: "denied" } }],
     ["macOutdated", { macVersion: "0.6.2", clientVersion: "0.7.0", share: { phase: "none" } }],
+    ["macBusy", { connection: closed("busy") }],
     ["macUnreachable", { connection: closed("timeout") }],
     ["windowNotOffered", { share: { phase: "ended", reason: "windowClosed" } }],
     ["controlNotGranted", { control: "pending" }],
@@ -317,6 +357,7 @@ describe("the action always names an affordance that can exist", () => {
     expect(actions).toEqual({
       permissionDenied: "openPermissions",
       macOutdated: "retry",
+      macBusy: "retry",
       macUnreachable: "retry",
       windowNotOffered: "openDisplay",
       controlNotGranted: null,

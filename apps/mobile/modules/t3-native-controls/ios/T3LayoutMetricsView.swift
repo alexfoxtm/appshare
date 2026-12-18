@@ -63,7 +63,10 @@ final class T3LayoutMetricsView: ExpoView {
   }
 
   private func publishMetrics() {
-    guard bounds.width > 0, bounds.height > 0, let hasHinge else { return }
+    guard let window, bounds.width > 0, bounds.height > 0, let hasHinge else { return }
+    if hasHinge {
+      T3WorkspaceOrientationSubscriber.allowHingeOrientations(in: window)
+    }
     var verticalBarEdge = "none"
     var regions: [[String: Any]] = []
     var bottomBarInset: CGFloat?
@@ -106,6 +109,7 @@ final class T3LayoutMetricsView: ExpoView {
       "width": bounds.width, "height": bounds.height,
       "hasHinge": hasHinge,
       "horizontalSizeClass": traitCollection.horizontalSizeClass == .regular ? "regular" : "compact",
+      "verticalSizeClass": traitCollection.verticalSizeClass == .regular ? "regular" : "compact",
       "verticalBarEdge": verticalBarEdge,
       "safeArea": [
         "top": safeAreaInsets.top, "bottom": safeAreaInsets.bottom,

@@ -51,8 +51,10 @@ class MirrorOrientationPolicyTest {
   }
 
   @Test
-  fun configurationChangesApplyOnlyWhileFocused() {
-    assertTrue(T3OrientationPolicy.appliesOnConfigurationChange(focused = true))
-    assertFalse(T3OrientationPolicy.appliesOnConfigurationChange(focused = false))
+  fun configurationChangesApplyWhileFocusedOrToReleaseATabletWidth() {
+    assertTrue(T3OrientationPolicy.appliesOnConfigurationChange(focused = true, smallestScreenWidthDp = 411))
+    assertFalse(T3OrientationPolicy.appliesOnConfigurationChange(focused = false, smallestScreenWidthDp = 411))
+    // Unfolding outside Mirror: the portrait lock must not letterbox the inner screen.
+    assertTrue(T3OrientationPolicy.appliesOnConfigurationChange(focused = false, smallestScreenWidthDp = 673))
   }
 }

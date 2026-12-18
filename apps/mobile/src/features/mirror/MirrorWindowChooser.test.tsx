@@ -157,12 +157,10 @@ vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
 vi.mock("./MirrorOverflowMenu", () => ({ MirrorOverflowMenu: () => null }));
 vi.mock("./MirrorDisplayPopover", () => ({ MirrorDisplayPopover: () => null }));
 vi.mock("./MirrorChromeSurface", () => ({
-  floatingDuoWidth: () => 0,
   MirrorCornerButtons: () => null,
   MirrorDismissLayer: () => null,
-  MirrorDuoRail: () => null,
   MirrorHelpPopover: () => null,
-  MirrorKeyStrip: () => null,
+  MirrorKeyStrip: () => <div data-key-strip="true" />,
   MirrorTopBar: () => null,
 }));
 
@@ -205,11 +203,15 @@ vi.mock("react-native", () => {
     accessibilityLabel,
     placeholder,
     onChangeText,
+    onFocus,
+    onBlur,
     value,
   }: {
     accessibilityLabel?: string;
     placeholder?: string;
     onChangeText?: (text: string) => void;
+    onFocus?: () => void;
+    onBlur?: () => void;
     value?: string;
   }) => (
     <input
@@ -217,6 +219,8 @@ vi.mock("react-native", () => {
       placeholder={placeholder}
       value={value}
       onChange={(event) => onChangeText?.(event.target.value)}
+      onFocus={onFocus}
+      onBlur={onBlur}
     />
   );
   return {
@@ -310,6 +314,24 @@ vi.mock("react-native-gesture-handler", () => ({
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ addListener: () => () => {}, setOptions: () => {} }),
 }));
+// The system bar's items are UIKit bar buttons; here each one draws as a labelled button.
+vi.mock("../../components/ui/Toolbar", () => ({
+  Toolbar: Object.assign((props: { readonly children?: ReactNode }) => <>{props.children}</>, {
+    Button: (props: {
+      readonly accessibilityLabel: string;
+      readonly disabled?: boolean;
+      readonly onPress?: () => void;
+    }) => (
+      <button
+        aria-label={props.accessibilityLabel}
+        disabled={props.disabled}
+        onClick={props.onPress}
+      />
+    ),
+    Spacer: () => null,
+  }),
+}));
+vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
 vi.mock("expo", () => ({
   Platform: { OS: "ios" },
   requireNativeView: () => () => null,
@@ -347,11 +369,15 @@ vi.mock("../../components/ui/AppText", () => ({
     accessibilityLabel,
     placeholder,
     onChangeText,
+    onFocus,
+    onBlur,
     value,
   }: {
     accessibilityLabel?: string;
     placeholder?: string;
     onChangeText?: (text: string) => void;
+    onFocus?: () => void;
+    onBlur?: () => void;
     value?: string;
   }) => (
     <input
@@ -359,6 +385,8 @@ vi.mock("../../components/ui/AppText", () => ({
       placeholder={placeholder}
       value={value}
       onChange={(event) => onChangeText?.(event.target.value)}
+      onFocus={onFocus}
+      onBlur={onBlur}
     />
   ),
 }));
@@ -522,6 +550,24 @@ it("lists the Mac’s windows and narrows them by app and search", async () => {
   expect(ui.button("Safari, Pull request #294")).not.toBeNull();
 });
 
+it("says the share ended over the chooser when its window is gone", async () => {
+  current = session({ windowResumeNote: "The share ended. Choose a window." });
+  await using ui = await renderStage();
+  expect(ui.text()).toContain("The share ended. Choose a window.");
+  // The chooser still lists the Mac's windows: the line is not a dead end.
+  expect(ui.button("Safari, Pull request #294")).not.toBeNull();
+});
+
+it("keeps the chooser hidden only while a returning window is being resolved", async () => {
+  current = session({ windowResuming: true });
+  await using ui = await renderStage();
+  expect(ui.text()).not.toContain("Choose a window");
+
+  current = session({ windowResuming: false });
+  await ui.rerender();
+  expect(ui.text()).toContain("Choose a window");
+});
+
 it("draws every window filter chip at the 44 pt target and keeps the pick marked", async () => {
   await using ui = await renderStage();
   for (const label of ["All, 4", "Safari, 2", "Xcode, 2"]) {
@@ -578,6 +624,19 @@ it("keeps the chooser mounted when the keyboard leaves the card no room", async 
   await ui.rerender();
   expect(ui.field()).not.toBeNull();
   expect(ui.button("Safari, Pull request #294")).not.toBeNull();
+});
+
+it("keeps the Mac key row off the chooser's local search field", async () => {
+  harness.keyboardHeight = 336;
+  await using ui = await renderStage();
+  const keyStrip = () => ui.container.querySelector('[data-key-strip="true"]');
+  // The Mac's key row rides the IME while it belongs to the Mac...
+  expect(keyStrip()).not.toBeNull();
+  // ...but the chooser's search is a local field, so it takes no Mac row.
+  await act(async () => ui.field()!.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
+  expect(keyStrip()).toBeNull();
+  await act(async () => ui.field()!.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+  expect(keyStrip()).not.toBeNull();
 });
 
 it("stacks the row and keeps the filters at 3.12× text", async () => {

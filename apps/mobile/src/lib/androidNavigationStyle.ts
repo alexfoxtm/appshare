@@ -1,7 +1,9 @@
+import { ANDROID_WINDOW_WIDTH_BREAKPOINTS, widthSizeClass } from "./window-size-class";
+
 export type AndroidNavigationStyle = "one-ui" | "material";
 
-/** Material swaps its bottom bar for a navigation rail from this width (dp) up. */
-export const MATERIAL_NAVIGATION_RAIL_MIN_WIDTH = 600;
+/** Material swaps its bottom bar for a navigation rail once the window is medium width. */
+export const MATERIAL_NAVIGATION_RAIL_MIN_WIDTH = ANDROID_WINDOW_WIDTH_BREAKPOINTS.medium;
 
 export type AndroidNavigationLayout = "one-ui-floating" | "material-bar" | "material-rail";
 
@@ -30,5 +32,5 @@ export function resolveAndroidNavigationLayout(
   style: AndroidNavigationStyle,
 ): AndroidNavigationLayout {
   if (style === "one-ui") return "one-ui-floating";
-  return width >= MATERIAL_NAVIGATION_RAIL_MIN_WIDTH ? "material-rail" : "material-bar";
+  return widthSizeClass(width) !== "compact" ? "material-rail" : "material-bar";
 }

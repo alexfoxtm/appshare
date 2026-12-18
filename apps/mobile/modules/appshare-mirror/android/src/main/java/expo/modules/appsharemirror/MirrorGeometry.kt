@@ -27,8 +27,17 @@ object MirrorGeometry {
    */
   const val PINCH_SETTLE = 1.02
 
+  /** `startAt = "auto"` fills while the cover crops at most a sixth of one axis. */
+  const val AUTO_FILL_COVER = 1.2
+
   /** Fractions this close to a frame edge are the edge, not the letterbox. */
   const val EDGE_TOLERANCE = 1e-9
+
+  /**
+   * The Duo's re-chosen Fit or Fill threshold (`MIRROR_AUTO_FILL_MAX_COVER` in the JS rule).
+   * The Android view's first frame keeps [AUTO_FILL_COVER].
+   */
+  const val AUTO_FILL_MAX_COVER = 1.12
 
   data class Size(val width: Double, val height: Double) {
     companion object {
@@ -106,6 +115,13 @@ object MirrorGeometry {
     val lo = minOf(a, d)
     if (!isPositiveFinite(lo)) return 1.0
     return maxOf(a, d) / lo
+  }
+
+  /** Whether a screen share's first frame starts at the cover (`fit`, `cover` or `auto`). */
+  fun startsFilled(startAt: String, pane: Size, picture: Size): Boolean = when (startAt) {
+    "auto" -> isDrawable(pane, picture) && coverZoom(pane, picture) <= AUTO_FILL_COVER
+    "cover" -> true
+    else -> false
   }
 
   /** Five times the cover (§5.2). Callers read `maxZoom`, never compute it. */

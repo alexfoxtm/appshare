@@ -36,7 +36,7 @@ export function useMirrorImmersiveStatusBar(hidden: boolean): void {
 /**
  * The insets and native metrics to lay out with: while the status bar is hidden, the room it
  * had in this window geometry is kept (the rules in mirrorImmersive.ts), so the picture, toolbar
- * and Duo rail never move because of the hide. A popped screen's options die with it.
+ * and vertical side bar never move because of the hide. A popped screen's options die with it.
  */
 export function useMirrorInsetHold(input: {
   readonly geometry: string;

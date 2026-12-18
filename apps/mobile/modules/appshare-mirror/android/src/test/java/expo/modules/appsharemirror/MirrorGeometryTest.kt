@@ -13,6 +13,17 @@ import kotlin.math.round
  * agree on every device.
  */
 class MirrorGeometryTest {
+  @Test
+  fun autoStartFillsANearShapeAndFitsAFarOne() {
+    val mac = MirrorGeometry.Size(1512.0, 945.0)
+    // The same vectors as the TypeScript core's startAt=auto case.
+    assertTrue(MirrorGeometry.startsFilled("auto", MirrorGeometry.Size(1024.0, 768.0), mac))
+    assertFalse(MirrorGeometry.startsFilled("auto", MirrorGeometry.Size(360.0, 780.0), mac))
+    assertFalse(MirrorGeometry.startsFilled("auto", MirrorGeometry.Size.ZERO, mac))
+    assertTrue(MirrorGeometry.startsFilled("cover", MirrorGeometry.Size(360.0, 780.0), mac))
+    assertFalse(MirrorGeometry.startsFilled("fit", MirrorGeometry.Size(1024.0, 768.0), mac))
+  }
+
   private fun r1(value: Double): Double = round(value * 10) / 10
   private fun r4(value: Double): Double = round(value * 10000) / 10000
 
@@ -258,4 +269,5 @@ class MirrorGeometryTest {
     // A second release sends nothing.
     assertEquals(null, press.release(at(500, 500)))
   }
+
 }

@@ -36,6 +36,7 @@ authors. Ported from the pinned sources at
   `ios/EmbeddedPairLink.swift`
 - `vendor/sill/Sources/StreamProtocol/Pairing.swift` (`PairingProof` QR path,
   compare code) -> `ios/PairingProof.swift`
+- `vendor/sill/Sources/StreamProtocol/PairingPAKE.swift` -> `ios/PairingPAKE.swift`
 - `vendor/sill/Sources/StreamProtocol/Remote.swift` (PairRequest,
   PairCompareAnswer, PairResult) + `StreamMessage.swift` (14-byte header,
   kinds, payload bounds) + `Compatibility.swift` (Hello) + `Switcher.swift`
@@ -135,7 +136,10 @@ native scanner passes a parsed `EmbeddedPairLink` straight into
 `defer` at every scope it crosses). With `AppSharePairingEnabled` absent or false,
 `scanAndPair` resolves with `pairing-unavailable` before camera or UI access.
 With the flag enabled but no usable camera description, it resolves with
-`camera-unconfigured`. Typed-code (PAKE) redemption is not offered.
+`camera-unconfigured`. The Add Mac home sheet also accepts the Mac's 6-digit
+code after a nearby Mac is chosen, beside Scan Mac QR: `PairingPAKE` proves the
+code without making it a key, and the six-digit comparison plus Trust on the Mac
+still decide. The network scanner stays QR-only.
 
 One serialized ownership boundary: every store read-modify-write (verified
 save, forget, reset, load) and every UI-success publication runs on one

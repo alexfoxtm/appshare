@@ -143,6 +143,8 @@ export function MirrorWindowChooser(props: {
   readonly state: WindowListState;
   /** The fixed title row's line: the wait, a refusal, an error or the list. */
   readonly label: string;
+  /** What the return from a background has to say, e.g. that the share ended. */
+  readonly note?: string | null;
   readonly choosing: boolean;
   /** Ready windows, or null while the Mac prepares them. */
   readonly choices: readonly WindowChoice[] | null;
@@ -165,6 +167,8 @@ export function MirrorWindowChooser(props: {
   /** One manual retry: Refresh while a list shows, Try again at a dead end. */
   readonly onRestart: () => void;
   readonly restarting: boolean;
+  /** The local search owns the IME while it is focused, not the Mac. */
+  readonly onSearchFocusChange: (focused: boolean) => void;
 }) {
   const gt = useGT();
   const resolve = useMessages();
@@ -274,6 +278,7 @@ export function MirrorWindowChooser(props: {
     props.state === "choices" ||
     props.state === "failed" ||
     props.state === "empty" ||
+    props.state === "denied" ||
     props.state === "closed";
   const refreshControl =
     canRefresh || props.restarting ? (
@@ -365,7 +370,10 @@ export function MirrorWindowChooser(props: {
               {resolve(msg("Refresh"))}
             </AppText>
           </Pressable>
-        ) : props.state === "failed" || props.state === "empty" || props.state === "closed" ? (
+        ) : props.state === "failed" ||
+          props.state === "empty" ||
+          props.state === "denied" ||
+          props.state === "closed" ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={resolve(msg("Try again"))}
@@ -400,6 +408,14 @@ export function MirrorWindowChooser(props: {
         keyboardDismissMode="interactive"
         refreshControl={refreshControl}
       >
+        {props.note ? (
+          <AppText
+            accessibilityLiveRegion="polite"
+            className="rounded-xl bg-secondary px-3 py-2 text-sm text-secondary-foreground"
+          >
+            {props.note}
+          </AppText>
+        ) : null}
         {choices.length > 0 ? (
           <View className="flex-row items-center gap-2">
             <AppTextInput
@@ -408,6 +424,8 @@ export function MirrorWindowChooser(props: {
               autoCorrect={false}
               className="min-h-11 flex-1 rounded-xl px-3.5"
               onChangeText={setQuery}
+              onBlur={() => props.onSearchFocusChange(false)}
+              onFocus={() => props.onSearchFocusChange(true)}
               placeholder={gt`Search windows`}
               returnKeyType="search"
               value={query}

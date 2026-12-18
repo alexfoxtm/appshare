@@ -330,7 +330,7 @@ function makeApi() {
   return api;
 }
 
-function setup(options: { posture?: boolean } = {}) {
+function setup(options: { posture?: boolean; resume?: boolean } = {}) {
   const api = makeApi();
   let useMirrorSession!: UseMirrorSession;
   const document = { nodeType: 9, addEventListener() {}, removeEventListener() {} };
@@ -358,10 +358,12 @@ function setup(options: { posture?: boolean } = {}) {
       api.subscribeToRouteInactive,
       false,
       undefined,
-      undefined,
+      options.resume ? "window" : undefined,
       // Undefined keeps the hook's own default (foreground follows active).
       api.flags.foreground,
       { maxFrameRate: 0, maxStreamLongEdge: 0 },
+      undefined,
+      options.resume === true,
     );
   function PlainProbe() {
     latest = open();
@@ -696,6 +698,24 @@ it("survives one rejected getter: the others load and listeners stay live", asyn
     harness.api.emit("onShareStateChanged", { phase: "starting", target: "screen" } as ShareState);
   });
   expect(harness.latest().share).toEqual({ phase: "starting", target: "screen" });
+  await harness.dispose();
+});
+
+it("marks a Mac busy on its busy goodbye and clears it when this device connects", async () => {
+  const harness = setup();
+  await harness.ready();
+  // The same fresh module instance the hook imported.
+  const busy = await import("./macBusy");
+  await harness.render();
+  await resolveSnapshot({ api: harness.api, connection: idle });
+  await act(async () =>
+    harness.api.emit("onConnectionStateChanged", { ...closedA, reason: "busy" }),
+  );
+  expect(busy.isMacBusy(MAC_A)).toBe(true);
+  await act(async () =>
+    harness.api.emit("onConnectionStateChanged", { ...connectedA, owner: "attempt-a" }),
+  );
+  expect(busy.isMacBusy(MAC_A)).toBe(false);
   await harness.dispose();
 });
 
@@ -2243,7 +2263,10 @@ it("releases every listener, subscription, focus and attempt across twenty sessi
       // A retired session's events reach nothing: its listeners are gone.
       const calls = [...harness.api.calls];
       harness.api.emit("onConnectionStateChanged", connectedA);
-      harness.api.emit("onShareStateChanged", { phase: "starting", target: "screen" } as ShareState);
+      harness.api.emit("onShareStateChanged", {
+        phase: "starting",
+        target: "screen",
+      } as ShareState);
       expect(harness.api.calls).toEqual(calls);
     }
   } finally {
@@ -2799,6 +2822,131 @@ const readyWindowOffer: WindowOffer = {
   pageCount: 1,
 };
 
+it("reattaches the window a returning press shared instead of opening the chooser", async () => {
+  const harness = setup({ resume: true });
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "w1", app: "Notes", title: "Note" });
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+  expect(harness.api.windowRequests).toHaveLength(1);
+
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer));
+    await Promise.resolve();
+  });
+  expect(harness.api.choiceCalls).toEqual([{ offerId: "offer-1", choiceId: "w1" }]);
+  expect(harness.latest().windowResuming).toBe(false);
+  expect(harness.latest().windowResumeNote).toBeNull();
+  await harness.dispose();
+});
+
+it("says the share ended when a returning press no longer has its window", async () => {
+  const harness = setup({ resume: true });
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "gone", app: "Safari", title: "Apple" });
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer));
+    await Promise.resolve();
+  });
+  expect(harness.api.choiceCalls).toEqual([]);
+  expect(harness.latest().windowResumeNote).toBe("The share ended. Choose a window.");
+  // A fresh pick clears the spent resume line.
+  await act(async () => {
+    await harness.latest().chooseWindow("w1");
+  });
+  expect(harness.latest().windowResumeNote).toBeNull();
+  await harness.dispose();
+});
+
+it("says two same-named windows are ambiguous instead of ended", async () => {
+  const harness = setup({ resume: true });
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "s1", app: "Safari", title: "Apple" });
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+
+  await act(async () => {
+    harness.api.emit(
+      "onSourcesChanged",
+      windowOfferSources({
+        ...readyWindowOffer,
+        choices: [
+          { id: "s1", app: "Safari", title: "Apple", kind: "window" },
+          { id: "s2", app: "Safari", title: "Apple", kind: "window" },
+        ],
+      }),
+    );
+    await Promise.resolve();
+  });
+  expect(harness.api.choiceCalls).toEqual([]);
+  expect(harness.latest().windowResuming).toBe(false);
+  expect(harness.latest().windowResumeNote).toBe(
+    "More than one window has that name. Choose a window.",
+  );
+  await harness.dispose();
+});
+
+it("ends a pending resume when the Mac denies the window list", async () => {
+  const harness = setup({ resume: true });
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "w1", app: "Notes", title: "Note" });
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+
+  await act(async () => {
+    harness.api.emit(
+      "onSourcesChanged",
+      windowOfferSources({ ...readyWindowOffer, phase: "denied", choices: [] }),
+    );
+    await Promise.resolve();
+  });
+  expect(harness.latest().windowResuming).toBe(false);
+  expect(harness.latest().windowResumeNote).toBe("The share ended. Choose a window.");
+  await harness.dispose();
+});
+
+it("ends a pending resume when the window list goes away", async () => {
+  const harness = setup({ resume: true });
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "w1", app: "Notes", title: "Note" });
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+
+  await act(async () => {
+    harness.api.emit(
+      "onSourcesChanged",
+      windowOfferSources({ ...readyWindowOffer, phase: "pending" }),
+    );
+    await Promise.resolve();
+  });
+  expect(harness.latest().windowResuming).toBe(true);
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", windowPickerSources);
+    await Promise.resolve();
+  });
+  expect(harness.latest().windowResuming).toBe(false);
+  expect(harness.latest().windowResumeNote).toBe("The share ended. Choose a window.");
+  await harness.dispose();
+});
+
 it("keeps the accepted window start when a choice is rejected and retries", async () => {
   const harness = setup();
   const { api } = harness;
@@ -2856,8 +3004,9 @@ it("keeps the accepted window start when a choice is rejected and retries", asyn
   await harness.dispose();
 });
 
-for (const order of ["share read first", "teardown read first"] as const) {
-  it(`fences a pending share in both ownership read orders: ${order}`, async () => {
+it.each(["share read first", "teardown read first"] as const)(
+  "fences a pending share in both ownership read orders: %s",
+  async (order) => {
     const harness = setup();
     const { api } = harness;
     await harness.ready();
@@ -2902,8 +3051,8 @@ for (const order of ["share read first", "teardown read first"] as const) {
     expect(shareResult).toBeNull();
     expect(api.calls).toEqual(["connect", "stopSharing", "disconnect"]);
     await harness.dispose();
-  });
-}
+  },
+);
 
 it("joins a same-owner concurrent teardown into one native stop and disconnect", async () => {
   const harness = setup();

@@ -43,6 +43,18 @@ vi.mock("react-native", () => ({
     </div>
   ),
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  Switch: (props: {
+    value?: boolean;
+    onValueChange?: (value: boolean) => void;
+    accessibilityLabel?: string;
+  }) => (
+    <button
+      role="switch"
+      aria-checked={props.value}
+      aria-label={props.accessibilityLabel}
+      onClick={() => props.onValueChange?.(!props.value)}
+    />
+  ),
   Animated: { createAnimatedComponent: <T,>(component: T) => component },
   Pressable: ({
     children,
@@ -160,6 +172,7 @@ function baseProps(extra: Partial<MenuProps> = {}): MenuProps {
     input: { mode: "touchpad", enabled: true, onChange: noop },
     scaling: {
       mode: "fit",
+      scale: 1,
       fitLabel: "Fit screen",
       fillDisabled: false,
       enabled: true,
@@ -232,7 +245,7 @@ function setup() {
     },
     /** The header's labeled Close, for readers who cannot perform the gesture. */
     async close() {
-      const close = this.container.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!;
+      const close = this.container.querySelector<HTMLButtonElement>('button[aria-label="Done"]')!;
       await act(async () => close.click());
       await render(last);
     },
@@ -318,10 +331,10 @@ it("switches Input and Frame rate in one tap and ignores a tap on the current pi
       input: { mode: "touchpad", enabled: true, onChange: onInput },
       frameRate: { value: 60, disabled: false, onChange: onRate },
     });
-    // The selected segment is the darker small-text fill, never the 3.65:1
-    // iOS blue; its 13 pt label is white and the others use the fixed body pair.
+    // The selected segment is a light overlay on the fixed platter: its 13 pt
+    // label is white and the others use the fixed body pair.
     const picked = ui.choice("Frame rate")!.segment("60 fps");
-    expect(picked.getAttribute("data-class")).toContain("bg-[#0064CE]");
+    expect(picked.getAttribute("data-class")).toContain("bg-white/[0.16]");
     expect(
       [...picked.querySelectorAll("span")]
         .find((span) => span.textContent === "60 fps")!
@@ -338,16 +351,17 @@ it("switches Input and Frame rate in one tap and ignores a tap on the current pi
     expect(onRate).not.toHaveBeenCalled();
     await act(async () => ui.choice("Frame rate")!.segment("Auto").click());
     expect(onRate).toHaveBeenCalledExactlyOnceWith("auto");
-    // Disabled: the segments ignore taps and the note says why.
+    // Disabled: the Input segments ignore taps, and the device frame rate
+    // that a window share cannot use is not drawn at all.
     await ui.render({
       input: { mode: "touchpad", enabled: false, onChange: onInput },
       frameRate: { value: 30, disabled: true, onChange: onRate },
     });
     ui.choice("Input")!.segment("Direct Touch").click();
-    ui.choice("Frame rate")!.segment("120 fps").click();
+    expect(ui.choice("Frame rate")).toBeNull();
     expect(onInput).toHaveBeenCalledOnce();
     expect(onRate).toHaveBeenCalledOnce();
-    expect(ui.container.textContent).toContain("Screen shares only.");
+    expect(ui.container.textContent).not.toContain("Screen shares only.");
   } finally {
     await ui.dispose();
   }

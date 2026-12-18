@@ -2613,6 +2613,23 @@ final class MirrorSession {
     }
   }
 
+  /// The screen behind this session changed without a pane resize: its window
+  /// moved between Stage Manager screens, or that screen's mode changed. Re-ask
+  /// at the new rate so the Mac never sends frames this screen cannot show.
+  func displayFPSDidChange(_ displayFPS: Int) {
+    guard displayFPS > 0 else { return }
+    let previous = self.displayFPS
+    self.displayFPS = displayFPS
+    guard previous != displayFPS else { return }
+    if pendingShare?.sent == false, pendingShare?.request.control == false {
+      if streamPreferences?.fps(on: previous) != streamPreferences?.fps(on: displayFPS) {
+        enqueueShare()
+      }
+    } else {
+      enqueueViewport()
+    }
+  }
+
   private func viewport(for picture: PictureGrant) -> MirrorViewportMessage? {
     guard let pane, let streamPreferences else { return nil }
     if let pendingShare {

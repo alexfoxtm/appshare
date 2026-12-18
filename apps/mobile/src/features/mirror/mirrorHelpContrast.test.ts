@@ -10,7 +10,7 @@ import { MOBILE_THEME_IDS, themeColorContrastRatio } from "../../lib/mobileTheme
 import { getMobileThemeRuntimeVariables } from "../../lib/mobileThemeVariables";
 import {
   MIRROR_CHROME_BODY,
-  MIRROR_CHROME_CHOICE,
+  MIRROR_CHROME_CHOICE_OVERLAY,
   MIRROR_CHROME_DANGER,
   MIRROR_CHROME_KEY_ROW,
   MIRROR_CHROME_MENU,
@@ -72,7 +72,7 @@ const FIXED_PAIRS: ReadonlyArray<{
   },
   { what: "selected row check", fg: MIRROR_CHROME_BODY, bg: MIRROR_CHROME_SELECTED_ROW, min: ICON },
   { what: "display avatar glyph", fg: MIRROR_CHROME_BODY, bg: DISPLAY_AVATAR, min: ICON },
-  { what: "selected choice", fg: WHITE, bg: MIRROR_CHROME_CHOICE, min: SMALL_TEXT },
+  { what: "selected choice", fg: WHITE, bg: MIRROR_CHROME_CHOICE_OVERLAY, min: SMALL_TEXT },
 ];
 
 const THEME_CASES = MOBILE_THEME_IDS.flatMap((themeId) =>

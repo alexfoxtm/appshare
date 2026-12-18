@@ -4,6 +4,7 @@ import { deriveDeviceType, isDuoDevice, type DeviceType } from "../lib/device-ty
 import type { NativeLayoutMetrics } from "../lib/reserved-regions";
 import { NativeLayoutObserver } from "./NativeLayoutObserver";
 
+// Only for a window without a hinge: deriveDeviceType lets the hinge decide before the idiom.
 const IS_PAD = Platform.OS === "ios" && Platform.isPad;
 
 const NativeLayoutContext = createContext<NativeLayoutMetrics | null>(null);

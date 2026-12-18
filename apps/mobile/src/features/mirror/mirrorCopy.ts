@@ -32,6 +32,7 @@ const closeReasonCopy: Record<CloseReason, () => string> = {
   networkLost: () => m(msg("Lost the connection to the Mac.")),
   windowClosed,
   refused: () => m(msg("The mirror connection closed.")),
+  remoteAccessOff: () => m(msg("Remote Access is off on the Mac.")),
   timeout: () => m(msg("The Mac did not answer in time.")),
   macLocked: () => m(msg("Unlock your Mac to continue")),
   macSessionUnavailable: () => m(msg("Your Mac session is unavailable")),
@@ -161,7 +162,11 @@ export const mirrorStatusCopy = {
   startingNoPictureGuidance: () => m(msg("Check that the Mac is awake and still sharing.")),
   slowLink: () => m(msg("Slow connection. The picture may lag.")),
   controlTaken: () => m(msg("Another device is using this Mac. Tap to take control.")),
+  // The settled chip is one short line; the full sentence stays the
+  // announcement and the banner.
+  controlTakenChip: () => m(msg("Another device has control")),
   controlStopped: () => m(msg("Control is off on your Mac. Choose Allow Control there.")),
+  controlStoppedChip: () => m(msg("Control is off")),
   pictureUnavailable: () => m(msg("This build can’t display the shared picture.")),
   foreignMac: () => m(msg("This route opened a different Mac.")),
   foreignMacGuidance: () => m(msg("Go back and open the right one.")),

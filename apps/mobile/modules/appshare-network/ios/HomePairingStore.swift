@@ -196,6 +196,22 @@ final class HomePairingStore: @unchecked Sendable {
         guard try snapshot().empty else { throw Fault.continuity }
     }
 
+    /// The typed code's first step: the phone's key, with no Mac known yet.
+    /// The full admission (`prepare`) runs after TLS proves the Mac's pin.
+    func identityForPairing(current: () -> Bool) throws -> RemoteIdentity {
+        let snapshot = try snapshot()
+        guard current() else { throw Fault.unavailable }
+        if case .locked = DeviceIdentity.state() { throw Fault.locked }
+        let identity = try DeviceIdentity.loadOrCreate {
+            try self.checkCreation()
+            guard current() else { throw Fault.unavailable }
+        }
+        guard current(), snapshot.file.rows.allSatisfy({ $0.digest == identity.fingerprint }) else {
+            throw Fault.continuity
+        }
+        return identity
+    }
+
     func prepare(_ id: String, current: () -> Bool) throws -> (Snapshot, RemoteIdentity) {
         let snapshot = try snapshot()
         guard !snapshot.file.rows.contains(where: { $0.macID == id }),

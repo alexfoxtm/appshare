@@ -1,7 +1,8 @@
 /**
- * The Mirror chrome surfaces from the Neon rail spec §4: top bar, corner
- * buttons, the Duo's floating or edge controls and the help sheet. `deriveMirrorChrome`
- * decides placement; these components only draw the rects and report presses.
+ * The Mirror chrome surfaces from the Neon rail spec §4: top bar, corner buttons, menus, the key
+ * strip and the help sheet. Where UIKit stands its bars on an edge the system bar draws the
+ * session controls instead (MirrorSystemBar). `deriveMirrorChrome` decides placement; these
+ * components only draw the rects and report presses.
  */
 
 import { useGT } from "gt-react-native";
@@ -19,15 +20,6 @@ import {
 
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
-import { GlassSurface } from "../../components/ui/GlassSurface";
-import { DuoRailSurface } from "../../components/ui/DuoRailSurface";
-import {
-  DUO_RAIL_BUTTON_SIZE,
-  DUO_RAIL_DIVIDER_HEIGHT,
-  DUO_RAIL_DIVIDER_WIDTH,
-  DUO_RAIL_GAP,
-  type DuoRailLayout,
-} from "../../lib/duoRail";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import {
   galaxyTopBarSlots,
@@ -38,6 +30,7 @@ import {
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { useReduceMotion } from "./mirrorReduceMotion.ts";
 import { MirrorCommandStrip } from "./MirrorCommandStrip";
+import { MirrorSegmentedControl } from "./MirrorSegmentedControl";
 import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
 import { MirrorMicButton } from "./MirrorMicButton";
 import type { MicrophoneNotice, MicrophoneState } from "./MicrophoneControl.ts";
@@ -82,12 +75,6 @@ const CHROME_TITLE_TEXT = "text-[#F5F5F5]";
 const CHROME_BODY_TEXT = "text-[#BFC1C7]";
 const CHROME_TITLE_TINT = "accent-[#F5F5F5]";
 const CHROME_BODY_TINT = "accent-[#BFC1C7]";
-
-/**
- * The selected choice pill: white 13 pt labels need 4.5:1, which the iOS blue
- * (3.65:1) does not hold. The darker fill does (5.65:1) on both platforms.
- */
-const CHOICE_SELECTED_FILL = "bg-[#0064CE]";
 
 /** Neon spec §6.2: disabled icon past the 0.38 wash. */
 const DISABLED_ICON_TINT = Platform.OS === "ios" ? "accent-[#8E8E93]" : "accent-[#818181]";
@@ -429,7 +416,13 @@ export function MirrorTopBar(
       {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
       {props.keyboard !== null ? (
         <RoundButton
-          label={props.keyboard.checked ? gt`Hide keyboard` : gt`Show keyboard`}
+          label={
+            props.keyboard.keysOnly === true
+              ? gt`Close keys`
+              : props.keyboard.checked
+                ? gt`Hide keyboard`
+                : gt`Show keyboard`
+          }
           icon={
             props.keyboard.checked
               ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
@@ -481,264 +474,6 @@ export function MirrorTopBar(
         buttons
       )}
     </View>
-  );
-}
-
-const FLOATING_GROUP_GAP = 2 * DUO_RAIL_GAP;
-const FLOATING_GROUP_HEIGHT = DUO_RAIL_BUTTON_SIZE + 2 * DUO_RAIL_GAP;
-
-export function floatingDuoWidth(options: {
-  readonly inputMode: boolean;
-  readonly help: boolean;
-  readonly keyboard: boolean;
-  readonly microphone?: boolean;
-  readonly handle?: boolean;
-}) {
-  const middleCount =
-    2 +
-    (options.microphone ? 1 : 0) +
-    (options.inputMode ? 1 : 0) +
-    (options.help ? 1 : 0) +
-    (options.handle ? 1 : 0);
-  const middleWidth = middleCount * (DUO_RAIL_BUTTON_SIZE + DUO_RAIL_GAP) + DUO_RAIL_GAP;
-  return middleWidth + (options.keyboard ? 2 : 1) * (FLOATING_GROUP_HEIGHT + FLOATING_GROUP_GAP);
-}
-
-function FloatingDuoGroup(props: { readonly children: ReactNode; readonly side: boolean }) {
-  return (
-    <GlassSurface
-      chrome="none"
-      tintColor="rgba(20, 21, 23, 0.68)"
-      fallbackColor="rgba(20, 21, 23, 0.76)"
-      style={{
-        flexDirection: props.side ? "column" : "row",
-        alignItems: "center",
-        gap: DUO_RAIL_GAP,
-        padding: DUO_RAIL_GAP,
-        borderRadius: FLOATING_GROUP_HEIGHT / 2,
-      }}
-    >
-      {props.children}
-    </GlassSurface>
-  );
-}
-
-const AnimatedToolbar = Animated.createAnimatedComponent(View);
-
-function FloatingDuoToolbar(props: {
-  readonly panel: MirrorRect;
-  readonly side: boolean;
-  readonly onDockChange: ((side: boolean) => void) | undefined;
-  readonly disconnect: ReactNode;
-  readonly children: ReactNode;
-  readonly keyboard: ReactNode;
-}) {
-  const gt = useGT();
-  const { panel, side, onDockChange } = props;
-  const [translateX] = useState(() => new Animated.Value(0));
-  const [translateY] = useState(() => new Animated.Value(0));
-  const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
-  const reset = () => {
-    drag.current = null;
-    translateX.setValue(0);
-    translateY.setValue(0);
-  };
-  return (
-    <AnimatedToolbar
-      testID="mirror-chrome"
-      accessibilityRole="toolbar"
-      accessibilityLabel={gt`Toolbar`}
-      collapsable={false}
-      style={{
-        position: "absolute",
-        left: panel.x,
-        top: panel.y,
-        width: panel.width,
-        height: panel.height,
-        flexDirection: side ? "column" : "row",
-        alignItems: "center",
-        gap: FLOATING_GROUP_GAP,
-        transform: [{ translateX }, { translateY }],
-      }}
-    >
-      <FloatingDuoGroup side={side}>{props.disconnect}</FloatingDuoGroup>
-      <FloatingDuoGroup side={side}>
-        {props.children}
-        {onDockChange ? (
-          <View
-            testID="mirror-dock-handle"
-            accessible
-            accessibilityRole="button"
-            accessibilityLabel={
-              side ? gt`Move controls to the bottom` : gt`Move controls to the right`
-            }
-            onAccessibilityTap={() => onDockChange(!side)}
-            className="size-11 items-center justify-center rounded-full focus:border-2 focus:border-[#0A84FF] android:size-12"
-            onStartShouldSetResponder={() => true}
-            onResponderTerminationRequest={() => false}
-            onResponderGrant={({ nativeEvent }) => {
-              drag.current = { x: nativeEvent.pageX, y: nativeEvent.pageY, moved: false };
-            }}
-            onResponderStart={({ nativeEvent }) => {
-              if (nativeEvent.touches.length > 1) reset();
-            }}
-            onResponderMove={({ nativeEvent }) => {
-              const start = drag.current;
-              if (!start) return;
-              const dx = nativeEvent.pageX - start.x;
-              const dy = nativeEvent.pageY - start.y;
-              if (!start.moved && Math.hypot(dx, dy) < 8) return;
-              start.moved = true;
-              translateX.setValue(dx);
-              translateY.setValue(dy);
-            }}
-            onResponderTerminate={reset}
-            onResponderRelease={({ nativeEvent }) => {
-              const start = drag.current;
-              reset();
-              if (!start) return;
-              const dx = nativeEvent.pageX - start.x;
-              const dy = nativeEvent.pageY - start.y;
-              const tap = !start.moved && Math.hypot(dx, dy) < 8;
-              const towardDock = side ? dy - dx : dx - dy;
-              if (tap || towardDock >= DUO_RAIL_BUTTON_SIZE) onDockChange(!side);
-            }}
-          >
-            <HiddenIcon>
-              <SymbolView
-                name={{ ios: "arrow.up.and.down.and.arrow.left.and.right", android: "touch_app" }}
-                size={ROUND_ICON_SIZE}
-                tintColorClassName={CHROME_BODY_TINT}
-              />
-            </HiddenIcon>
-          </View>
-        ) : null}
-      </FloatingDuoGroup>
-      {props.keyboard !== null ? (
-        <FloatingDuoGroup side={side}>{props.keyboard}</FloatingDuoGroup>
-      ) : null}
-    </AnimatedToolbar>
-  );
-}
-
-export function MirrorDuoRail(
-  props: MirrorChromeActions & {
-    /** The shared resolution: panel, viewport, scroller, first and footer. */
-    readonly layout: DuoRailLayout;
-    readonly floating?: boolean;
-    readonly floatingSide?: boolean;
-    readonly onDockChange?: (side: boolean) => void;
-    readonly keyboard: MirrorKeyboardControl | null;
-    readonly inputMode?: MirrorInputModeToggle | null;
-    /** How far the column is scrolled, so menus anchor to what is drawn. */
-    readonly onScrollOffset?: (offset: number) => void;
-  },
-) {
-  const gt = useGT();
-  const onScrollOffset = props.onScrollOffset;
-  const keyboard = props.keyboard;
-  const layout = props.layout;
-  const floating = props.floating === true;
-  const keyboardButton =
-    keyboard === null ? null : (
-      <RoundButton
-        floating={floating}
-        label={
-          keyboard.keysOnly === true
-            ? gt`Close keys`
-            : keyboard.checked
-              ? gt`Hide keyboard`
-              : gt`Show keyboard`
-        }
-        icon={
-          keyboard.keysOnly === true
-            ? { ios: "xmark", android: "close" }
-            : keyboard.checked
-              ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
-              : { ios: "keyboard", android: "keyboard" }
-        }
-        onPress={keyboard.onToggle}
-        disabled={keyboard.disabled}
-        active={keyboard.checked}
-      />
-    );
-  const disconnectButton = (
-    <RoundButton
-      floating={floating}
-      label={gt`Disconnect`}
-      icon={{ ios: "xmark", android: "close" }}
-      onPress={props.onDisconnect}
-      destructive
-    />
-  );
-  const middleButtons = (
-    <>
-      <DisplayButton {...props} iconOnly />
-      {props.microphone ? <SessionMicControl control={props.microphone} /> : null}
-      {props.inputMode ? <InputModeButton control={props.inputMode} floating={floating} /> : null}
-      {props.helpVisible ? (
-        <RoundButton
-          floating={floating}
-          buttonRef={props.helpButtonRef}
-          label={gt`Gestures and help`}
-          icon={"questionmark.bubble"}
-          onPress={props.onHelp}
-          expanded={props.helpOpen === true}
-        />
-      ) : null}
-      <RoundButton
-        floating={floating}
-        buttonRef={props.overflowButtonRef}
-        label={gt`More options`}
-        icon={"ellipsis"}
-        onPress={props.onOverflow}
-        expanded={props.overflowOpen === true}
-      />
-    </>
-  );
-  if (floating) {
-    return (
-      <FloatingDuoToolbar
-        key={props.onDockChange ? "dockable" : "fixed"}
-        panel={layout.panel}
-        side={props.floatingSide === true}
-        onDockChange={props.onDockChange}
-        disconnect={disconnectButton}
-        keyboard={keyboardButton}
-      >
-        {middleButtons}
-      </FloatingDuoToolbar>
-    );
-  }
-  const divider = (
-    <View
-      accessibilityElementsHidden
-      importantForAccessibility="no-hide-descendants"
-      className="self-center bg-border"
-      style={{
-        width: DUO_RAIL_DIVIDER_WIDTH,
-        height: DUO_RAIL_DIVIDER_HEIGHT,
-        // The line overlays the gap: it never consumes layout space.
-        marginTop: -DUO_RAIL_DIVIDER_HEIGHT / 2,
-        marginBottom: -DUO_RAIL_DIVIDER_HEIGHT / 2,
-      }}
-    />
-  );
-  // The same shell every other Duo screen draws: the panel, the confirmed lane
-  // and the pinned foot come from the shared resolution, not from Mirror.
-  return (
-    <DuoRailSurface
-      layout={props.layout}
-      testID="mirror-chrome"
-      accessibilityLabel={gt`Toolbar`}
-      bottom={keyboardButton}
-      bottomTestID="mirror-rail-bottom"
-      {...(onScrollOffset ? { onScrollOffset } : {})}
-    >
-      {disconnectButton}
-      {divider}
-      {middleButtons}
-    </DuoRailSurface>
   );
 }
 
@@ -819,6 +554,8 @@ export function MirrorCornerButtons(props: {
 export function MirrorDismissLayer(props: {
   readonly onDismiss: () => void;
   readonly testID?: string;
+  /** The surface behind is out of reach: dim it, so it never reads as tappable. */
+  readonly dim?: boolean;
 }) {
   return (
     <View
@@ -828,7 +565,14 @@ export function MirrorDismissLayer(props: {
       // Claim the responder before any view underneath can.
       onStartShouldSetResponder={() => true}
       onResponderRelease={props.onDismiss}
-      style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
+      style={{
+        position: "absolute",
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0,
+        ...(props.dim === true ? { backgroundColor: "rgba(0,0,0,0.45)" } : {}),
+      }}
     />
   );
 }
@@ -892,13 +636,13 @@ export function MirrorMenuPanel(props: {
           {props.onClose !== undefined ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={gt`Close`}
+              accessibilityLabel={gt`Done`}
               onPress={props.onClose}
-              className="min-h-[48px] min-w-[48px] items-center justify-center active:bg-white/10"
+              className="min-h-[48px] items-center justify-center px-4 active:bg-white/10"
             >
-              <HiddenIcon>
-                <SymbolView name="xmark" size={16} tintColorClassName={CHROME_BODY_TINT} />
-              </HiddenIcon>
+              <AppText className={`text-[15px] font-t3-bold ${CHROME_TITLE_TEXT}`}>
+                {gt`Done`}
+              </AppText>
             </Pressable>
           ) : null}
         </View>
@@ -992,9 +736,10 @@ export type MirrorMenuChoice<T extends string | number> = {
 };
 
 /**
- * A root menu row that sets its value in place: the title over a pill of
- * choices, so Input or Frame rate is one tap with no submenu. The
- * same pill on Galaxy and iPhone; only the selected fill follows the platform.
+ * A root menu row that sets its value in place: the title over a segmented
+ * control, so Input or Frame rate is one tap with no submenu. iOS draws the
+ * system UISegmentedControl with the app tint; Android keeps the neutral pill
+ * row.
  */
 export function MirrorMenuChoiceRow<T extends string | number>(props: {
   readonly icon: AppSymbolName;
@@ -1007,13 +752,8 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
   readonly onSelect: (value: T) => void;
 }) {
   const columns = props.columns ?? props.choices.length;
-  const wraps = columns < props.choices.length;
   return (
-    <View
-      accessibilityRole="radiogroup"
-      accessibilityLabel={props.title}
-      className="gap-2 px-4 py-2"
-    >
+    <View className="gap-2 px-4 py-2">
       {/* The disabled wash dims the control, never the reason it cannot act. */}
       <View className={["gap-2", props.disabled ? "opacity-[0.38]" : ""].join(" ")}>
         <View className="flex-row items-center gap-3">
@@ -1028,51 +768,20 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
             {props.title}
           </AppText>
         </View>
-        <View
-          className={
-            wraps
-              ? "flex-row flex-wrap gap-1 rounded-3xl bg-white/[0.06] p-1"
-              : "flex-row gap-1 rounded-full bg-white/[0.06] p-1"
-          }
-        >
-          {props.choices.map((choice) => {
-            const on = choice.value === props.selected;
-            const disabled = props.disabled === true || choice.disabled === true;
-            return (
-              <Pressable
-                key={String(choice.value)}
-                accessibilityRole="radio"
-                accessibilityLabel={choice.label}
-                accessibilityState={{ disabled, checked: on }}
-                disabled={disabled}
-                onPress={() => {
-                  if (!disabled && !on) props.onSelect(choice.value);
-                }}
-                className={[
-                  "min-h-[44px] items-center justify-center rounded-full px-2 py-1 android:min-h-[48px]",
-                  !wraps
-                    ? "flex-1"
-                    : columns === 1
-                      ? "basis-full"
-                      : columns === 2
-                        ? "basis-[45%] grow"
-                        : "basis-[30%] grow",
-                  on ? CHOICE_SELECTED_FILL : disabled ? "" : "active:bg-white/10",
-                  choice.disabled && !props.disabled ? "opacity-[0.38]" : "",
-                ].join(" ")}
-              >
-                <AppText
-                  className={[
-                    "text-center text-[13px] font-t3-medium",
-                    on ? "text-white" : CHROME_BODY_TEXT,
-                  ].join(" ")}
-                >
-                  {choice.label}
-                </AppText>
-              </Pressable>
-            );
-          })}
-        </View>
+        <MirrorSegmentedControl
+          accessibilityLabel={props.title}
+          labels={props.choices.map((choice) => choice.label)}
+          selectedIndex={props.choices.findIndex((choice) => choice.value === props.selected)}
+          disabledIndices={props.choices.flatMap((choice, index) =>
+            choice.disabled === true ? [index] : [],
+          )}
+          disabled={props.disabled}
+          columns={columns}
+          onChange={(index) => {
+            const choice = props.choices[index];
+            if (choice !== undefined && choice.disabled !== true) props.onSelect(choice.value);
+          }}
+        />
       </View>
       {props.note ? (
         <AppText className={`text-xs ${CHROME_BODY_TEXT}`}>{props.note}</AppText>
@@ -1103,7 +812,7 @@ export function helpPanelMinimums(fontScale: number) {
   return { readable: HELP_PANEL_PADDING * 2 + header + HELP_GAP + row };
 }
 
-/** The anchored gesture cheat sheet, opened by `?` (left of the Duo rail). */
+/** The anchored gesture cheat sheet, opened by `?` (left of the vertical side bar). */
 export function MirrorHelpPopover(props: {
   readonly anchor: MirrorRect;
   readonly mode: "directTouch" | "touchpad";

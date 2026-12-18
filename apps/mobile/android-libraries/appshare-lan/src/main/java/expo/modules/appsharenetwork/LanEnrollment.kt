@@ -77,13 +77,17 @@ class LanEnrollment(context: Context) : AutoCloseable {
     internal fun watch(close: () -> Unit) = lifetime.observe(close)
     internal fun retire() = lifetime.revoke()
     fun matches(key: ByteArray) = isCurrent && RecognitionTag.matches(hit.tag, key)
-    fun channel(pin: ByteArray, identity: DeviceIdentity, deadline: Long, current: () -> Boolean): Channel =
+    /** A nil pin is the typed code's first dial, before the Mac's key is known. */
+    fun channel(pin: ByteArray?, identity: DeviceIdentity, deadline: Long, current: () -> Boolean): Channel =
       Channel(AndroidLanSession.pair(this, pin, identity, deadline, current))
   }
 
   class Channel internal constructor(private val attempt: LanSessionAttempt) : AutoCloseable {
     private lateinit var session: LanAuthenticatedSession
     fun open() { session = attempt.open() }
+
+    /** The Mac's key as TLS proved it; the code path learns its pin here. */
+    fun macFingerprint(): ByteArray? = session.peerFingerprint()
     private fun socket() = session.socketIfCurrent() ?: throw IOException()
     fun checkCurrent() { socket() }
     fun send(payload: ByteArray) {

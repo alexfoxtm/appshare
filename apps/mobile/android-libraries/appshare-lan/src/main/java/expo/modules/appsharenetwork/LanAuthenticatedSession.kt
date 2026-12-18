@@ -4,6 +4,7 @@ import expo.modules.appsharenetwork.LanSessionOpenError.Reason
 import sill.protocol.DeviceIdentity
 import sill.protocol.MacId
 import sill.protocol.LanTlsConstants
+import sill.protocol.Spki
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -27,6 +28,14 @@ internal class LanAuthenticatedSession internal constructor(
     if (current) return socket
     close()
     return null
+  }
+
+  /** The Mac's P-256 key fingerprint, as the pinned TLS session proved it. */
+  fun peerFingerprint(): ByteArray? = try {
+    (socket.session.peerCertificates.firstOrNull() as? java.security.cert.X509Certificate)
+      ?.let { Spki.fromCertificate(it.encoded) }?.let(Spki::fingerprint)
+  } catch (_: Exception) {
+    null
   }
 
   override fun close() = release()
@@ -59,6 +68,8 @@ internal class LanSessionAttempt(
   private val observeRevocation: ((() -> Unit) -> (() -> Unit)?)? = null,
   beforeRawAbort: () -> Unit = {},
   private val pairingPin: ByteArray? = null,
+  /** The typed code's first dial: a pairing TLS session with no pin yet. */
+  private val pairingUnpinned: Boolean = false,
   private val pairingDeadline: Long? = null,
 ) : AutoCloseable {
   private companion object {
@@ -86,7 +97,7 @@ internal class LanSessionAttempt(
       check(!started)
       started = true
     }
-    check((selected == null) == (pairingPin != null))
+    check((selected == null) == (pairingPin != null || pairingUnpinned))
     val now = System.nanoTime()
     val budget = minOf(TimeUnit.MILLISECONDS.toNanos(LanTlsConstants.DIAL_TIMEOUT_MS.toLong()),
       pairingDeadline?.minus(now) ?: Long.MAX_VALUE)
@@ -124,7 +135,7 @@ internal class LanSessionAttempt(
       val handshakeBudget = deadline - System.nanoTime()
       if (handshakeBudget <= 0) throw LanSessionOpenError(Reason.TIMEOUT)
       raw.soTimeout = TimeUnit.NANOSECONDS.toMillis(handshakeBudget).toInt().coerceAtLeast(1)
-      val tls = LanPinnedTls.handshake(raw, identity, pairingPin ?: checkNotNull(selected).fingerprint, pairingPin != null)
+      val tls = LanPinnedTls.handshake(raw, identity, pairingPin ?: selected?.fingerprint, selected == null)
       val alreadyStopped = synchronized(lock) {
         stopped.also { if (it == null) tlsSocket = tls }
       }
@@ -198,7 +209,7 @@ internal class LanSessionAttempt(
   }
 
   private fun currentOwner(): Boolean =
-    if (selected == null) pairingPin?.size == 32 && isCurrent() else
+    if (selected == null) (pairingUnpinned || pairingPin?.size == 32) && isCurrent() else
     selected.isCurrent && selected.fingerprint.size == 32 && selected.recognitionKey.size == 32 &&
       selected.macID == MacId.make(selected.fingerprint) && isCurrent()
 

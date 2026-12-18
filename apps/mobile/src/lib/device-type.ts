@@ -7,10 +7,14 @@ export function deriveDeviceType(input: {
   readonly isPad: boolean;
   readonly metrics: NativeLayoutMetrics | null;
 }): DeviceType {
-  if (input.isPad) return "pad";
-  // Duo reads as phone until the first native hinge layout; compact width includes narrow inner windows.
-  if (input.metrics?.hasHinge !== true) return "phone";
-  return input.metrics.horizontalSizeClass === "regular" ? "duo-unfolded" : "duo-folded";
+  // The hinge wins over the idiom, so a Duo is one type wherever it is asked. Its fold follows the
+  // window's size class; compact width includes narrow inner windows.
+  if (input.metrics?.hasHinge === true) {
+    return input.metrics.horizontalSizeClass === "regular" ? "duo-unfolded" : "duo-folded";
+  }
+  // Without a hinge the idiom only says whether the native workspace columns exist (iPad only).
+  // A Duo reads as phone until the first native hinge layout.
+  return input.isPad ? "pad" : "phone";
 }
 
 export function isDuoDevice(deviceType: DeviceType): boolean {

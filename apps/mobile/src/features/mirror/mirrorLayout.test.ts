@@ -109,6 +109,23 @@ describe("Duo (iOS division, bent null)", () => {
     const layout = deriveMirrorLayout({ ...duoOpen, hinge: null });
     expect(layout.posture).toBe("flat");
   });
+
+  test("book with no angle: the capsule and popover keep one page of the fold", () => {
+    const layout = deriveMirrorLayout({
+      ...duoOpen,
+      hinge: {
+        orientation: "vertical",
+        bent: null,
+        rect: { x: 671, y: 0, width: 8, height: 900 },
+      },
+    });
+    expect(layout.posture).toBe("book");
+    expect(layout.deckRect).toBeNull();
+    expect(layout.capsule.mode).toBe("floating");
+    // Crease centre 675 is past the window's, so the controls take the left page.
+    expect(layout.capsule.side).toBe("left");
+    expect(layout.popoverBounds).toEqual({ x: 0, y: 0, width: 663, height: 900 });
+  });
 });
 
 describe("Galaxy fold", () => {
@@ -1160,4 +1177,11 @@ describe("menu anchor pane", () => {
     expect(menu.rect.y + menu.rect.height).toBeLessThanOrEqual(412);
     expect(menu.rect.height).toBeLessThanOrEqual(324);
   });
+});
+
+test("the capsule labels follow the Android width class", () => {
+  const at = (width: number) =>
+    deriveMirrorLayout({ ...phone, window: { width, height: 900 } }).capsule.labels;
+  expect(at(599)).toBe(false);
+  expect(at(600)).toBe(true);
 });

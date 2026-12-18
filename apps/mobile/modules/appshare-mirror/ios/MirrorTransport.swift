@@ -1210,8 +1210,9 @@ struct MirrorGoodbye {
     case "removed": return "removed"
     case "windowClosed": return "windowClosed"
     // Remote Access or internet access was turned off: the Mac closed on
-    // purpose, but the phone has no copy of its own for either.
-    case "remoteOff", "internetOff": return "refused"
+    // purpose. Keep it apart from `refused`, which is a missing Home route,
+    // a blocked route retry or an offer timeout.
+    case "remoteOff", "internetOff": return "remoteAccessOff"
     default: return nil
     }
   }
