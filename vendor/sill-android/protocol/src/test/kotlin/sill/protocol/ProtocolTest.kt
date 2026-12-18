@@ -120,4 +120,60 @@ class ProtocolTest {
         assertNull(Address.parse("", 7455))
         assertEquals("ab", SafeText.label("a\u0000b\n"))
     }
+
+    @Test fun safeTextLabel() {
+        assertEquals("abcd", SafeText.label("a\u202Bb\u2067c\u2069\u200Bd"))
+        assertEquals("abcdefghi", SafeText.label("a\u2066b\u2067c\u2068d\u2069e\u202Af\u202Bg\u202Ch\u202Di"))
+        assertEquals("abcde", SafeText.label("a\u202Db\u202Ec\u200Ed\u200F\u200Ce"))
+        assertEquals("a b c", SafeText.label("a\nb\tc"))
+        assertEquals("a b c", SafeText.label("a\r\n\u2028b\u00A0\u3000c"))
+        assertEquals("iP[31ma d", SafeText.label("i\u0007P\u001B[31ma\u0085d\u009B"))
+        assertEquals("iPad mini", SafeText.label("  iPad \u00A0\u3000  mini  "))
+        assertEquals("", SafeText.label("\u202E\u0000\n "))
+        assertEquals("abcde", SafeText.label("a\u001Cb\u001Dc\u001Ed\u001Fe"))
+        assertEquals("a b", SafeText.label("a\u001C b"))
+        // A cut keeps a surrogate-pair emoji whole (at most 64 grapheme clusters).
+        val kept = SafeText.label("a".repeat(63) + "\uD83D\uDE00")
+        assertEquals("a".repeat(63) + "\uD83D\uDE00", kept)
+        assertFalse(kept.hasSurrogateGap())
+        assertEquals("a".repeat(64), SafeText.label("a".repeat(64) + "\uD83D\uDE00", 64))
+        // Extended grapheme clusters stay whole: a flag, a skin-tone emoji, combining marks,
+        // a variation selector and a keycap. The 65th cluster is dropped whole.
+        val a63 = "a".repeat(63)
+        val a64 = "a".repeat(64)
+        val flag = "\uD83C\uDDFA\uD83C\uDDF8"
+        val skin = "\uD83D\uDC4D\uD83C\uDFFD"
+        val combining = "e\u0301"
+        val heart = "\u2764\uFE0F"
+        val keycap = "1\uFE0F\u20E3"
+        for (cluster in listOf(flag, skin, combining, heart, keycap)) {
+            val whole = SafeText.label(a63 + cluster)
+            assertEquals(a63 + cluster, whole)
+            assertFalse(whole.hasSurrogateGap())
+            assertEquals(a64, SafeText.label(a64 + cluster))
+        }
+        // SafeText removes format characters, including ZWJ, as Swift does, so a family sequence
+        // becomes its separate emoji before the cut. Raw segmentation still keeps it whole.
+        val family = "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67"
+        assertEquals(a63 + "\uD83D\uDC68", SafeText.label(a63 + family))
+        assertEquals(family.length, SafeText.graphemeEnd(family, 1))
+        assertEquals(flag.length, SafeText.graphemeEnd(flag, 1))
+        assertEquals(skin.length, SafeText.graphemeEnd(skin, 1))
+        assertEquals(combining.length, SafeText.graphemeEnd(combining, 1))
+    }
+
+    private fun String.hasSurrogateGap(): Boolean {
+        var i = 0
+        while (i < length) {
+            val c = this[i]
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 >= length || !Character.isLowSurrogate(this[i + 1])) return true
+                i += 2
+            } else {
+                if (Character.isLowSurrogate(c)) return true
+                i++
+            }
+        }
+        return false
+    }
 }
