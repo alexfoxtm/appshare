@@ -60,6 +60,11 @@ check(out(g("pairingRequired", "x", reconnect: true), device: "iPhone") == O(tex
 let later = g("pairAgain", "Pair this iPad with Mac mini again: choose Pair iPhone or iPad… on the Mac.", reconnect: false)
 check(out(later, saved: true) == O(text: "Pair this iPad with Mac mini again: choose Pair iPhone or iPad… on the Mac.", reconnect: false, remoteAllowed: true, isNotice: true), "a later reason, reconnect false")
 check(out(g("later", "Back soon.", reconnect: true), saved: true) == O(text: "Back soon.", reconnect: true, remoteAllowed: true, isNotice: true), "a later reason, reconnect true")
+// AppShare's Disconnect (Settings › Devices): the Mac's words, no reconnect, the saved route kept,
+// so the device connects again without pairing.
+let disconnectedGoodbye = g(Goodbye.disconnected, "Disconnected from your Mac. Tap it to connect again.", reconnect: false)
+check(out(disconnectedGoodbye, saved: true) == O(text: "Disconnected from your Mac. Tap it to connect again.", reconnect: false,
+                                                 remoteAllowed: true, isNotice: true), "disconnected keeps the pairing, no reconnect")
 check(out(g("later", "Back soon.")).reconnect == false, "reconnect nil is false")
 check(out(g("later")).text == "Mac mini closed the connection. Tap it to try again.", "no message, no reconnect")
 check(out(g("later", reconnect: true)).text == "Mac mini closed the connection. AppShare will reconnect when it can.", "no message, reconnect")

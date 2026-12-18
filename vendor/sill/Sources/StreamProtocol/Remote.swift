@@ -292,6 +292,9 @@ public struct Goodbye: Codable, Sendable, Equatable {
     /// it). Sent to a second device's hello, with a message a device shows, and never a reconnect:
     /// the first session is kept.
     public static let windowBusy = "windowBusy"
+    /// AppShare: the Mac's person chose Disconnect for this device in Settings › Devices. It stays
+    /// paired and may connect again; it does not reconnect by itself.
+    public static let disconnected = "disconnected"
 
     public static let siblingFollow = "siblingFollow"
 

@@ -688,6 +688,21 @@ package final class RemoteAccess {
         return nil
     }
 
+    /// Disconnects a paired device's sessions at either door, keeping it paired: Settings ›
+    /// Devices' Disconnect. The device is told why and does not reconnect by itself; it may
+    /// connect again without pairing. One line names it and how many connections ended.
+    package func disconnect(fingerprint: String) {
+        guard let device = paired.first(where: { $0.fingerprint == fingerprint }) else { return }
+        let key = device.fingerprintData
+        let matching: @Sendable (ClientRoute) -> Bool = { key != nil && $0.fingerprint == key }
+        onCutOff?(matching)
+        let goodbye = Goodbye(reason: Goodbye.disconnected,
+                              message: "Disconnected from your Mac. Tap it to connect again.", reconnect: false)
+        server?.closeSessions(goodbye, matching: matching, done: { n in
+            print("Disconnected \(device.displayName); closed \(n) connection\(n == 1 ? "" : "s").")
+        })
+    }
+
     /// Whether this Mac still serves a session admitted with `route`, by its settings and paired devices
     /// now (DoorPolicy.stillServes): false for one a change has cut off since its door admitted it. The
     /// coordinator asks as it registers a session, so one admitted while this Mac decided the change
