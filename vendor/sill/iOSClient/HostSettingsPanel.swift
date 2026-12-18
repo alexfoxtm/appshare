@@ -83,6 +83,16 @@ struct HostSettingsPanel: View {
     @State private var voiceOver = HostSettingsPanel.voiceOverRunning
 
     private var mac: String { client.macName.isEmpty ? "the Mac" : client.macName }
+
+    /// Whether iPadOS draws its window buttons over this window's leading edge: a windowed iPad on iOS 26 or
+    /// later, as StreamScreen's scoped header decides it from the same `coversScreen`. The full screen row is
+    /// nil where the panel is shown without one (previews), which keeps the full screen header.
+    private var windowButtons: Bool {
+        if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad, fullScreen?.coversScreen == false {
+            return true
+        }
+        return false
+    }
     /// DEBUG `-SillSettingsEnd 1`: the rows start scrolled to their end, so a photo of a short
     /// screen shows the last groups (Direct Wireless, Away from home, This iPad, Take the Tour, the version).
     private static var startsAtEnd: Bool {
@@ -221,10 +231,14 @@ struct HostSettingsPanel: View {
     @ViewBuilder private func arranged(_ l: SettingsPane.Layout) -> some View {
         let macPage = l.page(l.macScroll), devicePage = l.page(l.deviceScroll)
         let edges = l.systemEdgeEffectHidden
+        // A windowed iPad's system window buttons lie over the window's leading edge: the header's words
+        // start clear of them, as the scoped session pill's do (ScopedHeaderLayout.windowButtonsInset).
+        // Full screen, where the window covers the screen, keeps the header's ordinary inset.
+        let headerLeading = l.headerLeadingInset(windowButtonsInset: windowButtons ? ScopedHeaderLayout.windowButtonsInset : 0)
         switch l.arrangement {
         case .oneColumn:
             VStack(spacing: 0) {
-                header(words: nil).inColumn(x: l.header.x - macPage.minX, width: l.header.width)
+                header(words: nil, leadingInset: headerLeading).inColumn(x: l.header.x - macPage.minX, width: l.header.width)
                 withDisconnect(footBottom: l.footBottom, column: l.mac, scroll: l.macScroll, page: macPage, systemEdges: edges) {
                     macPart
                     devicePart
@@ -235,7 +249,7 @@ struct HostSettingsPanel: View {
         case .twoColumns:
             // The book pose: the header across both pages, each page's scroll view up to the fold's band.
             VStack(spacing: 0) {
-                header(words: l.headerWords).inColumn(x: l.header.x - macPage.minX, width: l.header.width)
+                header(words: l.headerWords, leadingInset: headerLeading).inColumn(x: l.header.x - macPage.minX, width: l.header.width)
                 HStack(alignment: .top, spacing: devicePage.minX - macPage.maxX) {
                     withDisconnect(footBottom: l.footBottom, column: l.mac, scroll: l.macScroll, page: macPage, systemEdges: edges) {
                         macPart
@@ -250,7 +264,7 @@ struct HostSettingsPanel: View {
         case .twoPages:
             ZStack(alignment: .topLeading) {
                 VStack(spacing: 0) {
-                    header(words: nil).inColumn(x: l.header.x - macPage.minX, width: l.header.width)
+                    header(words: nil, leadingInset: headerLeading).inColumn(x: l.header.x - macPage.minX, width: l.header.width)
                     withDisconnect(footBottom: l.footBottom, column: l.mac, scroll: l.macScroll, page: macPage, systemEdges: edges) {
                         macPart
                     }
@@ -335,7 +349,7 @@ struct HostSettingsPanel: View {
 
     // MARK: Header and foot (pinned)
 
-    private func header(words: CGFloat?) -> some View {
+    private func header(words: CGFloat?, leadingInset: CGFloat) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Settings")
@@ -376,7 +390,8 @@ struct HostSettingsPanel: View {
             // ⌘. (and Esc where SwiftUI gets it first); Esc itself is the panel's EscapeKey.
             .keyboardShortcut(.cancelAction)
         }
-        .padding(.horizontal, SettingsPane.Layout.headerInset)
+        .padding(.leading, leadingInset)
+        .padding(.trailing, SettingsPane.Layout.headerInset)
         .padding(.top, AppShareDesign.Space.lg)
         .padding(.bottom, 4)
         .dynamicTypeSize(...Self.largestPinnedType)
