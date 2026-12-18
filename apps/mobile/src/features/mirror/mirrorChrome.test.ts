@@ -300,9 +300,9 @@ describe("reserved bands and picture slot", () => {
 
 /**
  * The Galaxy grammar (rail spec §2.1, §3.2, §7): Android is always the Galaxy
- * chrome. Folded cover, unfolded flat, book and tabletop keep the same
- * horizontal top bar and justified bottom band; the right column is the Duo's
- * alone, even when a vertical (book) crease is reported.
+ * chrome. Folded cover and unfolded flat keep the horizontal top bar and
+ * justified bottom band; the right column is the Duo's alone. A bent fold
+ * splits the window into pages (below).
  */
 describe("Galaxy grammar (rail spec §2.1, §3.2, §7): exact-rect posture fixtures", () => {
   type GalaxyFixture = {
@@ -362,28 +362,6 @@ describe("Galaxy grammar (rail spec §2.1, §3.2, §7): exact-rect posture fixtu
       keyboardInTopBar: false,
       content: { x: 0, y: 84, width: 844, height: 552 },
     },
-    {
-      name: "book posture, vertical hinge 712x844",
-      window: { width: 712, height: 844 },
-      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
-      hinge: verticalHinge(356, 844),
-      topBar: { x: 0, y: 24, width: 712, height: 56 },
-      bottomBand: { x: 0, y: 772, width: 712, height: 56 },
-      keyboardButton: { x: 652, y: 776, width: 48, height: 48 },
-      keyboardInTopBar: false,
-      content: { x: 0, y: 84, width: 712, height: 684 },
-    },
-    {
-      name: "tabletop, horizontal hinge at 420",
-      window: { width: 712, height: 844 },
-      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
-      hinge: horizontalHinge(420, 712),
-      topBar: { x: 0, y: 24, width: 712, height: 56 },
-      bottomBand: { x: 0, y: 772, width: 712, height: 56 },
-      keyboardButton: { x: 652, y: 776, width: 48, height: 48 },
-      keyboardInTopBar: false,
-      content: { x: 0, y: 84, width: 712, height: 328 },
-    },
   ])("$name: horizontal top bar, justified bottom, picture between", (fixture) => {
     const chrome = deriveMirrorChrome(
       base({ window: fixture.window, safeArea: fixture.safeArea, hinge: fixture.hinge }),
@@ -430,16 +408,7 @@ describe("Galaxy grammar (rail spec §2.1, §3.2, §7): exact-rect posture fixtu
     for (const band of [chrome.topBar!, chrome.bottomBand, chrome.keyboardButton!]) {
       expect(overlap(dock, band)).toBe(false);
     }
-    if (fixture.hinge?.orientation === "horizontal") {
-      // Tabletop (§3.2.4): the picture is capped above the hinge and the
-      // controls stay in the lower deck below it.
-      expect(chrome.content.y + chrome.content.height).toBeLessThanOrEqual(
-        fixture.hinge.rect.y - 8,
-      );
-      expect(chrome.bottomBand.y).toBeGreaterThanOrEqual(
-        fixture.hinge.rect.y + fixture.hinge.rect.height + 8,
-      );
-    }
+    expect(chrome.fold).toBeNull();
   });
 
   test("keys toggled on in the collapsed folded landscape keep a real row", () => {
@@ -457,21 +426,84 @@ describe("Galaxy grammar (rail spec §2.1, §3.2, §7): exact-rect posture fixtu
     expect(chrome.content.y + chrome.content.height).toBe(300 - 4);
     expect(overlap(chrome.keysStrip!, chrome.topBar!)).toBe(false);
   });
+});
 
-  test("tabletop with the IME: picture capped by the hinge, strip in the lower deck", () => {
-    const chrome = deriveMirrorChrome(
-      base({
-        hinge: horizontalHinge(420, 712),
-        keyboardReservedHeight: 300,
-      }),
+/**
+ * A bent Galaxy fold is two pages (Samsung Flex guidance): the stream alone on one, the bar,
+ * corner button and key row on the other, and nothing within 8 dp of the crease.
+ */
+describe("Galaxy fold pages", () => {
+  const crease = (hinge: MirrorHinge): MirrorRect => ({
+    x: hinge.rect.x - 8,
+    y: hinge.rect.y - 8,
+    width: hinge.rect.width + 16,
+    height: hinge.rect.height + 16,
+  });
+  const drawn = (chrome: ReturnType<typeof deriveMirrorChrome>): MirrorRect[] =>
+    [chrome.content, chrome.topBar, chrome.keyboardButton, chrome.keysStrip].filter(
+      (rect): rect is MirrorRect => rect !== null,
     );
-    expect(chrome.topBar).toEqual({ x: 0, y: 24, width: 712, height: 56 });
-    expect(chrome.keysStrip).toEqual({ x: 0, y: 496, width: 712, height: 48 });
-    expect(chrome.content).toEqual({ x: 0, y: 84, width: 712, height: 328 });
-    // The hinge caps the picture; the strip sits below hinge + clearance.
-    expect(chrome.content.y + chrome.content.height).toBe(420 - 8);
-    expect(chrome.keysStrip!.y).toBeGreaterThanOrEqual(420 + 8 + 8);
-    expect(overlap(chrome.keysStrip!, chrome.content)).toBe(false);
+
+  test("Flex: the stream takes the top page, the bar docks below the crease", () => {
+    const hinge = horizontalHinge(420, 712);
+    const chrome = deriveMirrorChrome(base({ hinge }));
+    expect(chrome.content).toEqual({ x: 0, y: 24, width: 712, height: 388 });
+    // The deck's own top pad: the Display card's deck plan lines up under the bar.
+    expect(chrome.topBar).toEqual({ x: 0, y: 448, width: 712, height: 56 });
+    expect(chrome.keyboardButton).toEqual({ x: 652, y: 776, width: 48, height: 48 });
+    expect(chrome.fold).toEqual({
+      posture: "flex",
+      picturePage: chrome.content,
+      controlsPage: { x: 0, y: 436, width: 712, height: 392 },
+      glass: { x: 0, y: 0, width: 712, height: 412 },
+    });
+    for (const rect of drawn(chrome)) expect(overlap(rect, crease(hinge))).toBe(false);
+    expect(overlap(chrome.content, chrome.topBar!)).toBe(false);
+  });
+
+  test("Flex with the IME under the bar keeps the dock; one over it falls back", () => {
+    const hinge = horizontalHinge(420, 712);
+    const docked = deriveMirrorChrome(base({ hinge, keyboardReservedHeight: 300 }));
+    expect(docked.fold?.posture).toBe("flex");
+    expect(docked.topBar).toEqual({ x: 0, y: 448, width: 712, height: 56 });
+    // No room for the key row between the bar and the IME: the bar owns Keyboard.
+    expect(docked.keysStrip).toBeNull();
+    expect(docked.keyboardInTopBar).toBe(true);
+    expect(docked.content).toEqual({ x: 0, y: 24, width: 712, height: 388 });
+
+    // The IME reaches the bar: the flat grammar keeps the bar in view above the crease.
+    const covered = deriveMirrorChrome(base({ hinge, keyboardReservedHeight: 400 }));
+    expect(covered.fold).toBeNull();
+    expect(covered.topBar).toEqual({ x: 0, y: 24, width: 712, height: 56 });
+    expect(covered.content).toEqual({ x: 0, y: 84, width: 712, height: 328 });
+  });
+
+  test("book: the controls take one page, the stream the other", () => {
+    const hinge = verticalHinge(356, 844);
+    const chrome = deriveMirrorChrome(base({ hinge }));
+    expect(chrome.vertical).toBe(false);
+    expect(chrome.sideBar).toBeNull();
+    // A centred crease gives the controls the left page, as the layout's book card does.
+    expect(chrome.topBar).toEqual({ x: 0, y: 24, width: 348, height: 56 });
+    expect(chrome.keyboardButton).toEqual({ x: 288, y: 776, width: 48, height: 48 });
+    expect(chrome.topBarHelp).toBe(false);
+    expect(chrome.content).toEqual({ x: 372, y: 24, width: 340, height: 804 });
+    expect(chrome.fold).toEqual({
+      posture: "book",
+      picturePage: chrome.content,
+      controlsPage: { x: 0, y: 24, width: 348, height: 804 },
+      glass: { x: 372, y: 0, width: 340, height: 844 },
+    });
+    for (const rect of drawn(chrome)) expect(overlap(rect, crease(hinge))).toBe(false);
+    expect(overlap(chrome.content, chrome.topBar!)).toBe(false);
+  });
+
+  test("an unbent fold and the iOS grammar never split", () => {
+    const flat: MirrorHinge = { ...horizontalHinge(420, 712), bent: false };
+    expect(deriveMirrorChrome(base({ hinge: flat })).fold).toBeNull();
+    expect(
+      deriveMirrorChrome(base({ platform: "ios", hinge: horizontalHinge(420, 712) })).fold,
+    ).toBeNull();
   });
 });
 

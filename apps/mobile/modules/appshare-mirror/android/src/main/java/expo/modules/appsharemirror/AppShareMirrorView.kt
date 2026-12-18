@@ -647,12 +647,11 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     this.target = target
     // A window share always starts at fit and ignores startAt.
     base = if (
-      target != MirrorSession.ShareTarget.WINDOW &&
-      MirrorGeometry.startsFilled(startAt, MirrorGeometry.coverZoom(pane, size))
+      target == MirrorSession.ShareTarget.WINDOW || !MirrorGeometry.startsFilled(startAt, pane, size)
     ) {
-      MirrorBaseScale.FILL
-    } else {
       MirrorBaseScale.FIT
+    } else {
+      MirrorBaseScale.FILL
     }
     zoom = if (base == MirrorBaseScale.FIT) {
       MirrorGeometry.MIN_ZOOM

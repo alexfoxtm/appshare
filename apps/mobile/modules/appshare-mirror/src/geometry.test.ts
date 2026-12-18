@@ -510,6 +510,47 @@ describe("behaviour checks (pure)", () => {
     });
   });
 
+  test("startAt=auto fills a near shape and fits a far one", () => {
+    const mac = { width: 1512, height: 945 };
+    // A 16:10 Mac on a 4:3-ish Galaxy inner screen crops under a sixth: Fill, no bar.
+    const near = viewportOf(
+      applyFirstFrame(
+        initialMirrorViewState({ width: 1024, height: 768 }, { startAt: "auto" }),
+        mac,
+        "screen",
+      ),
+    );
+    expect(near.isCover).toBe(true);
+    // The same Mac on the portrait cover screen would lose most of its width: Fit.
+    const far = viewportOf(
+      applyFirstFrame(
+        initialMirrorViewState({ width: 360, height: 780 }, { startAt: "auto" }),
+        mac,
+        "screen",
+      ),
+    );
+    expect(far).toMatchObject({ zoom: 1, isFit: true });
+    // Windows still start at fit, and no pane yet is no shape to compare.
+    expect(
+      viewportOf(
+        applyFirstFrame(
+          initialMirrorViewState({ width: 1024, height: 768 }, { startAt: "auto" }),
+          mac,
+          "window",
+        ),
+      ),
+    ).toMatchObject({ zoom: 1, isFit: true });
+    expect(
+      viewportOf(
+        applyFirstFrame(
+          initialMirrorViewState({ width: 0, height: 0 }, { startAt: "auto" }),
+          mac,
+          "screen",
+        ),
+      ).zoom,
+    ).toBe(1);
+  });
+
   test("11: fit() on a screen that started at cover returns to zoom 1", () => {
     const state = applyFirstFrame(
       initialMirrorViewState(pane, { startAt: "cover" }),

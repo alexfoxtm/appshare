@@ -262,7 +262,11 @@ export type MirrorError = {
   message: string;
 };
 
-/** `auto` fills only when covering crops little of the picture (`MIRROR_AUTO_FILL_MAX_COVER`). */
+/**
+ * Where a screen share starts. `auto` takes the cover when the picture and the pane are within
+ * `MIRROR_AUTO_FILL_COVER` of the same shape, else the fit (the Galaxy; iOS reads it as fit).
+ * The Duo's re-chosen Fit or Fill reads `MIRROR_AUTO_FILL_MAX_COVER` instead.
+ */
 export type StartAt = "fit" | "cover" | "auto";
 
 /**
@@ -312,8 +316,9 @@ export type HostSettings =
     };
 
 /**
- * One picture for a window choice: a bounded data URI. An icon is shared by every row of
- * one app; a still belongs to one window's row. Held in memory only, never written or logged.
+ * One picture for a window choice, as `onWindowArtwork` delivers it: a bounded data URI. An
+ * icon is the app's PNG shared by every row with an equal app name; a still is one window's
+ * JPEG drawn only in its own row. In memory only, for the live list; never a file or logged.
  */
 export type WindowArtworkKind = "icon" | "still";
 

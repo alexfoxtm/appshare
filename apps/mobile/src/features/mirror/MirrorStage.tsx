@@ -152,6 +152,7 @@ import {
   sameToken,
   type PopoverOpening,
 } from "./popoverDismiss.ts";
+import { FoldFadeView, useFoldTransition } from "./useFoldTransition";
 import { useMirrorPosture } from "./useMirrorPosture";
 import { useMirrorZoomAccess } from "./mirrorZoomAccess.ts";
 import { MirrorSystemBar } from "./MirrorSystemBar";
@@ -595,6 +596,8 @@ export function MirrorStage(props: {
     metrics,
   };
   const reservedChrome = deriveMirrorChrome(chromeInput);
+  const foldPosture = reservedChrome.fold?.posture ?? null;
+  const foldOpacity = useFoldTransition(foldPosture);
   // Full screen in the horizontal grammar: the tuck policy has hidden the
   // chrome, so nothing is reserved and the picture takes the window. A Duo
   // rail never tucks away: its column is the only way back to the controls.
@@ -1122,7 +1125,7 @@ export function MirrorStage(props: {
           rail: chrome.sideBar,
           hinge: pictureHinge,
         })
-      : undefined;
+      : (chrome.fold?.glass ?? undefined);
   const pageRect =
     mountPicture && MirrorView
       ? overlayGalaxy
@@ -1194,14 +1197,16 @@ export function MirrorStage(props: {
       : null;
 
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
+  // A Galaxy fold page holds the controls: tucking would hand the crease to the picture.
+  const tuckBlocked = layout.posture === "laptop" || foldPosture !== null;
   const chromeEnv = useMemo<ChromeEnv>(
     () => ({
       active: showChrome,
       floating: layout.capsule.mode === "floating",
-      laptop: layout.posture === "laptop",
+      laptop: tuckBlocked,
       idleMs: MIRROR_CAPSULE_IDLE_MS,
     }),
-    [showChrome, layout.capsule.mode, layout.posture],
+    [showChrome, layout.capsule.mode, tuckBlocked],
   );
   const chromeEnvRef = useRef(chromeEnv);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- alert and focus callbacks outlive this render and must read the current gates
@@ -2088,28 +2093,40 @@ export function MirrorStage(props: {
         >
           {showChrome ? (
             <MirrorRegion region="toolbar">
-              {railChrome.topBar !== null ? (
-                <MirrorTopBar
-                  rect={railChrome.topBar}
-                  scoped={railChrome.topBarScoped}
-                  displayButtonRef={displayRef}
-                  helpButtonRef={helpRef}
-                  overflowButtonRef={overflowRef}
-                  displayName={displayName}
-                  displayDisabled={displayDisabled}
-                  displayOpen={popoverOpen}
-                  onOpenDisplay={onOpenDisplay}
-                  onDisconnect={disconnectFromExit}
-                  onHelp={() => openHelp("help")}
-                  onOverflow={openOverflow}
-                  helpVisible={helpButtonVisible}
-                  helpOpen={helpOpen}
-                  overflowOpen={overflowOpen}
-                  keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
-                  inputMode={inputButtonVisible ? (inputModeControl ?? null) : null}
-                  microphone={microphone}
-                />
-              ) : null}
+              <FoldFadeView
+                pointerEvents="box-none"
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  right: 0,
+                  bottom: 0,
+                  left: 0,
+                  opacity: foldOpacity,
+                }}
+              >
+                {railChrome.topBar !== null ? (
+                  <MirrorTopBar
+                    rect={railChrome.topBar}
+                    scoped={railChrome.topBarScoped}
+                    displayButtonRef={displayRef}
+                    helpButtonRef={helpRef}
+                    overflowButtonRef={overflowRef}
+                    displayName={displayName}
+                    displayDisabled={displayDisabled}
+                    displayOpen={popoverOpen}
+                    onOpenDisplay={onOpenDisplay}
+                    onDisconnect={disconnectFromExit}
+                    onHelp={() => openHelp("help")}
+                    onOverflow={openOverflow}
+                    helpVisible={helpButtonVisible}
+                    helpOpen={helpOpen}
+                    overflowOpen={overflowOpen}
+                    keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
+                    inputMode={inputButtonVisible ? (inputModeControl ?? null) : null}
+                    microphone={microphone}
+                  />
+                ) : null}
+              </FoldFadeView>
             </MirrorRegion>
           ) : null}
 
@@ -2478,57 +2495,69 @@ export function MirrorStage(props: {
         }}
       >
         {mountPicture && MirrorView ? (
-          <MirrorRegion
-            region="trackpad"
-            pointerEvents={dropdownOpen || waitingForWindow ? "none" : "box-none"}
+          <FoldFadeView
+            pointerEvents="box-none"
+            style={{
+              position: "absolute",
+              top: 0,
+              right: 0,
+              bottom: 0,
+              left: 0,
+              opacity: foldOpacity,
+            }}
           >
-            {/* oxlint-disable-next-line react/static-components -- getOptionalAppShareMirrorView returns the one native view, memoized for the stage's life */}
-            <MirrorView
-              key={zoom.key}
-              ref={zoom.ref}
-              startAt="auto"
-              pointerEvents={dropdownOpen || waitingForWindow ? "none" : "auto"}
-              pinchEnabled
-              {...streamPreferences}
-              matchRequestSize={matchSize ?? undefined}
-              accessible={!waitingForWindow && !dropdownOpen}
-              accessibilityElementsHidden={waitingForWindow || dropdownOpen}
-              importantForAccessibility={
-                waitingForWindow || dropdownOpen ? "no-hide-descendants" : "auto"
-              }
-              accessibilityLabel={
-                waitingForWindow
-                  ? waitingLabel
-                  : currentWindowLabel
-                    ? resolve(msg`Mac window, ${{ title: currentWindowLabel }}`)
-                    : shareTitle
-                      ? resolve(msg`Mac screen, ${{ shareTitle }}`)
-                      : resolve(msg("Mac screen"))
-              }
-              accessibilityRole="image"
-              accessibilityValue={zoom.value}
-              accessibilityActions={
-                session.control.hold === "taken"
-                  ? [
-                      ...(zoom.actions ?? []),
-                      { name: "takeControl", label: resolve(msg("Take control")) },
-                    ]
-                  : zoom.actions
-              }
-              onAccessibilityAction={(event) =>
-                void (event.nativeEvent.actionName === "takeControl"
-                  ? session.control.take()
-                  : zoom.run(event.nativeEvent.actionName))
-              }
-              onTakeControl={() => {
-                if (!dropdownOpen) void session.control.take();
-              }}
-              onNotice={(event) => setNotice(event.nativeEvent.message)}
-              onTextSelectionChange={(event) => setTextSelecting(event.nativeEvent.selecting)}
-              onViewportChange={(event) => zoom.record(event.nativeEvent)}
-              style={{ flex: 1 }}
-            />
-          </MirrorRegion>
+            <MirrorRegion
+              region="trackpad"
+              pointerEvents={dropdownOpen || waitingForWindow ? "none" : "box-none"}
+            >
+              {/* oxlint-disable-next-line react/static-components -- getOptionalAppShareMirrorView returns the one native view, memoized for the stage's life */}
+              <MirrorView
+                key={zoom.key}
+                ref={zoom.ref}
+                startAt={Platform.OS === "android" ? "auto" : "fit"}
+                pointerEvents={dropdownOpen || waitingForWindow ? "none" : "auto"}
+                pinchEnabled
+                {...streamPreferences}
+                matchRequestSize={matchSize ?? undefined}
+                accessible={!waitingForWindow && !dropdownOpen}
+                accessibilityElementsHidden={waitingForWindow || dropdownOpen}
+                importantForAccessibility={
+                  waitingForWindow || dropdownOpen ? "no-hide-descendants" : "auto"
+                }
+                accessibilityLabel={
+                  waitingForWindow
+                    ? waitingLabel
+                    : currentWindowLabel
+                      ? resolve(msg`Mac window, ${{ title: currentWindowLabel }}`)
+                      : shareTitle
+                        ? resolve(msg`Mac screen, ${{ shareTitle }}`)
+                        : resolve(msg("Mac screen"))
+                }
+                accessibilityRole="image"
+                accessibilityValue={zoom.value}
+                accessibilityActions={
+                  session.control.hold === "taken"
+                    ? [
+                        ...(zoom.actions ?? []),
+                        { name: "takeControl", label: resolve(msg("Take control")) },
+                      ]
+                    : zoom.actions
+                }
+                onAccessibilityAction={(event) =>
+                  void (event.nativeEvent.actionName === "takeControl"
+                    ? session.control.take()
+                    : zoom.run(event.nativeEvent.actionName))
+                }
+                onTakeControl={() => {
+                  if (!dropdownOpen) void session.control.take();
+                }}
+                onNotice={(event) => setNotice(event.nativeEvent.message)}
+                onTextSelectionChange={(event) => setTextSelecting(event.nativeEvent.selecting)}
+                onViewportChange={(event) => zoom.record(event.nativeEvent)}
+                style={{ flex: 1 }}
+              />
+            </MirrorRegion>
+          </FoldFadeView>
         ) : (
           <InactiveMirrorPanel
             notice={dropdownOpen ? null : actionLine}

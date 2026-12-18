@@ -462,6 +462,7 @@ vi.mock("react-native", () => {
       Value: AnimatedValue,
       timing: (value: AnimatedValue, config: { toValue: number }) => ({
         start: () => value.setValue(config.toValue),
+        stop: () => {},
       }),
     },
     Easing: { out: (easing: unknown) => easing, quad: "quad" },
@@ -1859,8 +1860,8 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
   await ui.rerender();
   const innerRect = expectGeometry(inner);
   // An upright inner display keeps the horizontal strip on iOS too, so the
-  // picture spans the window exactly as it does on Galaxy.
-  expect(innerRect.width).toBe(inner.width);
+  // picture spans the window. The bent Galaxy keeps it on the page past the crease.
+  expect(innerRect.width).toBe(isAndroid ? inner.width - 388 : inner.width);
   expectOneLiveView();
   expect(captured.viewAttaches).toBe(1);
   expect(connectCalls).toBe(1);
@@ -2978,8 +2979,9 @@ it("keeps the Display card on its side of a book fold", async () => {
   expect(controls).not.toBeNull();
   expect(card).not.toBeNull();
   const controlsRect = chromeRect(controls!);
-  // The top bar in both platform grammars: no right rail upright.
-  expect(controlsRect.width).toBe(673);
+  // The top bar in both platform grammars: no right rail upright. The Galaxy's
+  // bar keeps to the controls' page of the fold.
+  expect(controlsRect.width).toBe(isAndroid ? 328 : 673);
   expect(controlsRect.x).toBe(0);
   // The card is the surface that still respects the fold: it stays inside the
   // layout's chosen side, so the crease is never crossed.
@@ -3347,11 +3349,12 @@ it("keeps one item set in the Duo's strip in book posture", async () => {
   // Upright, the Duo uses the same top strip as the Galaxy grammar: help is
   // wide enough to stay and Keyboard is the bottom-corner button, not a bar
   // item. The input mode switch follows Display, so Trackpad is one press.
+  // The Galaxy's bar keeps to one page of the fold, too narrow for Help.
   expect(labels).toEqual([
     "Disconnect",
     "Open display options",
     "Switch to Trackpad",
-    "Gestures and help",
+    ...(isAndroid ? [] : ["Gestures and help"]),
     "More options",
   ]);
   // The Fit/Fill switch is a Scaling menu row, never a rail chip.
@@ -3744,7 +3747,9 @@ it("keeps one control surface through the Duo posture changes", async () => {
       const rect = chromeRect(controls);
       // Upright, every posture stays in the top strip: the Duo rail is for a
       // sideways surface with the system's side bar, not for the fold alone.
-      expect(rect).toEqual({ x: 0, y: rect.y, width: 673, height: rect.height });
+      // The Galaxy's bar keeps to the controls' page while the fold is bent.
+      const width = isAndroid && posture !== null ? 328 : 673;
+      expect(rect).toEqual({ x: 0, y: rect.y, width, height: rect.height });
       expect(rect.y).toBeGreaterThanOrEqual(32);
       // The overflow menu opens from wherever More options now sits, inside
       // the window and clear of the chrome.
@@ -4503,8 +4508,9 @@ it("draws one item set in every chrome grammar", async () => {
     },
   });
   if (isAndroid) {
-    // Android is always the Galaxy grammar: the crease never docks a rail.
-    expect(chromeRect(vertical.controls()!)).toEqual(flatRect);
+    // Android is always the Galaxy grammar: the crease never docks a rail, and
+    // the bar keeps to the controls' page.
+    expect(chromeRect(vertical.controls()!)).toEqual({ ...flatRect, width: 663 });
   } else {
     // iOS with a vertical bar edge: UIKit draws the bar, the stage draws no chrome.
     expect(vertical.controls()).toBeNull();
@@ -4796,8 +4802,13 @@ it("lays every quality row out on a book-fold pane, on one side of the crease", 
     const x = Number.parseFloat(menu.style.left || "0");
     const width = Number.parseFloat(menu.style.width || "0");
     expect(width).toBeGreaterThan(0);
-    // The Duo menu opens left of the rail, wholly on the right screen.
-    expect(x).toBeGreaterThanOrEqual(343);
+    if (isAndroid) {
+      // The Galaxy's More sits on the controls' page: the menu stays on it.
+      expect(x + width).toBeLessThanOrEqual(328);
+    } else {
+      // The Duo menu opens left of the rail, wholly on the right screen.
+      expect(x).toBeGreaterThanOrEqual(343);
+    }
   } finally {
     environment.posture = null;
   }
