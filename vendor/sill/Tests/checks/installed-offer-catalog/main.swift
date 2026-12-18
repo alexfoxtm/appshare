@@ -61,6 +61,14 @@ check(offer.apps.allSatisfy { InstalledOfferCatalog.isOpaqueID($0.id) },
 check(Set(offer.apps.map(\.id)).count == offer.apps.count, "every row id is distinct")
 check(offer.apps.map(\.name) == ["Browser", "Editor", "Host"], "the rows keep the Apps list's order")
 
+var uppercaseOffer = InstalledOfferCatalog.listing(in: [applications.path],
+                                                  reach: InstalledApps.Reach(home: home.path),
+                                                  ownBundleID: "me.saffer.sill.mac", ownBundlePath: nil,
+                                                  makeID: { UUID().uuidString })
+check(uppercaseOffer.apps.count == 3, "an id made in uppercase is still listed")
+check(uppercaseOffer.apps.allSatisfy { InstalledOfferCatalog.isOpaqueID($0.id) },
+      "and each is a canonical lowercase UUID")
+
 let editor = offer.apps.first { $0.bundleID == "com.example.Editor" }!
 check(offer.resolve(editor.id) == editor, "a listed id resolves to its app")
 check(offer.resolve(editor.id) == nil, "a repeated id resolves to nothing")
