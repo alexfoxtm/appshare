@@ -2,6 +2,14 @@ import Foundation
 import ImageIO
 import os
 
+/// The Mac's current pointer, ready to draw: its image and where its tip sits
+/// in that image, in Mac points (the image is drawn 1:1, as on the Mac).
+struct MirrorCursorSprite {
+  let image: CGImage
+  let hotspot: CGPoint
+  let size: CGSize
+}
+
 @MainActor
 final class MirrorSession {
   enum Connection: Equatable {
@@ -111,6 +119,19 @@ final class MirrorSession {
   /// One accepted window icon crossed to JavaScript; never a file, never logged.
   var onWindowArtwork: ((MirrorWindowArtwork) -> Void)?
   var onCapturePointerRelease: (() -> Data?)?
+  /// The Mac's pointer shape changed (kind 14), was cleared, or a link
+  /// retired. The view redraws its pointer from `cursorSprite`.
+  var onCursorShapeChanged: (() -> Void)?
+  /// The Mac's current pointer image and tip; nil before one arrives and
+  /// after the link retires.
+  private(set) var cursorSprite: MirrorCursorSprite?
+  /// Whether that image is one of macOS's standard cursors (kind 50). An
+  /// absent flag is standard, as on the Mac.
+  private(set) var cursorIsStandard = true
+  /// Kind 50's flag, held for the kind 14 that follows it.
+  private var pendingCursorStandard: Bool?
+  private static let cursorLog = Logger(
+    subsystem: Bundle.main.bundleIdentifier ?? "dev.appshare.ipad", category: "MirrorCursor")
   private(set) var lastFrame: (id: Int, size: MirrorGeometry.Size, target: AppShareMirrorView.ShareTarget)?
   var transport: MirrorTransport?
   let decoder: MirrorFrameDecoder
@@ -853,6 +874,12 @@ final class MirrorSession {
     offerWait = nil
     windowList = nil
     artwork.clear()
+    pendingCursorStandard = nil
+    cursorIsStandard = true
+    if cursorSprite != nil {
+      cursorSprite = nil
+      onCursorShapeChanged?()
+    }
     reservedGeneration = nil
     retireControlState()
     // The link is going away: the host releases everything it holds, so no
@@ -1147,6 +1174,17 @@ final class MirrorSession {
     }
     if inbound.kind == .windowPicker {
       receiveInstalledOpenReply(inbound.payload)
+      return
+    }
+    if inbound.kind == .cursorKind {
+      // The flag for the shape that follows. Kept private: it only says
+      // standard or app-owned, and this client changes no Pencil behavior.
+      pendingCursorStandard =
+        (try? JSONDecoder().decode(MirrorCursorKind.self, from: inbound.payload))?.standard
+      return
+    }
+    if inbound.kind == .cursorShape {
+      receiveCursorShape(inbound.payload)
       return
     }
     guard inbound.kind == .windowList else { return }
@@ -2134,6 +2172,45 @@ final class MirrorSession {
       single.phase == .pending, single.request == offer
     else { return false }
     return true
+  }
+
+  /// Kind 14: the Mac's pointer. The body is bounded and validated before the
+  /// PNG becomes an image; any doubt keeps the shape already shown.
+  private func receiveCursorShape(_ payload: Data) {
+    let standard = pendingCursorStandard ?? true
+    pendingCursorStandard = nil
+    guard let shape = MirrorCursorShape.decode(payload) else {
+      Self.cursorLog.error("Ignored a malformed cursor shape (\(payload.count) bytes)")
+      return
+    }
+    guard let image = cursorImage(shape.png) else {
+      Self.cursorLog.error("Ignored a cursor shape whose PNG does not decode")
+      return
+    }
+    cursorSprite = MirrorCursorSprite(
+      image: image,
+      hotspot: CGPoint(x: shape.hotspot.x, y: shape.hotspot.y),
+      size: CGSize(width: shape.size.width, height: shape.size.height))
+    cursorIsStandard = standard
+    onCursorShapeChanged?()
+  }
+
+  /// The largest cursor bitmap accepted: far over any real cursor.
+  private static let maxCursorPixels = 4096
+
+  /// One bounded cursor PNG. ImageIO reads the size first so a hostile header
+  /// never allocates a huge bitmap, and caching stays off.
+  private func cursorImage(_ png: Data) -> CGImage? {
+    guard let source = CGImageSourceCreateWithData(png as CFData, nil),
+      CGImageSourceGetCount(source) == 1,
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = properties[kCGImagePropertyPixelWidth] as? Int,
+      let height = properties[kCGImagePropertyPixelHeight] as? Int,
+      (1...Self.maxCursorPixels).contains(width),
+      (1...Self.maxCursorPixels).contains(height)
+    else { return nil }
+    return CGImageSourceCreateImageAtIndex(
+      source, 0, [kCGImageSourceShouldCache: false] as CFDictionary)
   }
 
   private func performShareOperation(
