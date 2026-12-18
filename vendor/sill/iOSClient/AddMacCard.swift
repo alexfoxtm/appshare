@@ -15,7 +15,11 @@ struct ConnectLayout {
     /// The column's leading edge: where the workspace sits centred, or, across the book pose's
     /// fold, centred in the leading page. What widens the column (the side-by-side card) grows
     /// towards the trailing edge, so the title never moves sideways.
-    var columnX: CGFloat { DuoPosture.columnX(columnWidth: columnWidth, screenWidth: size.width, fold: fold) }
+    var columnX: CGFloat {
+        // Rows, tiles and cards keep this leading edge even on a windowed iPad; the heading alone
+        // clears the system window buttons (ConnectScreen.column, issue #155).
+        DuoPosture.columnX(columnWidth: columnWidth, screenWidth: size.width, fold: fold)
+    }
     /// The card side by side (a short screen): the viewfinder's 260 pt and its words, from the
     /// column's leading edge to 24 pt short of the screen's trailing one, at most 620 pt.
     var sideBySideWidth: CGFloat { max(columnWidth, min(size.width - columnX - 24, 620)) }

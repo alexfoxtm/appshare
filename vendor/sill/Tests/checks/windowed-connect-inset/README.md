@@ -1,0 +1,5 @@
+# `windowed-connect-inset`
+
+**Checks:** the windowed iPad connect-screen headings clear the system window buttons (issue #155). It models `ConnectLayout`'s column and the `ViewerModeChooser` header across Slide Over, one-third and half Split View, wide windowed widths and full screen: "Your Macs", "Add a Mac" and "Choose a view" start at or beyond `ScopedHeaderLayout.windowButtonsInset` (64 pt) when the window does not cover the screen, the rows, tiles and mode cards keep their ordinary leading edge, full screen keeps its centred Mac column, and the chooser heading clears 64 pt on every windowed width. It also reads `iOSClient/ContentView.swift` and `iOSClient/AddMacCard.swift` as source text to check the windowed pad-only-the-heading wiring and that `ConnectLayout.columnX` still anchors the rows, tiles and cards.
+
+**Compiles:** `iOSClient/ScopedHeaderLayout.swift` and `iOSClient/DuoPosture.swift` with `Tests/checks/windowed-connect-inset/main.swift`, as one module (`module.py`). `iOSClient/ContentView.swift` and `iOSClient/AddMacCard.swift` are read as source text, not compiled or built.
