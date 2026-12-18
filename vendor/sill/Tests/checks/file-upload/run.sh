@@ -1,8 +1,11 @@
 #!/bin/bash
 # Two disposable paths: a verified share/save and cancellation, isolation and rejection.
-set -euo pipefail
+#   Tests/checks/file-upload/run.sh             compile and run the check
+#   Tests/checks/file-upload/run.sh --mutants   one-line mutants of the checked files; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
-sill="$(cd "$here/../../.." && pwd)"
+source "$here/../common.sh"
+if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
+sill="$root"
 work="$(mktemp -d "${TMPDIR:-/tmp}/appshare-upload.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 for src in "$sill"/Sources/SillHost/{HostFileReceiver,HostFileStore,HostViewerModeSession,LockPolicy,PrivacyPolicy,HostIdentity,OriginPolicy}.swift "$sill/iOSClient/SharedInbox.swift"; do
