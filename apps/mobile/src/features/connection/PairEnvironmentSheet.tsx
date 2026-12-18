@@ -153,9 +153,9 @@ function PairingError({
 }
 
 /**
- * Pairs this app with a Mac through the native scan screen. There is no text
- * ingress: the QR payload, the comparison digits and the answer stay native,
- * and JS only passes safe copy out and reads the canonical envelope in.
+ * Pairs this app with a Mac through the native chooser. The QR payload, the
+ * 6-digit entry, the comparison digits and the answer stay native, and JS only
+ * passes safe copy out and reads the canonical envelope in.
  */
 export function PairEnvironmentSheet(props: {
   readonly onClose: () => void;
@@ -354,6 +354,8 @@ export function PairEnvironmentSheet(props: {
       waiting: gt`Waiting for Mac`,
       discovering: gt`Looking for Macs on your local network… Open Pair Device on your Mac.`,
       unconfirmed: gt`Pairing wasn’t confirmed here. Check Devices on your Mac and remove this device before trying a new code.`,
+      code: gt`6-digit code`,
+      codeSubmit: gt`Pair with Code`,
     };
     const result = await home.presentHomePairing({ anchorTag, mountToken, requestId, copy });
     if (!mountedRef.current || request.current?.id !== requestId) return;
@@ -631,7 +633,7 @@ export function PairEnvironmentSheet(props: {
             ) : (
               <>
                 <Text className="text-sm text-foreground">
-                  {gt`Choose your Mac, then scan its Wi-Fi QR code with the camera. There’s no code to type.`}
+                  {gt`Choose your Mac, then scan its Wi-Fi QR code or type the 6-digit code from Pair Device.`}
                 </Text>
                 <Pressable
                   ref={findButton}

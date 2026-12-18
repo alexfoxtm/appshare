@@ -32,6 +32,7 @@ const closeReasonCopy: Record<CloseReason, () => string> = {
   networkLost: () => m(msg("Lost the connection to the Mac.")),
   windowClosed,
   refused: () => m(msg("The mirror connection closed.")),
+  remoteAccessOff: () => m(msg("Remote Access is off on the Mac.")),
   timeout: () => m(msg("The Mac did not answer in time.")),
   macLocked: () => m(msg("Unlock your Mac to continue")),
   macSessionUnavailable: () => m(msg("Your Mac session is unavailable")),

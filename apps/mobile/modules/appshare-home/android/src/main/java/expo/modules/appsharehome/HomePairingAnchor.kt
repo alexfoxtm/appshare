@@ -53,7 +53,8 @@ internal fun homeOutcome(result: Map<String, String>, affirmative: Boolean, lost
 internal class HomePresentation private constructor(
   private val owner: AppShareHomeModule, private val caller: Activity,
   private val anchor: HomePairingAnchor, private val tag: Int, private val mount: String,
-  private val requestId: String, val copy: Map<String, String>, private val promise: Promise,
+  private val requestId: String, val copy: Map<String, String>,
+  private val promise: Promise,
 ) : DefaultLifecycleObserver {
   private val handle = UUID.randomUUID().toString()
   private val lifecycle = (caller as LifecycleOwner).lifecycle
@@ -122,7 +123,7 @@ internal class HomePresentation private constructor(
     private val module = AtomicReference<AppShareHomeModule?>()
     private var active: HomePresentation? = null
     private val keys = setOf("choose","unverified","scan","cancel","permission","compare","accept",
-      "decline","waiting","discovering","unconfirmed")
+      "decline","waiting","discovering","unconfirmed","code","codeSubmit")
 
     fun register(owner: AppShareHomeModule) {
       module.set(owner)
@@ -160,7 +161,8 @@ internal class HomePresentation private constructor(
       if (active != null) return promise.resolve(failed("busy"))
       val request = try {
         val data = raw as Map<*, *>
-        require(data.keys == setOf("anchorTag","mountToken","requestId","copy"))
+        require(data.keys.all { it in setOf("anchorTag","mountToken","requestId","copy") } &&
+          "anchorTag" in data && "mountToken" in data && "requestId" in data && "copy" in data)
         val number = data["anchorTag"] as Number
         val tag = number.toInt()
         require(tag > 0 && tag.toDouble() == number.toDouble())

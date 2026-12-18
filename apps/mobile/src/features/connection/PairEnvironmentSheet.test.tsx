@@ -483,6 +483,8 @@ it("starts only the native local chooser on Find and retires its exact request o
     "accept",
     "cancel",
     "choose",
+    "code",
+    "codeSubmit",
     "compare",
     "decline",
     "discovering",
@@ -549,10 +551,21 @@ discoveryTest("keeps nearby discovery inside the Add Mac flow as unverified info
   ).toEqual(["Find nearby Macs"]);
 });
 
+it("keeps Scan Mac QR as its own scanner path", async () => {
+  harness.available = true;
+  harness.anchorTag = 42;
+  harness.pending = new Promise(() => {});
+  using sheet = setup();
+  expect(sheet.button("Scan to connect")).not.toBeNull();
+  await sheet.press("Scan to connect");
+  expect(harness.scanCalls).toHaveLength(1);
+  expect(harness.present).not.toHaveBeenCalled();
+});
+
 discoveryTest("releases nearby discovery when the sheet starts closing", async () => {
   harness.local = true;
   harness.anchorTag = 42;
-  using sheet = setup();
+  using _sheet = setup();
   expect(harness.discovery.listeners.length).toBeGreaterThan(0);
   // The sheet stays mounted through its dismissal animation; discovery must
   // stop at the close boundary, not when the parent finally unmounts it.
@@ -916,6 +929,8 @@ it("accepts exactly the bridge copy contract and refuses an unrecognized key", a
     waiting: "Waiting",
     discovering: "Discovering",
     unconfirmed: "Unconfirmed",
+    code: "6-digit code",
+    codeSubmit: "Pair with Code",
   };
   const request = { anchorTag: 42, mountToken: "mount", requestId: "request" };
   await expect(home.presentHomePairing({ ...request, copy })).resolves.toEqual({
