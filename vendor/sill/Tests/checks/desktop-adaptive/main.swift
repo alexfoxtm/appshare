@@ -29,12 +29,20 @@ check(DesktopAdaptive.viewerFPS([120]) == 120, "the 60 Hz viewer leaving raises 
 check(DesktopAdaptive.viewerFPS([Int]()) == nil, "no viewer said: the capture rate is the ceiling")
 check(DesktopAdaptive.viewerFPS([10]) == 24 && DesktopAdaptive.viewerFPS([240]) == 120,
       "a rate is held to the stream's 24 to 120 as wantedFPS holds it")
+check(DesktopAdaptive.rate(nil) == 60, "a client that did not say runs at 60")
 check(DesktopAdaptive.steps(enabled: true, wasEnabled: true, ceiling: 120, wasCeiling: 60,
                             fullCadence: false, wasFullCadence: false) == [.ceiling(120)],
       "a viewer entering with a higher rate moves the ceiling only")
 check(DesktopAdaptive.steps(enabled: true, wasEnabled: true, ceiling: 60, wasCeiling: 120,
                             fullCadence: false, wasFullCadence: false) == [.ceiling(60)],
       "a viewer leaving moves the ceiling only")
+check(DesktopAdaptive.steps(enabled: true, wasEnabled: true, ceiling: 60, wasCeiling: 60,
+                            fullCadence: true, wasFullCadence: false) == [.fullCadence(true)],
+      "a full-cadence change moves only that policy")
+check(DesktopAdaptive.steps(enabled: false, wasEnabled: true, ceiling: 60, wasCeiling: 60,
+                            fullCadence: true, wasFullCadence: false)
+        == [.flushPending, .reset(enabled: false, ceiling: 60, fullCadence: true)],
+      "turning it off keeps the live full-cadence policy in the new gate")
 
 // MARK: The last frame
 
