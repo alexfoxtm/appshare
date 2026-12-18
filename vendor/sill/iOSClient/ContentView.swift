@@ -40,6 +40,8 @@ private struct ViewerModeChooser: View {
     @Environment(\.duoEnvironment) private var duoEnvironment
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ScaledMetric(relativeTo: .body) private var minimumTileWidth: CGFloat = 152
+    /// Whether this view's own window covers its screen (WindowCoverageReader, issue #208).
+    @State private var windowCoversScreen = true
 
     private let modes: [ViewerMode] = [.windows, .mirror, .terminal]
     private var gutter: CGFloat { CGFloat(AppShareDesign.Space.lg) }
@@ -79,20 +81,17 @@ private struct ViewerModeChooser: View {
         }
         .foregroundStyle(Palette.text)
         .background(Palette.panel.ignoresSafeArea())
+        .background(WindowCoverageReader(onCoverage: { windowCoversScreen = $0 }))
     }
 
     private var header: some View {
         let windowButtonsInset: CGFloat = {
             // iPadOS draws its window buttons over custom chrome only while the window does not
             // cover the screen (iOS 26 and later). Keep the heading clear of them on every
-            // windowed width; the mode cards below keep their ordinary gutter.
-            guard #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad else { return 0 }
-            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            let scene = scenes.first { $0.activationState == .foregroundActive && $0.keyWindow != nil }
-                ?? scenes.first { $0.keyWindow != nil }
-            guard let window = scene?.keyWindow, let screen = window.windowScene?.screen else { return 0 }
-            let frame = window.convert(window.bounds, to: screen.coordinateSpace)
-            guard !FullScreenPolicy.offered(window: frame, screen: screen.bounds) else { return 0 }
+            // windowed width; the mode cards below keep their ordinary gutter. Read this view's
+            // own window (WindowCoverageReader, issue #208), not another window in Stage Manager.
+            guard #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad,
+                  !windowCoversScreen else { return 0 }
             return max(0, ScopedHeaderLayout.windowButtonsInset - gutter)
         }()
         return HStack(alignment: .top, spacing: AppShareDesign.Space.sm) {
@@ -2546,6 +2545,8 @@ struct ConnectScreen: View {
     @State private var addressCard: SavedMacPairing?
     /// The AppShare Network Mac whose Pair over Tailscale card is open.
     @State private var embeddedPairingPeer: EmbeddedNetwork.Peer?
+    /// Whether this screen's own window covers its screen (WindowCoverageReader, issue #208).
+    @State private var windowCoversScreen = true
 
     private var style: ConnectionList.Style {
         #if DEBUG
@@ -2661,6 +2662,7 @@ struct ConnectScreen: View {
             .duoLog(posture, size: geo.size, screen: "connect screen")
         }
         .background(WorkspacePalette.canvas.ignoresSafeArea())
+        .background(WindowCoverageReader(onCoverage: { windowCoversScreen = $0 }))
         .tint(WorkspacePalette.accent)
         .environment(\.workspaceAppearance, true)
         .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -2775,14 +2777,10 @@ struct ConnectScreen: View {
         let windowButtonsInset: CGFloat = {
             // The heading clears a windowed iPad's system window buttons; the rows, tiles and
             // cards stay anchored at layout.columnX where they already are. Full screen's centred
-            // column is already clear, so nothing moves there.
-            guard #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad else { return 0 }
-            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            let scene = scenes.first { $0.activationState == .foregroundActive && $0.keyWindow != nil }
-                ?? scenes.first { $0.keyWindow != nil }
-            guard let window = scene?.keyWindow, let screen = window.windowScene?.screen else { return 0 }
-            let frame = window.convert(window.bounds, to: screen.coordinateSpace)
-            guard !FullScreenPolicy.offered(window: frame, screen: screen.bounds) else { return 0 }
+            // column is already clear, so nothing moves there. Read this view's own window
+            // (WindowCoverageReader, issue #208), not another window in Stage Manager.
+            guard #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad,
+                  !windowCoversScreen else { return 0 }
             return max(0, ScopedHeaderLayout.windowButtonsInset - layout.columnX)
         }()
         return VStack(alignment: .leading, spacing: 18) {

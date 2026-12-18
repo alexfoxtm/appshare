@@ -172,6 +172,67 @@ struct FullScreenEdges: UIViewRepresentable {
     }
 }
 
+/// Reports whether the view's own window covers its screen, when that changes, as
+/// `FullScreenEdges.Anchor.reportCoverage` does for the stream screen (issue #208). Chrome outside
+/// StreamScreen that clears iPadOS 26's window buttons reads its own window: in Stage Manager every
+/// window in the stage is foreground-active and each is key in its own scene (`MacMenuHub`), so the
+/// first foreground scene can be another window.
+struct WindowCoverageReader: UIViewRepresentable {
+    var onCoverage: (Bool) -> Void
+
+    func makeUIView(context: Context) -> Anchor {
+        let anchor = Anchor()
+        anchor.onCoverage = onCoverage
+        return anchor
+    }
+
+    func updateUIView(_ anchor: Anchor, context: Context) {
+        anchor.onCoverage = onCoverage
+        anchor.reportCoverage()
+    }
+
+    static func dismantleUIView(_ anchor: Anchor, coordinator: ()) {}
+
+    final class Anchor: UIView {
+        var onCoverage: (Bool) -> Void = { _ in }
+        private var covers: Bool?
+
+        init() {
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            isAccessibilityElement = false
+        }
+
+        required init?(coder: NSCoder) { fatalError("not used") }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            reportCoverage()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            reportCoverage()
+        }
+
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            reportCoverage()
+        }
+
+        /// Whether the window holding this view covers its screen.
+        func reportCoverage() {
+            guard let window, let screen = window.windowScene?.screen else { return }
+            let frame = window.convert(window.bounds, to: screen.coordinateSpace)
+            let now = FullScreenPolicy.offered(window: frame, screen: screen.bounds)
+            guard now != covers else { return }
+            covers = now
+            let report = onCoverage
+            DispatchQueue.main.async { report(now) }
+        }
+    }
+}
+
 /// The safe area the harness's fake screen stands for (ContentView's LayoutHarness, DEBUG): full screen measures
 /// its room by it there (StreamScreen's `deviceInsets`), as on a device by the window's. Nil on a device.
 struct HarnessSafeAreaKey: EnvironmentKey {

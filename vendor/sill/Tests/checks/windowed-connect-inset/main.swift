@@ -102,9 +102,14 @@ let addMac = try String(contentsOfFile: addMacPath, encoding: .utf8)
 let chooser = content.components(separatedBy: "private struct ViewerModeChooser: View {").last ?? ""
 let chooserHeader = chooser.components(separatedBy: "private var header: some View {").last?
     .components(separatedBy: "@ViewBuilder private func tileBody").first ?? ""
-check("ViewerModeChooser.header checks window coverage on an iOS 26 iPad",
+check("ViewerModeChooser.header checks its own window's coverage on an iOS 26 iPad",
       chooserHeader.contains("UIDevice.current.userInterfaceIdiom == .pad")
-      && chooserHeader.contains("FullScreenPolicy.offered(window: frame, screen: screen.bounds)"))
+      && chooserHeader.contains("!windowCoversScreen")
+      && !chooserHeader.contains("connectedScenes")
+      && !chooserHeader.contains("keyWindow"))
+check("ViewerModeChooser reads its own window coverage with WindowCoverageReader",
+      chooser.contains("@State private var windowCoversScreen = true")
+      && chooser.contains("WindowCoverageReader(onCoverage: { windowCoversScreen = $0 })"))
 check("ViewerModeChooser.header derives its extra leading inset from ScopedHeaderLayout.windowButtonsInset",
       chooserHeader.contains("ScopedHeaderLayout.windowButtonsInset - gutter"))
 check("ViewerModeChooser.header pads only the heading leading edge, not the mode cards",
@@ -114,9 +119,14 @@ check("ViewerModeChooser.header pads only the heading leading edge, not the mode
 let connect = content.components(separatedBy: "struct ConnectScreen: View {").last ?? ""
 let column = connect.components(separatedBy: "private func column(_ layout: ConnectLayout) -> some View {").last?
     .components(separatedBy: "@ViewBuilder private func rows(_ layout: ConnectLayout)").first ?? ""
-check("ConnectScreen.column checks window coverage on an iOS 26 iPad",
+check("ConnectScreen.column checks its own window's coverage on an iOS 26 iPad",
       column.contains("UIDevice.current.userInterfaceIdiom == .pad")
-      && column.contains("FullScreenPolicy.offered(window: frame, screen: screen.bounds)"))
+      && column.contains("!windowCoversScreen")
+      && !column.contains("connectedScenes")
+      && !column.contains("keyWindow"))
+check("ConnectScreen reads its own window coverage with WindowCoverageReader",
+      connect.contains("@State private var windowCoversScreen = true")
+      && connect.contains("WindowCoverageReader(onCoverage: { windowCoversScreen = $0 })"))
 check("ConnectScreen.column pads only the heading by the remaining window-button inset",
       column.contains("max(0, ScopedHeaderLayout.windowButtonsInset - layout.columnX)")
       && column.contains(".padding(.leading, windowButtonsInset)")
