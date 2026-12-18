@@ -35,4 +35,20 @@ class MirrorDropTest {
     // Plain text has no URI: nothing to send.
     assertEquals(emptyList<String>(), MirrorDrop.fileUris(listOf(null, "")))
   }
+
+  @Test
+  fun aDropNeverOpensANonContentUri() {
+    // Another app may drag a private path or a link; only a provider URI is a file.
+    assertEquals(
+      listOf("content://media/1.jpg"),
+      MirrorDrop.fileUris(
+        listOf(
+          "file:///data/user/0/com.example/files/secret.db",
+          "content://media/1.jpg",
+          "https://example.com/a.jpg",
+          "android.resource://com.example/drawable/icon",
+        ),
+      ),
+    )
+  }
 }

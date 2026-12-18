@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { RootStackParamList } from "../../Stack";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
-import { confirm } from "../../components/ui/Dialog";
+import { confirm, alert } from "../../components/ui/Dialog";
 import {
   applySendFilesTap,
   clearSendFilesAnnouncement,
@@ -107,6 +107,12 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
     setModel(next);
   }, []);
 
+  // A drop that brings no row back has nothing to show in the list: say it
+  // failed instead of leaving the screen looking like an ordinary empty run.
+  const dropFailed = useCallback(() => {
+    alert(gt`Files not sent`, gt`The files you dropped could not be sent.`);
+  }, [gt]);
+
   // Opens when this route is the focused screen and closes when it is removed.
   // A covering route is not an exit: native keeps the run and its picks, and
   // iOS retires an owner for good on close, so it must not be closed and
@@ -142,16 +148,17 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
         dropPending.current = null;
         void adoptHomeFileDrop(owner, drop)
           .then((ids) => {
-            if (ids.length === 0) return;
+            if (ids.length === 0) {
+              dropFailed();
+              return;
+            }
             try {
               sendHomeFiles(owner, ids);
             } catch {
-              // The facade re-checks the module; a missing one cannot send.
+              dropFailed();
             }
           })
-          .catch(() => {
-            // A drop that cannot be taken is gone: the screen keeps its list.
-          });
+          .catch(dropFailed);
       }
     });
     try {
@@ -175,7 +182,7 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
         // A build without the module has nothing to close.
       }
     };
-  }, [commit, navigation, owner, selection]);
+  }, [commit, dropFailed, navigation, owner, selection]);
 
   // Back, the native swipe and the platform dismissal all pass through
   // usePreventRemove while sending: it puts this route in the PreventRemove

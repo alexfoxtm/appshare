@@ -18,8 +18,9 @@ internal object MirrorDrop {
 
   /**
    * The file items of one drop, in clip order and without duplicates. An item
-   * without a URI is text, not a file; an empty URI is not a file either.
+   * without a URI is text, and only a content URI is a file: a file:// or
+   * http(s) path is never opened for another app's drag.
    */
   fun fileUris(uris: List<String?>): List<String> =
-    uris.filterNotNull().filter { it.isNotEmpty() }.distinct()
+    uris.filterNotNull().filter { it.startsWith("content://") }.distinct()
 }
