@@ -1,13 +1,12 @@
 /**
- * The Mirror session controls as the system's own navigation bar, for windows where UIKit
- * stands its bars on one edge (the iPhone Duo). UIKit places, spaces and folds the items:
- * Close leads at the top, then Display, Keyboard, Input mode, and More is last, so the
- * system's overflow grows from the bottom. Help lives in More, never a second bar glyph.
+ * The Mirror session controls on the Duo's one shared rail: Close leads at the
+ * top, Display and the input mode are the screen's actions, then Keyboard and
+ * More at the foot. Help lives in More, never a second rail glyph.
  */
 
 import { useGT } from "gt-react-native";
 
-import { Toolbar } from "../../components/ui/Toolbar";
+import { DuoRail } from "../../components/ui/DuoRail";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import type {
   MirrorChromeActions,
@@ -52,56 +51,54 @@ export function MirrorSystemBar(
         }}
       />
       {props.shown ? (
-        <>
-          {/* One trailing group: UIKit owns the item frames and centres the
-              group in the safe area, so the rail clears the status pill with
-              no spacer item and no offset of ours. */}
-          <Toolbar placement="right">
-            <Toolbar.Button
-              icon="xmark"
-              accessibilityLabel={gt`Disconnect`}
-              onPress={props.onDisconnect}
-              disabled={inert}
-              visibilityPriority="high"
-            />
-            <Toolbar.Button
-              icon="desktopcomputer"
-              accessibilityLabel={gt`Open display options`}
-              disabled={props.displayDisabled || inert}
-              onPress={props.onOpenDisplay}
-            />
-            {keyboard ? (
-              <Toolbar.Button
-                icon={keyboard.checked ? "keyboard.chevron.compact.down" : "keyboard"}
-                accessibilityLabel={
-                  keyboard.keysOnly === true
-                    ? gt`Close keys`
-                    : keyboard.checked
-                      ? gt`Hide keyboard`
-                      : gt`Show keyboard`
+        <DuoRail
+          close={{
+            icon: "xmark",
+            label: gt`Disconnect`,
+            onPress: props.onDisconnect,
+            disabled: inert,
+            visibilityPriority: "high",
+          }}
+          actions={[
+            {
+              icon: "desktopcomputer",
+              label: gt`Open display options`,
+              onPress: props.onOpenDisplay,
+              disabled: props.displayDisabled || inert,
+            },
+            inputMode
+              ? {
+                  icon: trackpad ? "computermouse" : "hand.point.up.left",
+                  label: trackpad ? gt`Switch to Direct Touch` : gt`Switch to Trackpad`,
+                  onPress: () => inputMode.onSelect(trackpad ? "directTouch" : "touchpad"),
+                  disabled: inputMode.disabled || inert,
+                  ...(trackpad ? { variant: "prominent" as const, tintColor: ON_TINT } : {}),
                 }
-                disabled={keyboard.disabled || inert}
-                onPress={keyboard.onToggle}
-                visibilityPriority="high"
-              />
-            ) : null}
-            {inputMode ? (
-              <Toolbar.Button
-                icon={trackpad ? "computermouse" : "hand.point.up.left"}
-                accessibilityLabel={trackpad ? gt`Switch to Direct Touch` : gt`Switch to Trackpad`}
-                disabled={inputMode.disabled || inert}
-                onPress={() => inputMode.onSelect(trackpad ? "directTouch" : "touchpad")}
-                {...(trackpad ? { variant: "prominent" as const, tintColor: ON_TINT } : {})}
-              />
-            ) : null}
-            <Toolbar.Button
-              icon="ellipsis"
-              accessibilityLabel={gt`More options`}
-              onPress={props.onOverflow}
-              disabled={inert}
-            />
-          </Toolbar>
-        </>
+              : null,
+          ]}
+          keyboard={
+            keyboard
+              ? {
+                  icon: keyboard.checked ? "keyboard.chevron.compact.down" : "keyboard",
+                  label:
+                    keyboard.keysOnly === true
+                      ? gt`Close keys`
+                      : keyboard.checked
+                        ? gt`Hide keyboard`
+                        : gt`Show keyboard`,
+                  onPress: keyboard.onToggle,
+                  disabled: keyboard.disabled || inert,
+                  visibilityPriority: "high",
+                }
+              : null
+          }
+          more={{
+            icon: "ellipsis",
+            label: gt`More options`,
+            onPress: props.onOverflow,
+            disabled: inert,
+          }}
+        />
       ) : null}
     </>
   );

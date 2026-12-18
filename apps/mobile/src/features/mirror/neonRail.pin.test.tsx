@@ -268,12 +268,13 @@ test("the rail keeps its exact item set and order per device grammar", async () 
       node: (
         <MirrorSystemBar {...railActions} shown keyboard={fullKeyboard} inputMode={fullInputMode} />
       ),
-      // Disconnect leads at the top, the session actions follow, More is last.
+      // Disconnect leads at the top, the session actions follow, then Keyboard
+      // and More close the rail at the foot (#399's one shared order).
       expected: [
         "Disconnect",
         "Open display options",
-        "Show keyboard",
         "Switch to Trackpad",
+        "Show keyboard",
         "More options",
       ],
     },
