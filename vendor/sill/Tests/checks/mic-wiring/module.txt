@@ -1,0 +1,7 @@
+flags: -package-name sill
+Sources/SillHost/MicrophoneReaders.swift
+Sources/SillHost/MicrophoneOutput.swift
+Sources/SillHost/MicrophoneTestHook.swift
+Sources/SillHost/Stats.swift
+Sources/SillHost/MicrophoneRoute.swift
+Sources/SillHost/HALMicrophoneOutput.swift
