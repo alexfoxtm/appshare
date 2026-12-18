@@ -45,7 +45,8 @@ object MirrorGeometry {
 
   /**
    * The Duo's re-chosen Fit or Fill threshold (`MIRROR_AUTO_FILL_MAX_COVER` in the JS rule).
-   * The Android view's first frame keeps [AUTO_FILL_COVER].
+   * The Android view's first frame uses [autoFillCover] instead: [AUTO_FILL_COVER], or
+   * [AUTO_FILL_SIDE_COVER] on a pane taller than the picture.
    */
   const val AUTO_FILL_MAX_COVER = 1.12
 

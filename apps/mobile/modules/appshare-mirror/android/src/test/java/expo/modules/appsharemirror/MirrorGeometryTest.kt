@@ -56,10 +56,14 @@ class MirrorGeometryTest {
     assertTrue(
       MirrorGeometry.startsFilled("auto", MirrorGeometry.Size(1376.0, 944.0), mac),
     )
-    // Exactly the side limit fills; past it, fits.
+    // A side-only crop fills well past the sliver: 1.6 here, and the exact
+    // 2.0 side limit still fills; past it, fits.
     val sides = MirrorGeometry.Size(800.0, 800.0)
     assertEquals(1.6, r4(MirrorGeometry.coverZoom(sides, mac)), 0.0)
     assertTrue(MirrorGeometry.startsFilled("auto", sides, mac))
+    val atLimit = MirrorGeometry.Size(640.0, 800.0)
+    assertEquals(2.0, r4(MirrorGeometry.coverZoom(atLimit, mac)), 0.0)
+    assertTrue(MirrorGeometry.startsFilled("auto", atLimit, mac))
     val past = MirrorGeometry.Size(400.0, 1000.0)
     assertEquals(4.0, r4(MirrorGeometry.coverZoom(past, mac)), 0.0)
     assertFalse(MirrorGeometry.startsFilled("auto", past, mac))
