@@ -155,7 +155,10 @@ internal class MacTerminalPane(
             parent.addView(button, LayoutParams(target, target))
             return button
         }
-        action(header, ViewerGlyph.BACK, "Back") { onFinished(this@MacTerminalPane, null) }
+        action(header, ViewerGlyph.BACK,
+            if (resumable) "Hide Terminal and keep it running on the Mac" else "Close Terminal and return to AppShare") {
+            onFinished(this@MacTerminalPane, null)
+        }
         val title = TextView(context).apply {
             text = "Terminal"
             textSize = 18f
@@ -826,12 +829,11 @@ internal class MacTerminalPane(
         fun clearTranscript() {
             if (!textActionsAllowed()) return
             clearSelection()
-            symbolKey("\u000c")
-            engine = null
+            // Keep the live emulator so DECSET state (bracketed paste and friends) survives the clear.
+            engine?.screen?.clearTranscript()
             historyRow = 0
             screenEpoch++
-            removeCallbacks(updateSize)
-            post(updateSize)
+            symbolKey("\u000c")
             invalidate()
         }
 

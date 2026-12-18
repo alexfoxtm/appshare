@@ -222,7 +222,7 @@ class MacTerminalPaneTest {
 
                 val views = viewTree(pane).toList()
                 val display = views.single { it.contentDescription == "Terminal" }
-                val back = views.single { it.contentDescription == "Back" }
+                val back = views.single { it.contentDescription == "Hide Terminal and keep it running on the Mac" }
                 val clear = views.single { it.contentDescription == "Clear Terminal" }
                 val more = views.single { it.contentDescription == "Terminal actions" }
                 val keyboard = views.single { it.contentDescription == "Toggle Terminal keyboard" }
@@ -239,15 +239,20 @@ class MacTerminalPaneTest {
                 assertTrue("$name: viewport clips its rounded outline", display.clipToOutline)
                 assertTrue("$name: viewport is rounded", (display.background as GradientDrawable).cornerRadius > 0f)
                 focusWindow(display)
+                val engineField = display.javaClass.getDeclaredField("engine").apply { isAccessible = true }
+                val engine = engineField.get(display) as TerminalEmulator
+                // Fill the scrollback first so clear has to keep the same emulator and empty it.
+                receive.invoke(session, byteArrayOf(4) + id +
+                    "synthetic chrome transcript\r\n".repeat(engine.mRows + 5).toByteArray())
+                main.idleFor(20, TimeUnit.MILLISECONDS)
+                assertTrue("$name: transcript before clear", engine.screen.activeTranscriptRows > 0)
 
                 clear.performClick()
                 main.idle()
                 val input = nextCommand(3)
                 assertEquals("$name: clear sends Ctrl-L", 0x0c, input[TERMINAL_HEADER_BYTES].toInt())
-                val engine = display.javaClass.getDeclaredField("engine").apply { isAccessible = true }
-                    .get(display) as TerminalEmulator
-                assertEquals("$name transcript after clear", "", engine.screen.getSelectedText(0,
-                    -engine.screen.activeTranscriptRows, engine.mColumns, engine.mRows, true, true).trim())
+                assertSame("$name: clear keeps the live emulator", engine, engineField.get(display))
+                assertEquals("$name transcript rows after clear", 0, engine.screen.activeTranscriptRows)
 
                 pane.setFontSize(16)
                 main.idle()
