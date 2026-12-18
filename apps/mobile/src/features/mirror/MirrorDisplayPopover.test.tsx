@@ -2819,6 +2819,65 @@ it.skipIf(isAndroid)(
   },
 );
 
+it.skipIf(isAndroid)("offers Match on the Duo stage bar only when the aspects differ", async () => {
+  const window = { width: 951, height: 669 };
+  const insets = { top: 0, bottom: 34, left: 0, right: 84 };
+  await using ui = await openPopover({
+    window,
+    insets,
+    isPad: false,
+    metrics: {
+      ...window,
+      hasHinge: true,
+      horizontalSizeClass: "compact",
+      verticalBarEdge: "right",
+      safeArea: insets,
+      reservedRegions: [],
+    },
+  });
+  const withMatch: Sources = {
+    ...activeControl,
+    screen: {
+      ...activeControl.screen,
+      displays: [...activeControl.screen.displays, matchDisplay],
+    },
+  };
+  await act(async () =>
+    ui.emit({ ...screens, screen: { ...screens.screen, displays: withMatch.screen.displays } }),
+  );
+  await ui.press("Studio");
+  await ui.dismissPicker();
+  await act(async () => ui.share({ ...sharing, displayId: "a" }));
+  await act(async () =>
+    ui.emit({ ...withMatch, screen: { ...withMatch.screen, currentDisplayId: "a" } }),
+  );
+  // The 3:2 fixture against the Duo's 1.42:1 is within 10%: no stage offer.
+  await act(async () => ui.emitViewport(viewport));
+  // The viewport settles in the zoom handle; one render exposes the new size.
+  await ui.rerender();
+  expect(ui.button("Match this device")).toBeNull();
+  // A 16:9 Mac is 25% off: the bar offers Match, and it shares that display.
+  await act(async () => ui.emitViewport({ ...viewport, picture: { width: 1600, height: 900 } }));
+  await ui.rerender();
+  native.stopRouteControl.mockImplementationOnce(async () => {
+    ui.emit({
+      ...withMatch,
+      screen: {
+        ...withMatch.screen,
+        currentDisplayId: "a",
+        controlState: "available",
+        controlRevision: "22222222-2222-4222-8222-222222222222",
+      },
+    });
+  });
+  await ui.press("Match this device");
+  expect(native.shareRoute).toHaveBeenLastCalledWith(
+    "fixture-owner",
+    "fixture-focus",
+    expect.objectContaining({ target: "screen", displayId: matchDisplay.id }),
+  );
+});
+
 it("keeps the bar controls while the Display picker is open and idle", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000);

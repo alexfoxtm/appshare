@@ -2192,6 +2192,7 @@ export function MirrorStage(props: {
           onOverflow={openOverflow}
           keyboard={railKeyboard}
           inputMode={inputModeControl ?? null}
+          match={matchOffered ? { onPress: matchDevice } : null}
         />
       ) : null}
       {/* Screen-reader order: controls first, then the picture. */}

@@ -1,7 +1,8 @@
 /**
  * The Mirror session controls on the Duo's one shared rail: Close leads at the
- * top, Display and the input mode are the screen's actions, then Keyboard and
- * More at the foot. Help lives in More, never a second rail glyph.
+ * top, then Display and Match, the input mode, and Keyboard and More at the
+ * foot. Match joins Display only while the Mac's aspect differs from the
+ * picture area's. Help lives in More, never a second rail glyph.
  */
 
 import { useGT } from "gt-react-native";
@@ -32,6 +33,11 @@ export function MirrorSystemBar(
     readonly inert?: boolean;
     readonly keyboard: MirrorKeyboardControl | null;
     readonly inputMode: MirrorInputModeToggle | null;
+    /**
+     * Match the Mac's display to this device, offered on the stage only when
+     * the Mac's aspect differs from the picture area's by more than 10%.
+     */
+    readonly match?: { readonly onPress: () => void } | null;
   },
 ) {
   const gt = useGT();
@@ -66,6 +72,14 @@ export function MirrorSystemBar(
               onPress: props.onOpenDisplay,
               disabled: props.displayDisabled || inert,
             },
+            props.match
+              ? {
+                  icon: "iphone",
+                  label: gt`Match this device`,
+                  onPress: props.match.onPress,
+                  disabled: inert,
+                }
+              : null,
             inputMode
               ? {
                   icon: trackpad ? "computermouse" : "hand.point.up.left",
