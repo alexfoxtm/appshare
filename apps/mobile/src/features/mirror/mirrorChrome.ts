@@ -78,6 +78,12 @@ export type MirrorChromeInput = {
   readonly keyboardReservedHeight: number;
   /** Keys strip toggled on from the overflow menu while the IME is closed. */
   readonly keysOpen?: boolean;
+  /**
+   * This iPad is drawn in a window (Slide Over, Split View, Stage Manager)
+   * rather than full screen. The system keeps its window buttons at the
+   * leading edge, so the session bar starts after them.
+   */
+  readonly windowed?: boolean;
 };
 
 export type MirrorChrome = {
@@ -121,12 +127,21 @@ export type MirrorChrome = {
   readonly duoRailLayout: DuoRailLayout | null;
   /** The mirror picture slot: the remainder after every reserved band. */
   readonly content: MirrorRect;
+  /**
+   * The top bar rect already carries the window's leading and trailing
+   * margins, so its row draws no extra horizontal inset. False full screen.
+   */
+  readonly topBarScoped: boolean;
 };
 
 const HINGE_CLEARANCE = 8;
 const CHROME_GAP = 4;
 const GALAXY_TARGET = 48;
 const GALAXY_INSET = 12;
+/** The system's window buttons at the leading edge of a windowed iPad. */
+export const WINDOW_BUTTONS_INSET = 64;
+/** The session bar's trailing margin inside a window. */
+export const WINDOW_TRAILING_MARGIN = 12;
 
 // The spacer adds one gap, so each button costs its width plus one gap.
 export function galaxyTopBarSlots(width: number): number {
@@ -162,13 +177,9 @@ export type MirrorHingeOpening = "open" | "flat" | "unknown";
 export type MirrorBarPlacement = "topStrip" | "verticalBar";
 
 /**
- * Where the Mirror session controls go. They stay in the horizontal strip
- * unless the system reports a vertical bar edge, the Duo hinge is open
- * (fully or partly, never flat or unknown) and the mirror surface is wider
- * than it is tall. Then the same controls move into the side bar and the
- * picture keeps the height the top strip would have used. The cover, an
- * upright inner display, an iPad, another iPhone and a missing edge all stay
- * horizontal.
+ * Where the Mirror session controls go: the side bar only when the system
+ * reports a vertical bar edge, the Duo hinge is open and the surface is
+ * sideways; every other form keeps the horizontal top strip.
  */
 export function mirrorBarPlacement(input: {
   readonly verticalBarEdge: MirrorVerticalBarEdge;
@@ -182,11 +193,9 @@ export function mirrorBarPlacement(input: {
 }
 
 /**
- * Folds the stage's hinge signals into the three states the bar decision
- * needs. An active division is the hinge partly open (book or laptop); a
- * reported angle can only make that flat. With no hinge at all nothing is
- * known. Without a division, the system's side bar proves the inner display
- * is open flat; with none, the closed cover (or no report yet) is flat.
+ * Folds the stage's hinge signals into open, flat or unknown: an active
+ * division is open, a reported angle can only make it flat, and an inner
+ * display with a side bar is open flat while the cover is flat.
  */
 export function mirrorHingeOpening(input: {
   readonly hinge: MirrorHinge | null;
@@ -196,6 +205,53 @@ export function mirrorHingeOpening(input: {
   if (input.hinge !== null) return input.hinge.bent === false ? "flat" : "open";
   if (!input.hasHinge) return "unknown";
   return (input.verticalBarEdge ?? "none") === "none" ? "flat" : "open";
+}
+
+/**
+ * The session bar's leading and trailing edges. A full-screen iPad (and every
+ * other form) uses the safe area; a window adds the system window buttons on
+ * the leading edge only and keeps a 12 pt trailing margin.
+ */
+export function mirrorTopBarInsets(input: {
+  readonly windowed: boolean;
+  readonly safeArea: MirrorInsets;
+}): { readonly leading: number; readonly trailing: number } {
+  return input.windowed
+    ? {
+        leading: input.safeArea.left + WINDOW_BUTTONS_INSET,
+        trailing: input.safeArea.right + WINDOW_TRAILING_MARGIN,
+      }
+    : { leading: input.safeArea.left, trailing: input.safeArea.right };
+}
+
+export type MirrorTopBarFit = {
+  readonly nameRoom: number;
+  readonly nameVisible: boolean;
+  /** The regular row does not fit: the pill drops its name and tightens. */
+  readonly compact: boolean;
+};
+
+/**
+ * The room the display name keeps in the horizontal bar, measured from the bar
+ * itself: inner width after edge insets, minus every round target beside the
+ * pill (each costs its target and one gap) and the pill's fixed parts. When the
+ * name cannot keep its minimum, the pill switches to compact metrics.
+ */
+export function mirrorTopBarFit(options: {
+  readonly width: number;
+  readonly roundTargets: number;
+  readonly round: number;
+  readonly inset: number;
+  readonly pillFixed: number;
+  readonly gap: number;
+  readonly nameMin: number;
+}): MirrorTopBarFit {
+  const { width, roundTargets, round, inset, pillFixed, gap, nameMin } = options;
+  const nameRoom = Math.max(
+    0,
+    width - 2 * inset - roundTargets * round - pillFixed - (roundTargets + 1) * gap,
+  );
+  return { nameRoom, nameVisible: nameRoom >= nameMin, compact: nameRoom < nameMin };
 }
 
 /**
@@ -321,6 +377,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
         width: Math.max(0, contentRight - contentLeft),
         height: Math.max(0, contentBottom - contentTop),
       },
+      topBarScoped: false,
     };
   }
 
@@ -331,14 +388,19 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const cornerBand = h < 480 ? 0 : android ? 56 : 52;
   const keyStripHeight = android ? 48 : 44;
   const available = w - safe.left - safe.right;
+  // A windowed iPad keeps the system's window buttons clear on the leading
+  // edge and a 12 pt trailing margin; full screen keeps the plain safe area.
+  const windowedBar = device === "ipad" && input.windowed === true;
+  const bar = mirrorTopBarInsets({ windowed: windowedBar, safeArea: safe });
+  const barWidth = Math.max(0, w - bar.leading - bar.trailing);
   // The iPhone bar sits 4 pt under the real safe top in both orientations:
   // landscape has no Dynamic Island to reserve for. The iPad keeps its 24 pt
   // pill reservation; Android's bar starts at the safe top.
   const topBarY = iphone ? safe.top + 4 : android ? safe.top : Math.max(safe.top, 24) + 4;
   const topBar: MirrorRect = {
-    x: safe.left,
+    x: bar.leading,
     y: topBarY,
-    width: Math.max(0, available),
+    width: barWidth,
     height: topBarHeight,
   };
   // The platform's minimum row for the picture when the keyboard is up
@@ -418,7 +480,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   // remaining items stay on the same 48 pt (44 + 4) grid as the spec's
   // [W-R-60] More and 16 pt margin.
   const slot = (index: number): MirrorRect => ({
-    x: w - safe.right - edgeInset - round - (round + CHROME_GAP) * index,
+    x: w - bar.trailing - edgeInset - round - (round + CHROME_GAP) * index,
     y: topBar.y + (topBarHeight - round) / 2,
     width: round,
     height: round,
@@ -480,6 +542,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       width: Math.max(0, available),
       height: Math.max(0, contentBottom - topFloor),
     },
+    topBarScoped: windowedBar,
   };
 }
 

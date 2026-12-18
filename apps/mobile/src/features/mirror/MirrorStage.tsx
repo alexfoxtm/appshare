@@ -19,6 +19,7 @@ import {
   ActivityIndicator,
   AppState,
   BackHandler,
+  Dimensions,
   findNodeHandle,
   Linking,
   Platform,
@@ -372,6 +373,15 @@ export function MirrorStage(props: {
   const duoPhone = Platform.OS === "ios" && !Platform.isPad && metrics?.hasHinge === true;
   /** An ordinary iPhone: the horizontal Neon grammar, never the Duo rail. */
   const iphone = Platform.OS === "ios" && !Platform.isPad;
+  // iPadOS draws the app in a window (Slide Over, Split View, Stage Manager)
+  // whenever the window is smaller than the screen. Only a window shares the
+  // top edge with the system's window buttons; full screen owns the safe area.
+  const screenSize = Dimensions.get("screen");
+  const windowed =
+    Platform.OS === "ios" &&
+    Platform.isPad &&
+    (Math.min(width, height) < Math.min(screenSize.width, screenSize.height) - 1 ||
+      Math.max(width, height) < Math.max(screenSize.width, screenSize.height) - 1);
   const [splitAtFold, setSplitAtFold] = useState(true);
   const [picker, setPicker] = useState<"screens" | "windows" | null>(null);
   const pickerOpen = picker !== null;
@@ -543,6 +553,7 @@ export function MirrorStage(props: {
     iphone,
     keyboardReservedHeight: keyboardReservedHeight,
     keysOpen,
+    windowed,
     // The stage observer's metrics once it reports, else the window's: the rail must use the safe
     // area and native limits it draws in. deriveMirrorChrome ignores a stale frame size.
     metrics,
@@ -754,7 +765,8 @@ export function MirrorStage(props: {
   // geometry instead of guessing from the bar's right edge: index 0 is More,
   // index 1 is the `?` to its left.
   const roundChromeSize = Platform.OS === "android" ? 48 : 44;
-  const barInset = Platform.OS === "android" ? 12 : 16;
+  // A scoped bar rect already ends at the window's trailing margin.
+  const barInset = railChrome.topBarScoped ? 0 : Platform.OS === "android" ? 12 : 16;
   const chromeGap = 4;
   const topBarTrailing = (index: number): MirrorRect | null =>
     railChrome.topBar === null
@@ -856,11 +868,8 @@ export function MirrorStage(props: {
           hinge: pictureHinge,
         })
       : undefined;
-  // The Duo menu is planned inward of its rail and inside that free area, so
-  // its height is the room on the side it actually uses. Every other grammar
-  // keeps the anchored top-bar card below.
-  // `deriveMirrorMenuRect` plans inward of a right rail. A left rail keeps the
-  // general anchored card, which is clamped between the rail and the safe edge.
+  // The Duo menu is planned inward of its rail: its height is the room on the
+  // side it actually uses. A left rail keeps the general anchored card.
   const duoMenu =
     railChrome.duoRail !== null && railSide === "right"
       ? deriveMirrorMenuRect({
@@ -1961,6 +1970,7 @@ export function MirrorStage(props: {
             ) : railChrome.topBar !== null ? (
               <MirrorTopBar
                 rect={railChrome.topBar}
+                scoped={railChrome.topBarScoped}
                 displayButtonRef={displayRef}
                 helpButtonRef={helpRef}
                 overflowButtonRef={overflowRef}

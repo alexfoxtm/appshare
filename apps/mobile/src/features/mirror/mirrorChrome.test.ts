@@ -17,6 +17,7 @@ import {
   mirrorBarPlacement,
   mirrorChromeDevice,
   mirrorHingeOpening,
+  mirrorTopBarFit,
   restingChromeInput,
   type MirrorChromeInput,
 } from "./mirrorChrome.ts";
@@ -757,6 +758,76 @@ describe("iPhone grammar (Astra review: the horizontal Neon bar in both orientat
   });
 });
 
+describe("windowed iPad session chrome (window buttons on the leading edge only)", () => {
+  const ipad = (
+    window: { width: number; height: number },
+    safeArea: MirrorChromeInput["safeArea"],
+    windowed: boolean,
+  ) => deriveMirrorChrome(base({ platform: "ios", window, safeArea, hinge: null, windowed }));
+
+  test("full screen keeps the plain safe area and its regular row", () => {
+    const safeArea = { top: 24, bottom: 20, left: 0, right: 0 };
+    const chrome = ipad({ width: 1024, height: 1366 }, safeArea, false);
+    expect(chrome.topBar).toEqual({ x: 0, y: 28, width: 1024, height: 52 });
+    expect(chrome.topBarScoped).toBe(false);
+    // Scoping the session bar never moves the picture.
+    expect(chrome.content.x).toBe(safeArea.left);
+  });
+
+  test.each([
+    { name: "Slide Over 320x1366", window: { width: 320, height: 1366 } },
+    { name: "one-third Split View 507x1024", window: { width: 507, height: 1024 } },
+    { name: "wide window 820x1180", window: { width: 820, height: 1180 } },
+  ])("$name: 64 pt leading, 12 pt trailing, never both sides", ({ window }) => {
+    const chrome = ipad(window, { top: 24, bottom: 20, left: 0, right: 0 }, true);
+    expect(chrome.topBarScoped).toBe(true);
+    expect(chrome.topBar!.x).toBe(64);
+    expect(chrome.topBar!.x + chrome.topBar!.width).toBe(window.width - 12);
+    expect(chrome.topBar!.width).toBe(window.width - 64 - 12);
+  });
+
+  test("a short window folds Keyboard into the bar and keeps it inside the trailing edge", () => {
+    const window = { width: 700, height: 430 };
+    const chrome = ipad(window, { top: 0, bottom: 8, left: 0, right: 0 }, true);
+    expect(chrome.keyboardInTopBar).toBe(true);
+    const button = chrome.keyboardButton!;
+    expect(button.x).toBeGreaterThanOrEqual(chrome.topBar!.x);
+    expect(button.x + button.width).toBeLessThanOrEqual(chrome.topBar!.x + chrome.topBar!.width);
+    expect(chrome.topBar!.x + chrome.topBar!.width).toBe(window.width - 12);
+  });
+});
+
+describe("session pill metrics: compact when the regular row does not fit", () => {
+  const pill = (width: number, roundTargets = 4, inset = 0) =>
+    mirrorTopBarFit({
+      width,
+      roundTargets,
+      round: 44,
+      inset,
+      pillFixed: 68,
+      gap: 4,
+      nameMin: 64,
+    });
+
+  test("a roomy bar draws the name at regular metrics", () => {
+    expect(pill(390, 4, 16)).toEqual({ nameRoom: 94, nameVisible: true, compact: false });
+  });
+
+  test("a narrow bar switches to compact metrics", () => {
+    expect(pill(350, 4, 16)).toEqual({ nameRoom: 54, nameVisible: false, compact: true });
+    // The scoped window row adds no second inset: the rect is already inside.
+    expect(pill(350, 4, 0)).toEqual({ nameRoom: 86, nameVisible: true, compact: false });
+    expect(pill(244, 4, 0).compact).toBe(true);
+  });
+
+  test("each round target takes its width and one gap back from the pill", () => {
+    const roomy = pill(390, 4, 16);
+    const crowded = pill(390, 5, 16);
+    expect(crowded.nameRoom).toBe(roomy.nameRoom - 48);
+    expect(crowded.compact).toBe(true);
+  });
+});
+
 describe("Duo rail slots (Astra review: Direct Touch, Help, More; Keyboard stays)", () => {
   const window = { width: 1350, height: 900 };
   const safeArea = { top: 32, bottom: 20, left: 0, right: 0 };
@@ -899,7 +970,7 @@ describe("Duo right band (one width, native bar limits)", () => {
           hasHinge: true,
           horizontalSizeClass: "regular",
           verticalBarEdge: "right",
-          ...(metrics ?? {}),
+          ...metrics,
         },
       }),
     );
