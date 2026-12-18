@@ -2,7 +2,7 @@
 
 Watch the Mac's shared screen from your phone. The controls live in reserved bands around the picture — never on top of it — so the Mac's screen stays fully visible inside its frame.
 
-When the controls sit in the top bar, they tuck away after a few seconds without use and the picture takes the whole screen. A round handle at the top-left brings them back; it stays put so the interface is never out of reach. The side bar on a folding iPhone never tucks away.
+When the controls sit in the top bar, they tuck away after a few seconds without use and the picture takes the whole screen. A round handle at the top-left brings them back; it stays put so the interface is never out of reach. The side bar on a folding iPhone tucks away the same way, and the handle at its top corner brings it back.
 
 When a share starts, the picture fills the frame if that crops only a sliver of the Mac's screen, and fits it whole otherwise. Folding or unfolding the phone, or resizing the window enough to change its layout, makes that choice again for the new frame.
 
@@ -38,7 +38,7 @@ One anchored panel, never a centered dialog. Every row shows its current value; 
 
 ## Side bar on a folding iPhone
 
-On a folding iPhone where the system puts its bars on the side, the controls live in that system bar instead of a top bar, and the picture takes the rest of the screen. **×** (Disconnect) sits at the top; below it come the **display**, the **keyboard**, the **input mode** toggle, the **microphone** where offered, **?** and **⋯**. When the bar runs short, the system moves the items that don't fit, help first, into its own overflow at the bottom. There are no corner buttons here: the keyboard lives in the bar.
+On a folding iPhone where the system puts its bars on the side, the controls live in that system bar instead of a top bar, and the picture takes the rest of the screen. **×** (Disconnect) sits at the top; below it come the **display**, the **keyboard**, the **input mode** toggle, the **microphone** where offered, **?** and **⋯**. When the bar runs short, the system moves the items that don't fit, help first, into its own overflow at the bottom. There are no corner buttons here: the keyboard lives in the bar. After a few seconds without use the bar tucks away too; the round handle at its top corner brings it back.
 
 ## Status notices
 
