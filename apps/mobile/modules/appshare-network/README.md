@@ -137,8 +137,9 @@ native scanner passes a parsed `EmbeddedPairLink` straight into
 `scanAndPair` resolves with `pairing-unavailable` before camera or UI access.
 With the flag enabled but no usable camera description, it resolves with
 `camera-unconfigured`. The Add Mac home sheet also accepts the Mac's 6-digit
-code: `PairingPAKE` proves the code without making it a key, and the six-digit
-comparison plus Trust on the Mac still decide. The network scanner stays QR-only.
+code after a nearby Mac is chosen, beside Scan Mac QR: `PairingPAKE` proves the
+code without making it a key, and the six-digit comparison plus Trust on the Mac
+still decide. The network scanner stays QR-only.
 
 One serialized ownership boundary: every store read-modify-write (verified
 save, forget, reset, load) and every UI-success publication runs on one

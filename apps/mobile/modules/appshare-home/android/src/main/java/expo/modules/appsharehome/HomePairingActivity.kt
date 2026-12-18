@@ -6,12 +6,17 @@ import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.text.Editable
+import android.text.InputFilter
+import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -188,18 +193,7 @@ class HomePairingActivity : ComponentActivity() {
             panel.addView(button(names[index] + " · " + copy("unverified")) {
               if (selected == null && current() && service.isCurrent && service in browser.services()) {
                 selected = service
-                val code = presentation?.code
-                if (code != null) {
-                  startCode(code)
-                } else {
-                  heading("scan")
-                  text(copy("permission"))
-                  panel.addView(button(copy("scan")) {
-                    if (current() && awaiting == null && camera == null && transaction == null) {
-                      if (allowed(Manifest.permission.CAMERA)) capture() else ask(Manifest.permission.CAMERA)
-                    }
-                  })
-                }
+                showPairingOptions()
               }
             })
           }
@@ -207,6 +201,37 @@ class HomePairingActivity : ComponentActivity() {
         delay(350)
       }
     }
+  }
+
+  /** After a Mac is chosen: scan its QR, or type the 6 digits. Both stay visible. */
+  private fun showPairingOptions() {
+    heading("scan")
+    text(copy("permission"))
+    panel.addView(button(copy("scan")) {
+      if (current() && awaiting == null && camera == null && transaction == null) {
+        if (allowed(Manifest.permission.CAMERA)) capture() else ask(Manifest.permission.CAMERA)
+      }
+    })
+    val field = EditText(this).apply {
+      hint = copy("code")
+      contentDescription = copy("code")
+      inputType = InputType.TYPE_CLASS_NUMBER
+      filters = arrayOf(InputFilter.LengthFilter(6))
+      minHeight = dp(48)
+    }
+    val action = button(copy("codeSubmit")) {
+      val digits = field.text.toString()
+      if (digits.matches(Regex("\\d{6}")) && current() && transaction == null) startCode(digits)
+    }.apply { isEnabled = false }
+    field.addTextChangedListener(object : TextWatcher {
+      override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+      override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+      override fun afterTextChanged(s: Editable?) {
+        action.isEnabled = s != null && s.length == 6 && s.all(Char::isDigit)
+      }
+    })
+    panel.addView(field)
+    panel.addView(action)
   }
 
   private fun capture() {

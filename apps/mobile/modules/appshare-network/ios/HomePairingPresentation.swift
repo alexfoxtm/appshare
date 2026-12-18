@@ -7,8 +7,6 @@ struct HomeRequest {
     let tag: Int
     let id, mount: String
     let copy: [String: String]
-    /// The 6 digits typed instead of scanning the Mac's QR code.
-    let code: String?
     let lifetime = LANRouteLifetime()
 
     static var available: Bool {
@@ -28,25 +26,22 @@ struct HomeRequest {
                 (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
             }
         }
-        guard Set(raw.keys).isSubset(of: ["anchorTag", "mountToken", "requestId", "copy", "code"]),
+        guard Set(raw.keys).isSubset(of: ["anchorTag", "mountToken", "requestId", "copy"]),
               let tag = AppSharePairingOptions.parse(raw)?.anchorTag,
               let id = raw["requestId"] as? String, token(id),
               let mount = raw["mountToken"] as? String, token(mount),
               let copy = raw["copy"] as? [String: String],
               Set(copy.keys) == ["choose", "unverified", "scan", "cancel", "permission",
-                                 "compare", "accept", "decline", "waiting", "discovering", "unconfirmed"],
+                                 "compare", "accept", "decline", "waiting", "discovering", "unconfirmed",
+                                 "code", "codeSubmit"],
               copy.values.allSatisfy({ $0.utf16.count <= 256 &&
                   !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                   $0.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil })
-        else { return nil }
-        let code = raw["code"] as? String
-        guard code == nil || (code!.count == 6 && code!.allSatisfy { $0.isASCII && $0.isNumber })
         else { return nil }
         self.tag = tag
         self.id = id
         self.mount = mount
         self.copy = copy
-        self.code = code
     }
 }
 
@@ -92,6 +87,8 @@ final class HomePresentation: NSObject, ObservableObject {
     @Published private(set) var phase = Phase.choosing
     @Published private(set) var choices = [LANEnrollmentLease]()
     @Published private(set) var selected: LANEnrollmentLease?
+    /// The 6 digits typed on the chooser, kept across discovery updates.
+    @Published var typedCode = ""
     private let request: HomeRequest
     private weak var window: UIWindow?
     private weak var scene: UIWindowScene?
@@ -197,7 +194,13 @@ final class HomePresentation: NSObject, ObservableObject {
             }
         }
         if unwatchLease == nil { fail("route-lost") }
-        if let code = request.code { startCode(code) }
+    }
+
+    func submitCode() {
+        guard case .choosing = phase, active, selected != nil,
+              typedCode.count == 6, typedCode.allSatisfy({ $0.isASCII && $0.isNumber })
+        else { return }
+        startCode(typedCode)
     }
 
     /// The typed code: the chosen Mac, then the code, then the comparison.
@@ -331,6 +334,12 @@ private struct HomeSheet: View {
         return String(all.prefix(3)) + " " + String(all.suffix(3))
     }
 
+    private var code: Binding<String> {
+        Binding(get: { model.typedCode }, set: {
+            model.typedCode = String($0.filter { $0.isASCII && $0.isNumber }.prefix(6))
+        })
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
@@ -366,6 +375,19 @@ private struct HomeSheet: View {
                             Button(action: model.scan) {
                                 Text(model.text("scan")).frame(maxWidth: .infinity, minHeight: 48)
                             }.buttonStyle(.borderedProminent)
+                            HStack(spacing: 12) {
+                                TextField(model.text("code"), text: code)
+                                    .keyboardType(.numberPad)
+                                    .textContentType(.oneTimeCode)
+                                    .textFieldStyle(.roundedBorder)
+                                    .accessibilityLabel(model.text("code"))
+                                    .frame(minHeight: 44)
+                                Button(action: model.submitCode) {
+                                    Text(model.text("codeSubmit"))
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(model.typedCode.count != 6)
+                            }
                         }
                     case .permission: Text(model.text("permission"))
                     case .scanning:

@@ -114,7 +114,8 @@ final class HomeExchange: @unchecked Sendable {
                 self.current && PairingClock.now() < deadline
             }
             enqueue(.prepared(deviceDigest: identity.fingerprint))
-        } catch HomePairingStore.Fault.locked { failure = "locked"; enqueue(.failed) }
+        } catch HomePairingStore.Fault.continuity { failure = "re-pair-required"; enqueue(.failed) }
+        catch HomePairingStore.Fault.locked { failure = "locked"; enqueue(.failed) }
         catch { failure = "unavailable"; enqueue(.failed) }
     }
 

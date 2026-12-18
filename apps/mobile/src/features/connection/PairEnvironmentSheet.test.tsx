@@ -182,21 +182,6 @@ vi.mock("../../components/ui/AppText", async () => {
   return {
     AppText: (props: { readonly children?: ReactNode }) =>
       React.createElement("span", null, props.children),
-    AppTextInput: (props: {
-      readonly value?: string;
-      readonly onChangeText?: (text: string) => void;
-      readonly accessibilityLabel?: string;
-      readonly maxLength?: number;
-      readonly editable?: boolean;
-    }) =>
-      React.createElement("input", {
-        "aria-label": props.accessibilityLabel,
-        value: props.value,
-        maxLength: props.maxLength,
-        disabled: props.editable === false,
-        onChange: (event: { readonly target: { readonly value: string } }) =>
-          props.onChangeText?.(event.target.value),
-      }),
   };
 });
 
@@ -498,6 +483,8 @@ it("starts only the native local chooser on Find and retires its exact request o
     "accept",
     "cancel",
     "choose",
+    "code",
+    "codeSubmit",
     "compare",
     "decline",
     "discovering",
@@ -561,26 +548,7 @@ discoveryTest("keeps nearby discovery inside the Add Mac flow as unverified info
       sheet.container.querySelectorAll("[data-scroll] button"),
       (button) => button.textContent,
     ),
-  ).toEqual(["Find nearby Macs", "Pair with Code"]);
-});
-
-it("offers the 6-digit code beside the Wi-Fi route and submits it with the request", async () => {
-  harness.local = true;
-  harness.anchorTag = 42;
-  harness.present.mockResolvedValueOnce({ status: "cancelled" });
-  using sheet = setup();
-  const input = sheet.container.querySelector<HTMLInputElement>('input[aria-label="6-digit code"]');
-  expect(input).not.toBeNull();
-  expect(sheet.button("Pair with Code")?.disabled).toBe(true);
-  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-  await act(async () => {
-    set.call(input, "123456");
-    input!.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  expect(sheet.button("Pair with Code")?.disabled).toBe(false);
-  await sheet.press("Pair with Code");
-  expect(harness.present).toHaveBeenCalledOnce();
-  expect(harness.present.mock.calls[0]![0]).toMatchObject({ code: "123456" });
+  ).toEqual(["Find nearby Macs"]);
 });
 
 it("keeps Scan Mac QR as its own scanner path", async () => {
@@ -961,6 +929,8 @@ it("accepts exactly the bridge copy contract and refuses an unrecognized key", a
     waiting: "Waiting",
     discovering: "Discovering",
     unconfirmed: "Unconfirmed",
+    code: "6-digit code",
+    codeSubmit: "Pair with Code",
   };
   const request = { anchorTag: 42, mountToken: "mount", requestId: "request" };
   await expect(home.presentHomePairing({ ...request, copy })).resolves.toEqual({

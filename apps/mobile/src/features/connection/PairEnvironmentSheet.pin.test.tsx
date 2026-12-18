@@ -176,21 +176,6 @@ vi.mock("../../components/ui/AppText", async () => {
         },
         props.children,
       ),
-    AppTextInput: (props: {
-      readonly value?: string;
-      readonly onChangeText?: (text: string) => void;
-      readonly accessibilityLabel?: string;
-      readonly maxLength?: number;
-      readonly editable?: boolean;
-    }) =>
-      React.createElement("input", {
-        "aria-label": props.accessibilityLabel,
-        value: props.value,
-        maxLength: props.maxLength,
-        disabled: props.editable === false,
-        onChange: (event: { readonly target: { readonly value: string } }) =>
-          props.onChangeText?.(event.target.value),
-      }),
   };
 });
 

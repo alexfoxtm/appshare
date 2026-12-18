@@ -43,7 +43,6 @@ import {
 import { m } from "../../i18n/messages";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { createApprovalPromptQueue } from "./approvalPromptQueue";
-import { ConnectionFormField } from "./ConnectionFormField";
 import { ConnectionScrollView } from "./ConnectionScrollView";
 import { HomeDiscoverySection } from "./HomeDiscoverySection";
 import { PairingAnchor, isPairingAnchorTag, newMountToken } from "./PairingAnchor";
@@ -72,8 +71,6 @@ type PairingRoute = "local" | "network";
 type PairingPrompt = {
   readonly pairingLinkId: string;
   readonly route: PairingRoute;
-  /** The 6-digit code the person typed, for the local route. */
-  readonly code?: string;
 };
 
 /** The native attempt this sheet currently owns; none once it settles or the sheet retires. */
@@ -156,9 +153,9 @@ function PairingError({
 }
 
 /**
- * Pairs this app with a Mac through the native scan screen. There is no text
- * ingress: the QR payload, the comparison digits and the answer stay native,
- * and JS only passes safe copy out and reads the canonical envelope in.
+ * Pairs this app with a Mac through the native chooser. The QR payload, the
+ * 6-digit entry, the comparison digits and the answer stay native, and JS only
+ * passes safe copy out and reads the canonical envelope in.
  */
 export function PairEnvironmentSheet(props: {
   readonly onClose: () => void;
@@ -186,8 +183,6 @@ export function PairEnvironmentSheet(props: {
   const currentTag = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const [anchorTag, setAnchorTag] = useState<number | null>(null);
-  const [code, setCode] = useState("");
-  const codeReady = /^\d{6}$/.test(code);
   const [closing, setClosing] = useState(false);
   const [pending, setPending] = useState<PairingRoute | null>(null);
   const scanning = pending !== null;
@@ -335,7 +330,7 @@ export function PairEnvironmentSheet(props: {
     beginClose();
   };
 
-  const find = async (requestId: string, typedCode?: string) => {
+  const find = async (requestId: string) => {
     if (
       !mountedRef.current ||
       !navigation.isFocused() ||
@@ -359,14 +354,10 @@ export function PairEnvironmentSheet(props: {
       waiting: gt`Waiting for Mac`,
       discovering: gt`Looking for Macs on your local network… Open Pair Device on your Mac.`,
       unconfirmed: gt`Pairing wasn’t confirmed here. Check Devices on your Mac and remove this device before trying a new code.`,
+      code: gt`6-digit code`,
+      codeSubmit: gt`Pair with Code`,
     };
-    const result = await home.presentHomePairing({
-      anchorTag,
-      mountToken,
-      requestId,
-      copy,
-      ...(typedCode === undefined ? {} : { code: typedCode }),
-    });
+    const result = await home.presentHomePairing({ anchorTag, mountToken, requestId, copy });
     if (!mountedRef.current || request.current?.id !== requestId) return;
     if (result.status === "saved") {
       request.current = null;
@@ -567,15 +558,13 @@ export function PairEnvironmentSheet(props: {
         answer("done");
       };
       const run =
-        prompt.route === "local"
-          ? find(prompt.pairingLinkId, prompt.code)
-          : scan(prompt.pairingLinkId);
+        prompt.route === "local" ? find(prompt.pairingLinkId) : scan(prompt.pairingLinkId);
       // A rejection settles like a failure; the queue is answered exactly once.
       void run.then(settle, settle);
     };
   });
 
-  const offer = (route: PairingRoute, typedCode?: string) => {
+  const offer = (route: PairingRoute) => {
     if (
       !mountedRef.current ||
       !navigation.isFocused() ||
@@ -588,13 +577,7 @@ export function PairEnvironmentSheet(props: {
     if (route === "local" ? !local || anchorTag === null : !scanAvailable || anchorTag === null) {
       return;
     }
-    queue.offer([
-      {
-        pairingLinkId: newMountToken(),
-        route,
-        ...(typedCode === undefined ? {} : { code: typedCode }),
-      },
-    ]);
+    queue.offer([{ pairingLinkId: newMountToken(), route }]);
   };
 
   const showNetworkHelp =
@@ -662,27 +645,6 @@ export function PairEnvironmentSheet(props: {
                 >
                   <Text className="text-center font-t3-medium text-primary-foreground">{gt`Find nearby Macs`}</Text>
                 </Pressable>
-                <ConnectionFormField
-                  label={gt`6-digit code`}
-                  value={code}
-                  onChangeText={(text) => setCode(text.replace(/\D/g, "").slice(0, 6))}
-                  keyboardType="number-pad"
-                  textContentType="oneTimeCode"
-                  autoComplete="one-time-code"
-                  maxLength={6}
-                  returnKeyType="done"
-                  editable={!pathToggleDisabled}
-                  onSubmitEditing={() => {
-                    if (codeReady) offer("local", code);
-                  }}
-                />
-                <Button
-                  label={gt`Pair with Code`}
-                  tone="secondary"
-                  fullWidth
-                  disabled={!codeReady || pathToggleDisabled}
-                  onPress={() => offer("local", code)}
-                />
               </>
             )}
             {error ? <PairingError error={error} pendingRef={pendingAnnouncement} /> : null}
