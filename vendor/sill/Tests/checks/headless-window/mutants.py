@@ -151,6 +151,14 @@ MUTANTS = [
      "            screenRecording: captureAllowed(),\n",
      "            screenRecording: CGPreflightScreenCaptureAccess(),\n",
      "Sources/SillHost/StreamCoordinator.swift"),
+    ("the headless placement's prepare trusts the raw preflight",
+     "                                                screenRecordingAllowed: captureAllowed())",
+     "                                                screenRecordingAllowed: CGPreflightScreenCaptureAccess())",
+     "Sources/SillHost/StreamCoordinator.swift"),
+    ("the stage guards on the raw preflight again",
+     "        guard screenRecordingAllowed else { throw Failure.screenRecordingOff }",
+     "        guard CGPreflightScreenCaptureAccess() else { throw Failure.screenRecordingOff }",
+     "Sources/SillHost/VirtualStage.swift"),
 ]
 
 def write_tree(sources):
