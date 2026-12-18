@@ -6,6 +6,7 @@
  */
 
 import { MIRROR_DOCKED_TOP_PAD } from "./mirrorCapsuleMetrics.ts";
+import { resolvedKeyboardTop } from "./mirrorInsets.ts";
 import { bookControlsSide, type MirrorHinge, type MirrorRect } from "./mirrorLayout.ts";
 import {
   DUO_RAIL_BUTTON_SIZE,
@@ -405,7 +406,11 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   }
   const android = input.platform === "android";
   const keyboard = clampNonNegative(input.keyboardReservedHeight);
-  const keyboardTop = h - Math.max(keyboard, safe.bottom);
+  const keyboardTop = resolvedKeyboardTop({
+    windowHeight: h,
+    safeArea: safe,
+    keyboardHeight: keyboard,
+  });
   // The Duo's controls live in the side bar only while the system has one, the
   // hinge is open and the surface is sideways. Every other form keeps the
   // horizontal strip, so the Duo reads exactly like the phone or tablet it is
@@ -722,7 +727,7 @@ function deriveGalaxyFoldChrome(
   const safe = input.safeArea;
   const keyboard = clampNonNegative(input.keyboardReservedHeight);
   const right = w - safe.right;
-  const floor = Math.min(h - safe.bottom, h - keyboard);
+  const floor = resolvedKeyboardTop({ windowHeight: h, safeArea: safe, keyboardHeight: keyboard });
   if (hinge.orientation === "horizontal") {
     const creaseTop = hinge.rect.y - HINGE_CLEARANCE;
     const creaseBottom = hinge.rect.y + hinge.rect.height + HINGE_CLEARANCE;

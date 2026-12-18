@@ -6,6 +6,7 @@
  */
 
 import { MOBILE_MIRROR_DECK } from "../../lib/designTokens";
+import { resolvedKeyboardTop } from "./mirrorInsets.ts";
 
 export type MirrorRect = {
   readonly x: number;
@@ -610,10 +611,11 @@ export function derivePopoverSlot(input: {
   const safeTop = safeArea.top;
   // The card never grows behind the keyboard, so the effective bottom is the
   // higher of the safe area and the keyboard's top edge.
-  const safeBottom = Math.min(
-    size.height - safeArea.bottom,
-    size.height - Math.max(0, input.keyboardHeight ?? 0),
-  );
+  const safeBottom = resolvedKeyboardTop({
+    windowHeight: size.height,
+    safeArea,
+    keyboardHeight: Math.max(0, input.keyboardHeight ?? 0),
+  });
   const deck = input.inputDeck ?? null;
   // The caller's bounds may be stale (an old rail position or the full safe
   // area); the card must always fit the actual IME-safe rect as well.
@@ -792,10 +794,11 @@ export function deriveRailPickerBounds(input: {
   const width = clampNonNegative(right - left);
   const top = clampNonNegative(safe.top);
   // The keyboard covers the bottom inset while it is up, never both.
-  const bottom = Math.min(
-    h - clampNonNegative(safe.bottom),
-    h - clampNonNegative(input.keyboardHeight),
-  );
+  const bottom = resolvedKeyboardTop({
+    windowHeight: h,
+    safeArea: safe,
+    keyboardHeight: clampNonNegative(input.keyboardHeight),
+  });
   const creaseTop = hinge.rect.y - MIRROR_HINGE_CLEARANCE;
   const creaseBottom = hinge.rect.y + hinge.rect.height + MIRROR_HINGE_CLEARANCE;
   const upper: MirrorRect = {
