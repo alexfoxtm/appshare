@@ -1,6 +1,6 @@
 /**
- * Settings pages on the iPhone Duo: no system header, the title as a plain
- * heading, Back and the page's search on the right-edge rail.
+ * Settings pages keep the system header on the iPhone Duo as everywhere else:
+ * UIKit stands its bar on the edge, and the page draws no rail of its own.
  */
 
 import { act, type ReactNode } from "react";
@@ -180,184 +180,22 @@ async function render(node: ReactNode) {
   };
 }
 
-test("on the Duo the page has a heading and the rail, never the system header", async () => {
-  const ui = await render(
-    <SettingsScreen title="Appearance">
-      <p>Body</p>
-    </SettingsScreen>,
-  );
-  try {
-    if (isAndroid) {
-      // The Duo is an iPhone; Android keeps its header.
-      expect(ui.container.querySelector("[data-appbar]")).not.toBeNull();
-      expect(ui.rail()).toBeNull();
-      return;
-    }
-    expect(ui.container.querySelector("[data-appbar]")).toBeNull();
-    const heading = ui.container.querySelector("h1")!;
-    expect(heading.textContent).toBe("Appearance");
-    // Dynamic Type: the heading has no one-line cap and no fixed line height,
-    // so it wraps and the bar grows instead of clipping at AX sizes.
-    expect(heading.getAttribute("data-number-of-lines")).toBeNull();
-    const headingStyle = JSON.parse(heading.getAttribute("data-style") ?? "null");
-    expect(headingStyle.lineHeight).toBeUndefined();
-    expect(headingStyle.minHeight).toBe(48);
-    // One right reservation: the rail band, not a second safe-area padding.
-    expect((heading.parentElement as HTMLElement).style.marginRight).toBe("56px");
-    expect(
-      (ui.container.querySelector("main")!.parentElement as HTMLElement).style.marginRight,
-    ).toBe("56px");
-    const labels = [...ui.rail()!.querySelectorAll("button")].map((b) =>
-      b.getAttribute("aria-label"),
+test("every page keeps its system header, the Duo included, with no rail of its own", async () => {
+  for (const hinge of [true, false]) {
+    env.hinge = hinge;
+    const ui = await render(
+      <SettingsScreen title="Appearance">
+        <p>Body</p>
+      </SettingsScreen>,
     );
-    expect(labels).toEqual(["Back"]);
-    act(() => ui.button("Back")!.click());
-    expect(env.back).toHaveBeenCalledTimes(1);
-    expect(ui.container.querySelector("main")!.textContent).toBe("Body");
-  } finally {
-    await ui.dispose();
-  }
-});
-
-test("a searchable page puts Search on the rail and opens the field under the heading", async () => {
-  if (isAndroid) return;
-  const onChangeText = vi.fn();
-  const page = (value: string) => (
-    <SettingsScreen
-      title="Open source licenses"
-      search={{
-        value,
-        onChangeText,
-        placeholder: "Search packages",
-        accessibilityLabel: "Search open-source licenses",
-        clearAccessibilityLabel: "Clear package search",
-      }}
-    >
-      <p>List</p>
-    </SettingsScreen>
-  );
-  const ui = await render(page(""));
-  try {
-    expect(ui.container.querySelector("input")).toBeNull();
-    await act(async () => ui.button("Search open-source licenses")!.click());
-    expect(
-      ui.container.querySelector('input[aria-label="Search open-source licenses"]'),
-    ).not.toBeNull();
-    env.keyboard.isVisible = true;
-    await ui.rerender(page("effect"));
-    const rail = ui.rail()!;
-    const clear = ui.button("Clear package search")!;
-    expect(clear.closest("[data-scroll]")).not.toBeNull();
-    expect([clear.dataset.width, clear.dataset.height]).toEqual(["44", "44"]);
-    expect([rail.style.top, rail.style.left, rail.style.height]).toEqual(["0px", "337px", "375px"]);
-    // The 1 pt glass border is inside the panel. Clear must scroll fully above the keyboard.
-    const height = 375;
-    const top = 1 + Number.parseFloat(rail.style.paddingTop);
-    const bottom = height - 1 - Number.parseFloat(rail.style.paddingBottom);
-    expect(top).toBe(32);
-    expect(bottom).toBe(height - env.keyboard.height);
-    expect(bottom - top).toBeGreaterThanOrEqual(Number(clear.dataset.height));
-    env.keyboard.isVisible = false;
-    await ui.rerender(page("effect"));
-    expect(ui.rail()!.style.paddingBottom).toBe("19px");
-    // Closing the field clears the query.
-    await act(async () => ui.button("Clear package search")!.click());
-    expect(onChangeText).toHaveBeenLastCalledWith("");
-    expect(ui.container.querySelector("input")).toBeNull();
-  } finally {
-    await ui.dispose();
-  }
-});
-
-test("the Duo content and rail resolve the same keyboard viewport", async () => {
-  if (isAndroid) return;
-  // An occlusion over the band leaves it usable without the keyboard; with the
-  // keyboard up the rail relocates, so the content must reserve the moved panel.
-  env.region = true;
-  const page = (value: string) => (
-    <SettingsScreen
-      title="Open source licenses"
-      search={{ value, onChangeText: () => {}, placeholder: "Search packages" }}
-    >
-      <p>List</p>
-    </SettingsScreen>
-  );
-  const ui = await render(page(""));
-  try {
-    await act(async () => ui.button("Search packages")!.click());
-    const reservation = () =>
-      (ui.container.querySelector("h1")!.parentElement as HTMLElement).style.marginRight;
-    expect(reservation()).toBe("56px");
-    env.keyboard.isVisible = true;
-    await ui.rerender(page(""));
-    expect(ui.rail()!.style.left).toBe("281px");
-    expect(reservation()).toBe("112px");
-    env.keyboard.isVisible = false;
-    await ui.rerender(page(""));
-    expect(reservation()).toBe("56px");
-  } finally {
-    await ui.dispose();
-  }
-});
-
-test("the Duo rail is one flush 56 pt column with the spec's rects, actions in order", async () => {
-  if (isAndroid) return;
-  const onRefresh = vi.fn();
-  const ui = await render(
-    <SettingsScreen
-      title="Appearance"
-      search={{ value: "", onChangeText: () => {}, placeholder: "Search" }}
-      actions={[{ accessibilityLabel: "Save", icon: "checkmark", onPress: () => {} }]}
-      refresh={{ accessibilityLabel: "Refresh", onPress: onRefresh }}
-      trailing={<button aria-label="Trailing" />}
-    >
-      <p>Body</p>
-    </SettingsScreen>,
-  );
-  try {
-    const rail = ui.rail()!;
-    expect(rail.style.position).toBe("absolute");
-    expect(rail.style.top).toBe("0px");
-    expect(rail.style.left).toBe("337px");
-    expect(rail.style.height).toBe("375px");
-    expect(rail.style.width).toBe("56px");
-    expect(rail.style.borderRadius).toBe("0px");
-    expect(rail.style.paddingTop).toBe("31px");
-    expect(rail.style.paddingBottom).toBe("19px");
-    expect(rail.style.paddingRight).toBe("0px");
-    const buttons = [...rail.querySelectorAll("button")];
-    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
-      "Back",
-      "Search",
-      "Save",
-      "Refresh",
-      "Trailing",
-    ]);
-    for (const button of buttons.slice(0, 4)) {
-      expect([button.dataset.width, button.dataset.height]).toEqual(["44", "44"]);
+    try {
+      expect(
+        ui.container.querySelector('[data-appbar="Appearance"]'),
+        `hinge=${hinge}`,
+      ).not.toBeNull();
+      expect(ui.rail(), `hinge=${hinge}`).toBeNull();
+    } finally {
+      await ui.dispose();
     }
-    const divider = [...rail.querySelectorAll<HTMLElement>("div")].find(
-      (element) => element.style.height === "1px",
-    )!;
-    expect(divider.style.width).toBe("24px");
-    act(() => ui.button("Refresh")!.click());
-    expect(onRefresh).toHaveBeenCalledTimes(1);
-  } finally {
-    await ui.dispose();
-  }
-});
-
-test("off the Duo the page keeps its system header", async () => {
-  env.hinge = false;
-  const ui = await render(
-    <SettingsScreen title="Appearance">
-      <p>Body</p>
-    </SettingsScreen>,
-  );
-  try {
-    expect(ui.container.querySelector('[data-appbar="Appearance"]')).not.toBeNull();
-    expect(ui.rail()).toBeNull();
-  } finally {
-    await ui.dispose();
   }
 });

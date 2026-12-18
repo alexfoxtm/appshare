@@ -119,6 +119,7 @@ import {
   type MicrophoneState,
 } from "./MicrophoneControl.ts";
 import { MirrorOverflowMenu, type MirrorMenuPage } from "./MirrorOverflowMenu";
+import { MirrorOverflowSurface } from "./MirrorOverflowSurface";
 import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
 import { MirrorSpacesRow } from "./MirrorSpacesRow";
 import {
@@ -171,6 +172,8 @@ import { useMirrorImmersiveStatusBar, useMirrorInsetHold } from "./useMirrorImme
 const MIRROR_MENU_IME_RECOVERY_MS = 500;
 /** One item of the system's vertical bar, for anchoring a card beside it. */
 const BAR_SLOT = 44;
+/** The widest the More sheet lays its choice rows out for. */
+const MIRROR_SHEET_WIDTH = 540;
 
 function useScreenReaderEnabled() {
   const [enabled, setEnabled] = useState<boolean | null>(null);
@@ -752,8 +755,9 @@ export function MirrorStage(props: {
   const railChrome = chromeTucked
     ? deriveMirrorChrome({ ...chromeInput, tucked: true })
     : reservedChrome;
-  // The system bar folds items into its own overflow; it never drops Help.
-  const helpButtonVisible = railChrome.vertical || railChrome.topBarHelp;
+  // Beside the system's vertical bar, More is a system sheet and Help is one of its rows.
+  const overflowSheet = Platform.OS === "ios" && railChrome.vertical;
+  const helpButtonVisible = railChrome.topBarHelp;
   const inputButtonVisible = railChrome.topBarInput;
   /**
    * Drop the IME through the live grant, resolving with the failure line when
@@ -987,6 +991,7 @@ export function MirrorStage(props: {
   // focus to More. A successful resize keeps the page.
   const menuCramped =
     overflowOpen &&
+    !overflowSheet &&
     (duoMenu !== null ? duoMenu.cramped : overflowRect.height < MIRROR_MENU_MIN_HEIGHT);
   // The continuous cramped interval owns the one recovery deadline. An effect
   // run can end without ending the interval: geometry jitter, a page change or
@@ -1136,7 +1141,7 @@ export function MirrorStage(props: {
       ? mirrorFillBounds({
           picture,
           window: { width, height },
-          rail: chrome.sideBar,
+          rail: chrome.vertical ? null : chrome.sideBar,
           hinge: pictureHinge,
         })
       : (chrome.fold?.glass ?? undefined);
@@ -2079,7 +2084,6 @@ export function MirrorStage(props: {
           displayDisabled={displayDisabled}
           onOpenDisplay={onOpenDisplay}
           onDisconnect={disconnectFromExit}
-          onHelp={() => openHelp("help")}
           onOverflow={openOverflow}
           keyboard={railKeyboard}
           inputMode={inputModeControl ?? null}
@@ -2217,11 +2221,24 @@ export function MirrorStage(props: {
         ) : null}
 
         {overflowOpen ? (
-          <>
-            {/* Sighted taps dismiss one level; Back pops the same way. */}
-            <MirrorDismissLayer testID="mirror-menu-scrim" onDismiss={dismissOverflow} />
+          <MirrorOverflowSurface
+            sheet={overflowSheet}
+            title={gt`More options`}
+            onDismiss={dismissOverflow}
+            onClose={() => setOverflowOpen(false)}
+          >
             <MirrorOverflowMenu
-              rect={overflowRect}
+              presentation={overflowSheet ? "sheet" : "panel"}
+              rect={
+                overflowSheet
+                  ? {
+                      x: 0,
+                      y: 0,
+                      width: Math.min(MIRROR_SHEET_WIDTH, width - insets.left - insets.right),
+                      height,
+                    }
+                  : overflowRect
+              }
               fontScale={fontScale}
               page={menuPage}
               onPage={setMenuPage}
@@ -2369,7 +2386,7 @@ export function MirrorStage(props: {
               }
               help={helpButtonVisible ? null : () => openHelp("more")}
             />
-          </>
+          </MirrorOverflowSurface>
         ) : null}
 
         {livePictureInForeground && update !== null ? (

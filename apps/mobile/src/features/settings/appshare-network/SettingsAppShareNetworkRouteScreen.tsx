@@ -11,7 +11,6 @@ import { AppActivityIndicator } from "../../../components/ui/AppActivityIndicato
 import { AppText as Text } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
 import { confirm } from "../../../components/ui/Dialog";
-import { useDuoEdgeRail } from "../../../components/ui/DuoEdgeRail";
 import { ListRowLayout } from "../../../components/ui/ListRowLayout";
 import { RowPressable } from "../../../components/ui/RowPressable";
 import { ScreenScrollView as ScrollView } from "../../../components/ui/ScreenScrollView";
@@ -230,12 +229,7 @@ export function SettingsAppShareNetworkRouteScreen({
   navigation?: NativeStackNavigationProp<RootStackParamList, "SettingsAppShareNetwork">;
 }) {
   const gt = useGT();
-  const insets = useSafeAreaInsets();
-  // The Duo's page body is already narrowed by the rail's one right band.
-  // Charging the window's right safe area again inside it would double the
-  // inset, so the content keeps only its own gutter there.
-  const duoRail = useDuoEdgeRail();
-  const contentInsets = duoRail ? { ...insets, right: 0 } : insets;
+  const contentInsets = useSafeAreaInsets();
   const navigationClearance = useNavigationContentClearance();
   const management = useAppShareNetworkManagement();
   const [read, setRead] = useState<AppShareStatusRead | null>(null);

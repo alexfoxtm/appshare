@@ -1,8 +1,6 @@
 /**
- * Screen-level regression pin for Settings pages: one stable shell in every state: the title is
- * a header with rows under it, the Duo rail holds exactly the exit plus the declared actions in
- * order (disabled, never removed), the rail is one toolbar named "Screen controls", and no
- * centered-modal surface is drawn. The rail pins skip under the Android transform.
+ * Screen-level regression pin for Settings pages: one stable shell in every state, one exit in
+ * the system header on every device (the iPhone Duo included), and no centered-modal surface.
  */
 
 import { act, type ReactNode } from "react";
@@ -157,20 +155,11 @@ async function render(node: ReactNode) {
   await act(async () => root.render(node));
   return {
     container,
-    rail: () => container.querySelector<HTMLElement>('[data-testid="settings-duo-rail"]'),
-    railButtons: () =>
-      [
-        ...(container
-          .querySelector('[data-testid="settings-duo-rail"]')
-          ?.querySelectorAll("button") ?? []),
-      ] as HTMLButtonElement[],
     button: (label: string) =>
       container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`),
     dispose: () => act(async () => root.unmount()),
   };
 }
-
-const duoOnly = it.skipIf(isAndroid);
 
 it("draws exactly one exit and never a modal surface", async () => {
   const ui = await render(
@@ -179,7 +168,7 @@ it("draws exactly one exit and never a modal surface", async () => {
     </SettingsScreen>,
   );
   try {
-    // One way out on every platform: the Duo rail on iOS, the bar elsewhere.
+    // One way out on every platform, the Duo included: the system header's Back.
     const exits = ui.container.querySelectorAll('button[aria-label="Back"]');
     expect(exits).toHaveLength(1);
     expect((exits[0] as HTMLButtonElement).disabled).toBe(false);
@@ -189,85 +178,6 @@ it("draws exactly one exit and never a modal surface", async () => {
     expect(ui.container.querySelector('[data-view-is-modal="true"]')).toBeNull();
     act(() => (exits[0] as HTMLButtonElement).click());
     expect(env.back).toHaveBeenCalledTimes(1);
-  } finally {
-    await ui.dispose();
-  }
-});
-
-duoOnly("keeps every declared action, disabled ones included, in order", async () => {
-  const save = vi.fn();
-  const refresh = vi.fn();
-  const sync = vi.fn();
-
-  // Each declared action draws once, in order; disabled and loading actions
-  // stay drawn, disabled, and do nothing.
-  const busy = await render(
-    <SettingsScreen
-      title="Appearance"
-      actions={[
-        { accessibilityLabel: "Save", icon: "checkmark", onPress: save },
-        {
-          accessibilityLabel: "Refresh",
-          icon: "arrow.clockwise",
-          disabled: true,
-          onPress: refresh,
-        },
-        {
-          accessibilityLabel: "Sync",
-          icon: "arrow.triangle.2.circlepath",
-          loading: true,
-          onPress: sync,
-        },
-      ]}
-    >
-      <p>Body</p>
-    </SettingsScreen>,
-  );
-  try {
-    expect(busy.railButtons().map((button) => button.getAttribute("aria-label"))).toEqual([
-      "Back",
-      "Save",
-      "Refresh",
-      "Sync",
-    ]);
-    expect(busy.button("Save")!.disabled).toBe(false);
-    expect(busy.button("Refresh")!.disabled).toBe(true);
-    expect(busy.button("Sync")!.disabled).toBe(true);
-    act(() => {
-      busy.button("Refresh")!.click();
-      busy.button("Sync")!.click();
-    });
-    expect(refresh).not.toHaveBeenCalled();
-    expect(sync).not.toHaveBeenCalled();
-    act(() => busy.button("Save")!.click());
-    expect(save).toHaveBeenCalledTimes(1);
-  } finally {
-    await busy.dispose();
-  }
-});
-
-duoOnly("names the title and every rail control", async () => {
-  const ui = await render(
-    <SettingsScreen
-      title="Appearance"
-      actions={[{ accessibilityLabel: "Save", icon: "checkmark", onPress: () => {} }]}
-    >
-      <p>Body</p>
-    </SettingsScreen>,
-  );
-  try {
-    // Title: a heading with the exact title, and the rows under it.
-    const heading = ui.container.querySelector("h1")!;
-    expect(heading.getAttribute("role")).toBe("header");
-    expect(heading.textContent).toBe("Appearance");
-    expect(ui.container.querySelector("main")!.textContent).toBe("Body");
-
-    // The rail is one toolbar; each control is a button with its own name.
-    const toolbar = ui.container.querySelector('[role="toolbar"]')!;
-    expect(toolbar.getAttribute("aria-label")).toBe("Screen controls");
-    const controls = [...toolbar.querySelectorAll("button")];
-    expect(controls.map((button) => button.getAttribute("role"))).toEqual(["button", "button"]);
-    expect(controls.map((button) => button.getAttribute("aria-label"))).toEqual(["Back", "Save"]);
   } finally {
     await ui.dispose();
   }

@@ -14,6 +14,24 @@ import type { MirrorProblem } from "./mirrorDiagnosis";
 
 const openSettings = vi.hoisted(() => vi.fn<() => Promise<void>>());
 
+vi.mock("./MirrorOverflowSurface", async () => {
+  const { MirrorDismissLayer } = await import("./MirrorChromeSurface");
+  return {
+    MirrorOverflowSurface: (props: {
+      readonly sheet: boolean;
+      readonly onDismiss: () => void;
+      readonly children?: import("react").ReactNode;
+    }) =>
+      props.sheet ? (
+        <div data-testid="mirror-more-sheet">{props.children}</div>
+      ) : (
+        <>
+          <MirrorDismissLayer testID="mirror-menu-scrim" onDismiss={props.onDismiss} />
+          {props.children}
+        </>
+      ),
+  };
+});
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
     appearance: { baseFontSize: 16 },

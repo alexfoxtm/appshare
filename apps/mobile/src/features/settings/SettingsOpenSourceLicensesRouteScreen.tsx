@@ -16,7 +16,6 @@ import { Platform, Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useDuoEdgeRail } from "../../components/ui/DuoEdgeRail";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ListRow } from "../../components/ui/ListRow";
@@ -24,12 +23,6 @@ import { useNavigationContentClearance } from "../navigation/useNavigationConten
 import { SettingsScreen } from "./components/SettingsScreen";
 
 import { getMobileThirdPartyLicenses } from "./mobileThirdPartyLicenses";
-
-function useLicenseInsets() {
-  const insets = useSafeAreaInsets();
-  const duoRail = useDuoEdgeRail();
-  return { ...insets, right: duoRail ? 0 : insets.right };
-}
 
 function useMobileThirdPartyLicenses() {
   return useMemo(() => {
@@ -60,7 +53,7 @@ export function SettingsOpenSourceLicensesRouteScreen() {
   const gt = useGT();
   const messages = useMessages();
   const navigation = useNavigation();
-  const insets = useLicenseInsets();
+  const insets = useSafeAreaInsets();
   const navigationClearance = useNavigationContentClearance();
   const [query, setQuery] = useState("");
   const search = {
@@ -180,7 +173,7 @@ type LicenseDetailProps = StaticScreenProps<{ readonly entryKey: string }>;
 export function SettingsOpenSourceLicenseRouteScreen({ route }: LicenseDetailProps) {
   const gt = useGT();
   const messages = useMessages();
-  const insets = useLicenseInsets();
+  const insets = useSafeAreaInsets();
   const navigationClearance = useNavigationContentClearance();
   const manifest = useMobileThirdPartyLicenses();
   const entry = manifest

@@ -1,6 +1,6 @@
 import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
-import { View } from "react-native";
+import { ScrollView, View } from "react-native";
 
 import type {
   HostSettings,
@@ -24,6 +24,11 @@ export type MirrorMenuPage = "root" | "quality" | "spaces";
 
 export function MirrorOverflowMenu(props: {
   readonly rect: MirrorRect;
+  /**
+   * `sheet` draws only the rows, for a system sheet that brings its own title and
+   * dismissal (beside the vertical system bar); `panel` is the anchored card.
+   */
+  readonly presentation?: "panel" | "sheet";
   readonly fontScale?: number;
   /** The open submenu page; the stage owns it so hardware Back can pop it. */
   readonly page: MirrorMenuPage;
@@ -128,14 +133,8 @@ export function MirrorOverflowMenu(props: {
       ? props.frameRate
       : null;
 
-  return (
-    <MirrorMenuPanel
-      rect={props.rect}
-      title={titles[page]}
-      onBack={page === "root" ? undefined : () => setPage("root")}
-      onClose={props.onClose}
-      onEscape={props.onEscape}
-    >
+  const pages = (
+    <>
       {page === "root" ? (
         <>
           {props.onOpenWindow ? (
@@ -367,6 +366,34 @@ export function MirrorOverflowMenu(props: {
       {page === "spaces" && spacesRow !== null ? (
         <View className="px-3 py-2">{spacesRow}</View>
       ) : null}
+    </>
+  );
+
+  if (props.presentation === "sheet") {
+    return (
+      <ScrollView
+        accessibilityLabel={titles[page]}
+        onAccessibilityEscape={props.onEscape}
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={{ paddingVertical: 8 }}
+      >
+        {page === "root" ? null : (
+          <MirrorMenuRow icon="chevron.left" title={gt`Back`} onPress={() => setPage("root")} />
+        )}
+        {pages}
+      </ScrollView>
+    );
+  }
+
+  return (
+    <MirrorMenuPanel
+      rect={props.rect}
+      title={titles[page]}
+      onBack={page === "root" ? undefined : () => setPage("root")}
+      onClose={props.onClose}
+      onEscape={props.onEscape}
+    >
+      {pages}
     </MirrorMenuPanel>
   );
 }

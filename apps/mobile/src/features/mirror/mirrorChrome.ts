@@ -9,7 +9,7 @@ import { MIRROR_DOCKED_TOP_PAD } from "./mirrorCapsuleMetrics.ts";
 import { resolvedKeyboardTop } from "./mirrorInsets.ts";
 import { bookControlsSide, type MirrorHinge, type MirrorRect } from "./mirrorLayout.ts";
 import { deriveWindowSizeClass } from "../../lib/window-size-class";
-import type { DuoRailRegion } from "../../lib/duoRail.ts";
+import type { ReservedRegion } from "../../lib/reserved-regions.ts";
 
 /** The chrome classes the spec resolves from platform + hinge + form. */
 export type MirrorChromeDevice = "galaxy" | "ipad" | "iphone" | "duo";
@@ -32,7 +32,7 @@ export type MirrorRailMetrics = {
   readonly height: number;
   readonly safeArea: MirrorInsets;
   readonly rightBarInsets?: MirrorInsets;
-  readonly reservedRegions?: ReadonlyArray<DuoRailRegion>;
+  readonly reservedRegions?: ReadonlyArray<ReservedRegion>;
   /** This window is on a hinged device (the Duo's inner display or cover). */
   readonly hasHinge?: boolean;
   /**
@@ -422,8 +422,11 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       verticalBarEdge === "left"
         ? { x: 0, y: 0, width: left, height: h }
         : { x: right, y: 0, width: w - right, height: h };
-    let contentLeft = left;
-    let contentRight = right;
+    // The picture runs under the bar: UIKit draws its glass over the stream, so the bar's own
+    // edge keeps only the window's safe area and the bar never leaves a strip behind it.
+    let contentLeft = verticalBarEdge === "left" ? Math.min(w, clampNonNegative(safe.left)) : left;
+    let contentRight =
+      verticalBarEdge === "left" ? right : Math.max(contentLeft, w - clampNonNegative(safe.right));
     // A bent book fold divides the window: the picture keeps to the wider pane, clear of it.
     // Flat open, or a crease with no reported bend, one picture spans it.
     if (creaseDivides(hinge) && hinge.orientation === "vertical") {
@@ -443,7 +446,9 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
         ? hinge.rect.y - HINGE_CLEARANCE
         : null;
     const keyStripHeight = android ? 48 : 44;
-    const stripWidth = Math.max(0, contentRight - contentLeft);
+    // The key row is a control: it stays inside the bar's safe area and the picture's pane.
+    const stripLeft = Math.max(contentLeft, left);
+    const stripWidth = Math.max(0, Math.min(contentRight, right) - stripLeft);
     let keysStrip: MirrorRect | null = null;
     let contentBottom = Math.min(
       resolvedKeyboardTop({
@@ -456,12 +461,12 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     if (keyboard > 0) {
       const stripY = h - Math.max(keyboard, bottom) - keyStripHeight;
       if (stripY >= top) {
-        keysStrip = { x: contentLeft, y: stripY, width: stripWidth, height: keyStripHeight };
+        keysStrip = { x: stripLeft, y: stripY, width: stripWidth, height: keyStripHeight };
         contentBottom = Math.min(contentBottom, stripY - CHROME_GAP);
       }
     } else if (input.keysOpen === true) {
       const stripY = h - Math.max(bottom, 8) - keyStripHeight;
-      keysStrip = { x: contentLeft, y: stripY, width: stripWidth, height: keyStripHeight };
+      keysStrip = { x: stripLeft, y: stripY, width: stripWidth, height: keyStripHeight };
       contentBottom = Math.min(contentBottom, stripY - CHROME_GAP);
     }
     return {
@@ -471,7 +476,8 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       bottomBand: { x: left, y: h - bottom, width: 0, height: 0 },
       keyboardButton: null,
       keyboardInTopBar: false,
-      topBarHelp: true,
+      // Help is a row in More, never an item of the system bar.
+      topBarHelp: false,
       topBarInput: true,
       clipboardButton: null,
       keysStrip,

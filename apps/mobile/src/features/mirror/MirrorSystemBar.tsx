@@ -1,8 +1,8 @@
 /**
  * The Mirror session controls as the system's own navigation bar, for windows where UIKit
- * stands its bars on one edge (the iPhone Duo). UIKit places, spaces and folds the items:
- * Disconnect leads at the top, the session actions follow, and More is last, so the
- * system's overflow grows from the bottom.
+ * stands its bars on one edge (the iPhone Duo). UIKit places, sizes, spaces and folds the
+ * items: Close leads at the top, Display, Trackpad and Keyboard follow, and More is last,
+ * so the system's overflow grows from the bottom. Help lives in More.
  */
 
 import { useGT } from "gt-react-native";
@@ -16,14 +16,13 @@ import type {
   MirrorKeyboardControl,
 } from "./MirrorChromeSurface";
 
-/** White glyphs on the always-dark stage; a toggle that is on fills with the iOS blue. */
+/** One tint for every item on the always-dark stage; a toggle that is on uses UIKit's selected look. */
 const BAR_TINT = "#FFFFFF";
-const ON_TINT = "#0A84FF";
 
 export function MirrorSystemBar(
   props: Pick<
     MirrorChromeActions,
-    "displayDisabled" | "onOpenDisplay" | "onDisconnect" | "onHelp" | "onOverflow" | "microphone"
+    "displayDisabled" | "onOpenDisplay" | "onDisconnect" | "onOverflow" | "microphone"
   > & {
     /** False hides the bar: the stage then draws no session controls at all. */
     readonly shown: boolean;
@@ -34,7 +33,6 @@ export function MirrorSystemBar(
   const gt = useGT();
   const { keyboard, inputMode, microphone } = props;
   const trackpad = inputMode?.mode === "touchpad";
-  const micOn = microphone ? microphoneOn(microphone.state) : false;
   return (
     <>
       <NativeStackScreenOptions
@@ -59,15 +57,25 @@ export function MirrorSystemBar(
           </Toolbar>
           <Toolbar placement="right">
             <Toolbar.Button
-              icon="desktopcomputer"
+              icon="display"
               accessibilityLabel={gt`Open display options`}
               disabled={props.displayDisabled}
               onPress={props.onOpenDisplay}
               visibilityPriority="high"
             />
+            {inputMode ? (
+              <Toolbar.Button
+                icon="cursorarrow.rays"
+                accessibilityLabel={gt`Trackpad`}
+                selected={trackpad}
+                disabled={inputMode.disabled}
+                onPress={() => inputMode.onSelect(trackpad ? "directTouch" : "touchpad")}
+                visibilityPriority="high"
+              />
+            ) : null}
             {keyboard ? (
               <Toolbar.Button
-                icon={keyboard.checked ? "keyboard.chevron.compact.down" : "keyboard"}
+                icon="keyboard"
                 accessibilityLabel={
                   keyboard.keysOnly === true
                     ? gt`Close keys`
@@ -75,35 +83,23 @@ export function MirrorSystemBar(
                       ? gt`Hide keyboard`
                       : gt`Show keyboard`
                 }
+                selected={keyboard.checked}
                 disabled={keyboard.disabled}
                 onPress={keyboard.onToggle}
                 visibilityPriority="high"
               />
             ) : null}
-            {inputMode ? (
-              <Toolbar.Button
-                icon={trackpad ? "computermouse" : "hand.point.up.left"}
-                accessibilityLabel={trackpad ? gt`Switch to Direct Touch` : gt`Switch to Trackpad`}
-                disabled={inputMode.disabled}
-                onPress={() => inputMode.onSelect(trackpad ? "directTouch" : "touchpad")}
-                {...(trackpad ? { variant: "prominent" as const, tintColor: ON_TINT } : {})}
-              />
-            ) : null}
             {microphone ? (
               <Toolbar.Button
-                icon={micOn ? "mic.fill" : "mic"}
-                accessibilityLabel={micOn ? gt`Microphone on` : gt`Microphone`}
+                icon="mic"
+                accessibilityLabel={
+                  microphoneOn(microphone.state) ? gt`Microphone on` : gt`Microphone`
+                }
+                selected={microphoneOn(microphone.state)}
                 disabled={microphoneDisabled(microphone.state)}
                 onPress={microphone.onPress}
-                {...(micOn ? { variant: "prominent" as const, tintColor: ON_TINT } : {})}
               />
             ) : null}
-            <Toolbar.Button
-              icon="questionmark.bubble"
-              accessibilityLabel={gt`Gestures and help`}
-              onPress={props.onHelp}
-              visibilityPriority="low"
-            />
             <Toolbar.Button
               icon="ellipsis"
               accessibilityLabel={gt`More options`}

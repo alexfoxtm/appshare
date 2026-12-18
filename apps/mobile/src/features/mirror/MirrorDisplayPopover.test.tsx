@@ -109,6 +109,24 @@ const keepAwake = vi.hoisted(() => ({
   deactivate: vi.fn(async (_tag: string) => {}),
 }));
 
+vi.mock("./MirrorOverflowSurface", async () => {
+  const { MirrorDismissLayer } = await import("./MirrorChromeSurface");
+  return {
+    MirrorOverflowSurface: (props: {
+      readonly sheet: boolean;
+      readonly onDismiss: () => void;
+      readonly children?: import("react").ReactNode;
+    }) =>
+      props.sheet ? (
+        <div data-testid="mirror-more-sheet">{props.children}</div>
+      ) : (
+        <>
+          <MirrorDismissLayer testID="mirror-menu-scrim" onDismiss={props.onDismiss} />
+          {props.children}
+        </>
+      ),
+  };
+});
 vi.mock("expo-keep-awake", () => ({
   activateKeepAwakeAsync: keepAwake.activate,
   deactivateKeepAwake: keepAwake.deactivate,
@@ -2724,7 +2742,7 @@ it("sizes Match from the resting slot, never the IME-squeezed picture", async ()
 });
 
 it.skipIf(isAndroid)(
-  "asks Match for the picture beside the Duo rail, never the bottom floater",
+  "asks Match for the picture under the Duo's system bar, never the bottom floater",
   async () => {
     const window = { width: 951, height: 669 };
     const insets = { top: 0, bottom: 34, left: 0, right: 84 };
@@ -2741,13 +2759,9 @@ it.skipIf(isAndroid)(
         reservedRegions: [],
       },
     };
-    // The column is drawn on the reported edge, so the request is the picture
-    // slot beside it - not the whole window a floating toolbar would overlay.
-    // Under the hidden bar Fill reaches the glass: only the rail narrows it.
-    const besideRail = {
-      width: window.width - insets.right,
-      height: window.height,
-    };
+    // The system bar's glass draws over the picture, so Fill reaches the glass on
+    // every side and the request is the whole window.
+    const besideRail = { width: window.width, height: window.height };
     expect((await measureMatchRequest(options)).requested).toEqual(besideRail);
     keyboard.visible = true;
     keyboard.height = 336;
@@ -2925,10 +2939,10 @@ it("fills the flat-open Duo inner display beside the system bar", async () => {
     expect(chromeRect(ui.controls()!)).toEqual({ x: 0, y: 32, width: 1350, height: 56 });
     expect(pictureRect).toEqual({ x: 0, y: 92, width: 1350, height: 728 });
   } else {
-    // UIKit draws the bar, so the stage draws no control column of its own. Fill reaches
-    // the glass on the top and bottom and stops at the bar, across the flat crease.
+    // UIKit draws the bar over the picture, so the stage draws no control column of its
+    // own and Fill reaches the glass on every side, across the flat crease.
     expect(ui.controls()).toBeNull();
-    expect(pictureRect).toEqual({ x: 0, y: 0, width: 1294, height: 900 });
+    expect(pictureRect).toEqual({ x: 0, y: 0, width: 1350, height: 900 });
   }
 });
 
@@ -4185,7 +4199,7 @@ it("shows Help on a tall bar and folds it when the keyboard is cramped", async (
   }
 });
 
-it("lists Help in the Duo's system bar and never repeats it in More", async () => {
+it("puts Help in More beside the Duo's system bar, and More is a system sheet", async () => {
   const window = { width: 1350, height: 900 };
   const insets = { top: 32, bottom: 20, left: 0, right: 0 };
   const metrics = {
@@ -4203,10 +4217,15 @@ it("lists Help in the Duo's system bar and never repeats it in More", async () =
     keyboard.height = height;
     try {
       await using ui = await openPopover({ openDisplay: false, window, insets, metrics });
-      expect(ui.button("Gestures and help"), `IME ${height}`).not.toBeNull();
-      if (isAndroid) continue;
+      if (isAndroid) {
+        expect(ui.button("Gestures and help"), `IME ${height}`).not.toBeNull();
+        continue;
+      }
+      expect(ui.button("Gestures and help"), `IME ${height}`).toBeNull();
       await ui.press("More options");
-      expect(ui.container.textContent, `IME ${height}`).not.toContain("Gestures & help");
+      expect(ui.container.querySelector('[data-testid="mirror-more-sheet"]')).not.toBeNull();
+      expect(ui.container.querySelector('[data-testid="mirror-menu-scrim"]')).toBeNull();
+      expect(ui.container.textContent, `IME ${height}`).toContain("Gestures & help");
     } finally {
       keyboard.visible = false;
       keyboard.height = 0;
@@ -5087,11 +5106,13 @@ duoOnly("keeps the system bar's column from the first show, never a floating too
   await ui.press("Open display options");
   expectInward(ui.card()!);
   await ui.dismissPicker();
-  await ui.press("Gestures and help");
+  // More is a system sheet beside the bar, and Help is one of its rows.
+  await ui.press("More options");
+  expect(ui.container.querySelector('[data-testid="mirror-more-sheet"]')).not.toBeNull();
+  await ui.press("Gestures & help");
   expectInward(ui.container.querySelector<HTMLElement>('[data-testid="mirror-help"]')!);
   await ui.press("Close help");
   await ui.press("More options");
-  expectInward(ui.menu()!);
   native.fill.mockResolvedValue(viewport);
   native.fit.mockResolvedValue(fit);
   await ui.press("Fill screen");
@@ -5120,7 +5141,7 @@ duoOnly("keeps the system bar's column from the first show, never a floating too
 });
 
 duoOnly(
-  "951x669 with an 84 pt bar: More and Display cards stay clear of the rail lane and capsule",
+  "951x669 with an 84 pt bar: the Display card stays clear of the rail lane and capsule, More is a sheet",
   async () => {
     keyboard.visible = true;
     keyboard.height = 300;
@@ -5160,7 +5181,8 @@ duoOnly(
       check("Display card", anchoredRect(ui.card()!));
       await ui.dismissPicker();
       await ui.press("More options");
-      check("More menu", anchoredRect(ui.menu()!));
+      expect(ui.menu()).toBeNull();
+      expect(ui.container.querySelector('[data-testid="mirror-more-sheet"]')).not.toBeNull();
     } finally {
       keyboard.visible = false;
       keyboard.height = 0;

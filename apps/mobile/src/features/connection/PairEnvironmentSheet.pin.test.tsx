@@ -208,7 +208,7 @@ vi.mock("react-native-safe-area-context", () => ({
   SafeAreaView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("../../native/StackHeader", () => ({ nativeHeaderScrollEdgeEffects: () => undefined }));
-// Not a Duo: the sheet keeps Close in its header (Sheet.test covers the Duo rail).
+// Not a Duo: the sheet keeps Close in its header (Sheet.test covers the Duo).
 vi.mock("../../native/native-layout-metrics", () => ({ useNativeLayoutMetrics: () => null }));
 vi.mock("../../components/ui/GlassSurface", () => ({ GlassSurface: () => null }));
 vi.mock("../../native/ThemedScreenStack", () => ({

@@ -1,6 +1,6 @@
 import { useGT } from "gt-react-native";
 import { useId, useRef, useState } from "react";
-import { Platform, useWindowDimensions, View, type LayoutChangeEvent } from "react-native";
+import { Platform, useWindowDimensions, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { FormSheet, ScreenStack } from "react-native-screens";
 import { useResolveClassNames } from "uniwind";
@@ -8,20 +8,15 @@ import { useResolveClassNames } from "uniwind";
 import { nativeHeaderScrollEdgeEffects } from "../../native/StackHeader";
 import { formSheetDetents } from "../../native/sheet-surface";
 import { NativeHeader, NativeScreen } from "../../native/ThemedScreenStack";
+import { useSystemBars } from "../../native/useSystemBars";
 import { AppText } from "./AppText";
 import { Button } from "./Button";
-import { DuoEdgeRail, DuoEdgeRailButton, useDuoEdgeRail, useDuoEdgeRailInset } from "./DuoEdgeRail";
 import { SheetOpenContext, SheetRetiredContext } from "./SheetOpenContext";
 
 const HEADER_SCROLL_EDGE_EFFECTS = nativeHeaderScrollEdgeEffects(Platform.OS, Platform.Version);
 
 export type { SheetProps } from "./Sheet.types";
 import type { SheetProps } from "./Sheet.types";
-
-interface SheetBounds {
-  readonly width: number;
-  readonly height: number;
-}
 
 /** Native presentation. Scrollable children use automatic insets beneath the iOS header. */
 export function Sheet(props: SheetProps) {
@@ -30,16 +25,6 @@ export function Sheet(props: SheetProps) {
   const { fontScale } = useWindowDimensions();
   const screenId = useId();
   const [isOpen, setIsOpen] = useState(true);
-  // The sheet is its own presentation: the rail and the content reservation resolve
-  // against the presented bounds at the current detent, never the window behind it.
-  const [sheetBounds, setSheetBounds] = useState<SheetBounds | null>(null);
-  const measureSheet = (event: LayoutChangeEvent) => {
-    const { width, height } = event.nativeEvent.layout;
-    if (width <= 0 || height <= 0) return;
-    setSheetBounds((current) =>
-      current?.width === width && current.height === height ? current : { width, height },
-    );
-  };
   // Native presentation phase: a swipe or a covering modal suspends the
   // content at will-disappear, did-appear brings it back, and only an actual
   // dismiss is final.
@@ -70,10 +55,8 @@ export function Sheet(props: SheetProps) {
     props.onClose();
   };
 
-  // On the Duo, Close moves to the sheet's edge rail unless the caller opts into the header action.
-  const duoRail = useDuoEdgeRail() && Platform.OS === "ios";
-  const railInset = useDuoEdgeRailInset(sheetBounds ?? undefined);
-  const showSheetRail = duoRail && !props.onDuoHeaderCloseRequest;
+  // On the Duo the caller may own the header Close's dismissal.
+  const duoCloseRequest = useSystemBars() ? props.onDuoHeaderCloseRequest : undefined;
   const content = (
     <SheetOpenContext value={open}>
       <SheetRetiredContext value={retired}>{props.children}</SheetRetiredContext>
@@ -86,8 +69,8 @@ export function Sheet(props: SheetProps) {
       detents={formSheetDetents(initialDetent, 0.9)}
       prefersGrabberVisible
       preventNativeDismiss={props.dismissDisabled}
-      // The header keeps the title on top; on the Duo, Close is on the sheet's edge rail
-      // unless the caller opts into the header action.
+      // The header keeps the title and Close on top, even where the system stands
+      // the window's own bars on an edge.
       prefersHorizontalBars
       nativeContainerStyle={containerStyle}
       onDismiss={dismissed}
@@ -100,7 +83,7 @@ export function Sheet(props: SheetProps) {
       onDidDisappear={() => setPhase((current) => (current === "closed" ? current : "suspended"))}
     >
       {/* Flex children are not bounded by the FormSheet host, so pin to its edges. */}
-      <View collapsable={false} className="absolute inset-0 bg-sheet" onLayout={measureSheet}>
+      <View collapsable={false} className="absolute inset-0 bg-sheet">
         {/* Android's sheet dialog has no ReactRootView for a nested ScreenStack. */}
         {Platform.OS === "android" && props.onAndroidCloseRequest ? (
           <SafeAreaProvider>
@@ -128,13 +111,7 @@ export function Sheet(props: SheetProps) {
               scrollEdgeEffects={HEADER_SCROLL_EDGE_EFFECTS}
               className="flex-1 bg-sheet"
             >
-              {showSheetRail ? (
-                <View collapsable={false} style={{ flex: 1, marginRight: railInset }}>
-                  {content}
-                </View>
-              ) : (
-                content
-              )}
+              {content}
               <NativeHeader
                 backgroundColor="rgba(0,0,0,0)"
                 tintColorClassName="accent-foreground"
@@ -145,35 +122,20 @@ export function Sheet(props: SheetProps) {
                 titleFontSize={18}
                 titleFontWeight="800"
                 translucent
-                headerRightBarButtonItems={
-                  showSheetRail
-                    ? []
-                    : [
-                        {
-                          type: "button",
-                          icon: { name: "xmark", type: "sfSymbol" },
-                          accessibilityLabel: gt`Close ${{ title: props.title }}`,
-                          identifier: `app-sheet-close-${screenId}`,
-                          disabled: props.dismissDisabled || (duoRail && !open),
-                          onPress: duoRail ? (props.onDuoHeaderCloseRequest ?? close) : close,
-                        },
-                      ]
-                }
+                headerRightBarButtonItems={[
+                  {
+                    type: "button",
+                    icon: { name: "xmark", type: "sfSymbol" },
+                    accessibilityLabel: gt`Close ${{ title: props.title }}`,
+                    identifier: `app-sheet-close-${screenId}`,
+                    disabled: props.dismissDisabled || (duoCloseRequest !== undefined && !open),
+                    onPress: duoCloseRequest ?? close,
+                  },
+                ]}
               />
             </NativeScreen>
           </ScreenStack>
         )}
-        {/* Outside the ScreenStack, which holds screens only. */}
-        {showSheetRail ? (
-          <DuoEdgeRail testID="sheet-duo-rail" bounds={sheetBounds ?? undefined}>
-            <DuoEdgeRailButton
-              label={gt`Close ${{ title: props.title }}`}
-              icon="xmark"
-              disabled={props.dismissDisabled}
-              onPress={close}
-            />
-          </DuoEdgeRail>
-        ) : null}
       </View>
     </FormSheet>
   );

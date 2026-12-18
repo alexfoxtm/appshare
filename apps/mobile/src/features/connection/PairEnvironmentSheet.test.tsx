@@ -216,7 +216,7 @@ vi.mock("react-native-safe-area-context", () => ({
   SafeAreaView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("../../native/StackHeader", () => ({ nativeHeaderScrollEdgeEffects: () => undefined }));
-// Not a Duo by default: the sheet keeps Close in its header (Sheet.test covers the Duo rail).
+// Not a Duo by default. Every sheet keeps its one Close in its header.
 vi.mock("../../native/native-layout-metrics", () => ({
   useNativeLayoutMetrics: () => (harness.hinge ? { hasHinge: true } : null),
 }));
@@ -419,7 +419,6 @@ it("on the Duo the pairing sheet has one native header Close and no sheet rail",
   });
   // One native host, one Close, and no second full-height glass column.
   expect(sheet.container.querySelectorAll("[data-open]")).toHaveLength(1);
-  expect(sheet.container.querySelector('[data-testid="sheet-duo-rail"]')).toBeNull();
   const closes = [
     ...sheet.container.querySelectorAll<HTMLButtonElement>(
       '[data-native-header] button[aria-label="Close Add Mac"]',

@@ -15,6 +15,24 @@ const native = vi.hoisted(() => ({
   OS: (process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios") as "ios" | "android",
 }));
 
+vi.mock("./MirrorOverflowSurface", async () => {
+  const { MirrorDismissLayer } = await import("./MirrorChromeSurface");
+  return {
+    MirrorOverflowSurface: (props: {
+      readonly sheet: boolean;
+      readonly onDismiss: () => void;
+      readonly children?: import("react").ReactNode;
+    }) =>
+      props.sheet ? (
+        <div data-testid="mirror-more-sheet">{props.children}</div>
+      ) : (
+        <>
+          <MirrorDismissLayer testID="mirror-menu-scrim" onDismiss={props.onDismiss} />
+          {props.children}
+        </>
+      ),
+  };
+});
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
 
 /** RoundButton shrinks through Animated.timing; these cases assert the tree, never a press. */

@@ -159,6 +159,7 @@ function convertToolbarChild(
       disabled: Boolean(child.props.disabled),
       icon: iconFromProp(child.props.icon),
       onPress: register(child.props.onPress),
+      selected: child.props.selected === true ? true : undefined,
       sharesBackground: !child.props.separateBackground,
       tintColor: child.props.tintColor as ColorValue | undefined,
       variant:
@@ -291,6 +292,8 @@ function NativeHeaderToolbarButton(_props: {
   readonly icon?: string | Extract<NativeStackHeaderIcon, { type: "image" }>;
   readonly label?: string;
   readonly onPress?: () => void;
+  /** UIKit's selected look for a toggle that is on. */
+  readonly selected?: boolean;
   readonly separateBackground?: boolean;
   readonly tintColor?: ColorValue;
   readonly variant?: "plain" | "done" | "prominent";

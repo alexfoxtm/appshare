@@ -24,7 +24,6 @@ const { parseSync } = createRequire(import.meta.url)("@babel/core") as {
  */
 const INTERACTIVE_TAGS = new Set([
   "Button",
-  "DuoEdgeRailButton",
   "FontSizeSliderRow",
   "ListChoiceRow",
   "ListRow",

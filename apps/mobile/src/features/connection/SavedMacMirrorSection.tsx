@@ -240,7 +240,7 @@ function SavedMacRow(props: {
   /** This build's native module can open a send-files run. */
   readonly canSendFiles: boolean;
   readonly viewable: boolean | null;
-  /** Usable list width after screen insets and the Duo rail; 0 until measured. */
+  /** Usable list width after screen insets and the system bars; 0 until measured. */
   readonly availableWidth?: number;
   readonly rowRef?: (node: ComponentRef<typeof View> | null) => void;
   readonly reduceMotion: boolean;
@@ -528,7 +528,7 @@ function SavedMacRow(props: {
     );
 
   // A list row gives the text the width that is actually left: after the screen
-  // insets and the Duo rail have already been applied to this container. The
+  // insets and the system bars have already been applied to this container. The
   // artwork goes first, then the intact action group moves below the text.
   const actionGroupWidth =
     (displayButton ? actionTargetSize() : 0) +

@@ -22,7 +22,7 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { RootStackParamList } from "../../Stack";
 import { AppText } from "../../components/ui/AppText";
@@ -35,14 +35,10 @@ import {
   menuActionsFromAppBarItems,
 } from "../../components/ui/menuActionItems";
 import { IconButton } from "../../components/ui/IconButton";
-import {
-  DuoEdgeRail,
-  DuoEdgeRailDivider,
-  useDuoEdgeRail,
-  useDuoEdgeRailInset,
-} from "../../components/ui/DuoEdgeRail";
+import { Toolbar } from "../../components/ui/Toolbar";
 import { stepTerminalFontSize } from "../../lib/appearancePreferences";
-import { DUO_RAIL_TERMINAL_BUTTON_SIZE } from "../../lib/duoRail";
+import { NativeStackScreenOptions } from "../../native/StackHeader";
+import { useSystemBars } from "../../native/useSystemBars";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import {
@@ -237,39 +233,44 @@ export function HomeTerminalRouteScreen({
   }
   // One stable tree shape: the refusal is an overlay, never a replacement.
   // Replacing the session element would unmount the live native attachment.
+  // The screen's own safe area provider reports the system bar standing on an edge.
   return (
-    // With a live owner the container is transparent to touches; every child
-    // (header, copy, cover, refusal) keeps its own hit area.
-    <View pointerEvents={live === null ? "auto" : "box-none"} style={{ flex: 1 }}>
-      {!refused || holdsLive ? (
-        <View
-          style={{ flex: 1 }}
-          accessibilityElementsHidden={refused}
-          importantForAccessibility={refused ? "no-hide-descendants" : "auto"}
-          pointerEvents={refused ? "none" : "box-none"}
-        >
-          <HomeTerminalSession
-            key={`${route.key}:${visit.index}`}
-            routeKey={route.key}
-            // The mounted selection, not the raw param: a resumed owner keeps
-            // the exact object its native attachment was opened with.
-            selection={visit.selection}
-            viewerActive={!refused}
+    <SafeAreaProvider>
+      {/* With a live owner the container is transparent to touches; every child
+          (header, copy, cover, refusal) keeps its own hit area. */}
+      <View pointerEvents={live === null ? "auto" : "box-none"} style={{ flex: 1 }}>
+        {!refused || holdsLive ? (
+          <View
+            style={{ flex: 1 }}
+            accessibilityElementsHidden={refused}
+            importantForAccessibility={refused ? "no-hide-descendants" : "auto"}
+            pointerEvents={refused ? "none" : "box-none"}
+          >
+            <HomeTerminalSession
+              key={`${route.key}:${visit.index}`}
+              routeKey={route.key}
+              // The mounted selection, not the raw param: a resumed owner keeps
+              // the exact object its native attachment was opened with.
+              selection={visit.selection}
+              viewerActive={!refused}
+            />
+          </View>
+        ) : null}
+        {refused ? (
+          <TerminalRefusal
+            onLeave={() => {
+              if (restoreHeldOwner()) return;
+              if (navigation.canGoBack()) navigation.goBack();
+              else navigation.navigate("Connections");
+            }}
           />
-        </View>
-      ) : null}
-      {refused ? (
-        <TerminalRefusal
-          onLeave={() => {
-            if (restoreHeldOwner()) return;
-            if (navigation.canGoBack()) navigation.goBack();
-            else navigation.navigate("Connections");
-          }}
-        />
-      ) : null}
-    </View>
+        ) : null}
+      </View>
+    </SafeAreaProvider>
   );
 }
+
+const TERMINAL_BUTTON_SIZE = 48;
 
 function TerminalBarButton(props: {
   label: string;
@@ -285,8 +286,8 @@ function TerminalBarButton(props: {
       disabled={props.disabled}
       onPress={props.onPress}
       style={({ pressed }) => ({
-        width: DUO_RAIL_TERMINAL_BUTTON_SIZE,
-        height: DUO_RAIL_TERMINAL_BUTTON_SIZE,
+        width: TERMINAL_BUTTON_SIZE,
+        height: TERMINAL_BUTTON_SIZE,
         alignItems: "center",
         justifyContent: "center",
         opacity: props.disabled ? 0.36 : pressed ? 0.58 : 1,
@@ -316,8 +317,8 @@ function TerminalOptionsControl(props: { fontMenu: ReturnType<typeof useTerminal
           <View
             pointerEvents="none"
             style={{
-              width: DUO_RAIL_TERMINAL_BUTTON_SIZE,
-              height: DUO_RAIL_TERMINAL_BUTTON_SIZE,
+              width: TERMINAL_BUTTON_SIZE,
+              height: TERMINAL_BUTTON_SIZE,
               alignItems: "center",
               justifyContent: "center",
             }}
@@ -414,11 +415,11 @@ function TerminalHeader(props: {
 }
 
 /**
- * The iPhone Duo's Terminal controls on the flush right-edge rail: Back,
- * text size, End, and Keyboard pinned to the bottom (it stays while the
- * software keyboard is up).
+ * The iPhone Duo's Terminal controls in the system's own navigation bar: Back
+ * leads, then text size, End and Keyboard. UIKit places, sizes and spaces them,
+ * on the trailing edge when the pose calls for it.
  */
-function TerminalDuoRail(props: {
+function TerminalSystemBar(props: {
   ready: boolean;
   endLabel: string;
   onBack: () => void;
@@ -426,48 +427,85 @@ function TerminalDuoRail(props: {
   fontMenu: ReturnType<typeof useTerminalFontMenu>;
   /** `keysOnly`: the key row is up without the IME, so the control closes the row. */
   keyboard: { open: boolean; keysOnly: boolean; onToggle: () => void } | null;
-  keyboardHeight: number;
+  tintColor: string;
 }) {
   const gt = useGT();
+  const fontItems =
+    "items" in props.fontMenu
+      ? props.fontMenu.items.flatMap((item) => ("onPress" in item ? [item] : []))
+      : [];
   return (
-    <DuoEdgeRail
-      testID="terminal-duo-rail"
-      keyboardHeight={props.keyboardHeight}
-      bottom={
-        props.keyboard ? (
-          <TerminalBarButton
-            label={
+    <>
+      <TerminalBackBar onBack={props.onBack} tintColor={props.tintColor} />
+      <Toolbar placement="right">
+        {props.ready && fontItems.length > 0 ? (
+          <Toolbar.Menu
+            icon="textformat.size"
+            accessibilityLabel={gt`Terminal options`}
+            title={props.fontMenu.title}
+          >
+            {fontItems.map((item) => (
+              <Toolbar.MenuAction
+                key={item.id}
+                icon={
+                  item.id === "font-decrease" ? "textformat.size.smaller" : "textformat.size.larger"
+                }
+                disabled={item.disabled}
+                onPress={item.onPress}
+              >
+                {item.title}
+              </Toolbar.MenuAction>
+            ))}
+          </Toolbar.Menu>
+        ) : null}
+        <Toolbar.Button
+          icon={props.ready ? "trash" : "xmark"}
+          accessibilityLabel={props.endLabel}
+          onPress={props.onEnd}
+        />
+        {props.keyboard ? (
+          <Toolbar.Button
+            icon="keyboard"
+            accessibilityLabel={
               props.keyboard.keysOnly
                 ? gt`Close keys`
                 : props.keyboard.open
                   ? gt`Hide keyboard`
                   : gt`Show keyboard`
             }
-            icon={
-              props.keyboard.keysOnly
-                ? "xmark"
-                : props.keyboard.open
-                  ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
-                  : "keyboard"
-            }
+            selected={props.keyboard.open}
             onPress={props.keyboard.onToggle}
           />
-        ) : null
-      }
-    >
-      <TerminalBarButton
-        label={gt`Back`}
-        icon={Platform.OS === "ios" ? "chevron.left" : "arrow.left"}
-        onPress={props.onBack}
+        ) : null}
+      </Toolbar>
+    </>
+  );
+}
+
+/** The system bar with Back alone: the Duo's refusal, and the lead of the Terminal's own bar. */
+function TerminalBackBar(props: { onBack: () => void; tintColor: string }) {
+  const gt = useGT();
+  return (
+    <>
+      <NativeStackScreenOptions
+        options={{
+          headerShown: true,
+          headerTransparent: true,
+          headerShadowVisible: false,
+          headerBackVisible: false,
+          headerTintColor: props.tintColor,
+          title: "",
+        }}
       />
-      <DuoEdgeRailDivider />
-      {props.ready ? <TerminalOptionsControl fontMenu={props.fontMenu} /> : null}
-      <TerminalBarButton
-        label={props.endLabel}
-        icon={props.ready ? "trash" : "xmark"}
-        onPress={props.onEnd}
-      />
-    </DuoEdgeRail>
+      <Toolbar placement="left">
+        <Toolbar.Button
+          icon="chevron.left"
+          accessibilityLabel={gt`Back`}
+          onPress={props.onBack}
+          visibilityPriority="high"
+        />
+      </Toolbar>
+    </>
   );
 }
 
@@ -480,8 +518,7 @@ function TerminalRefusal({ onLeave }: { readonly onLeave: () => void }) {
   const insets = useSafeAreaInsets();
   const { themeAppearance, themeId } = useAppearancePreferences();
   const theme = getMobileTerminalTheme(themeId, themeAppearance);
-  const duoRail = useDuoEdgeRail();
-  const railInset = useDuoEdgeRailInset();
+  const systemBars = useSystemBars();
   const back = (
     <TerminalBarButton
       label={gt`Back`}
@@ -491,8 +528,8 @@ function TerminalRefusal({ onLeave }: { readonly onLeave: () => void }) {
   );
   return (
     <View style={[StyleSheet.absoluteFill, { backgroundColor: theme.background }]}>
-      {duoRail ? (
-        <DuoEdgeRail testID="terminal-duo-rail">{back}</DuoEdgeRail>
+      {systemBars ? (
+        <TerminalBackBar onBack={onLeave} tintColor={theme.foreground} />
       ) : (
         <View
           style={{
@@ -510,8 +547,8 @@ function TerminalRefusal({ onLeave }: { readonly onLeave: () => void }) {
           flex: 1,
           justifyContent: "center",
           alignItems: "center",
-          paddingTop: duoRail ? insets.top : 0,
-          marginRight: duoRail ? railInset : 0,
+          paddingTop: systemBars ? insets.top : 0,
+          paddingRight: systemBars ? insets.right : 0,
         }}
       >
         <View style={{ maxWidth: 420, alignItems: "center", padding: 20 }}>
@@ -567,7 +604,7 @@ function HomeTerminalSession({
       }),
     [androidHinge, frame, windowHeight, windowWidth],
   );
-  const duoRail = useDuoEdgeRail();
+  const systemBars = useSystemBars();
   const [activity] = useState(createTerminalActivity);
   const appActive = useSyncExternalStore(activity.subscribe, activity.current);
   const active = isFocused && appActive;
@@ -578,10 +615,6 @@ function HomeTerminalSession({
   // the height the rail reserves and the height it draws with. A visible IME
   // owns the bottom even while input presentation is suspended.
   const keyboardInset = keyboardVisible ? Math.max(keyboardHeight, insets.bottom) : insets.bottom;
-  const railKeyboard = keyboardVisible ? keyboardHeight : 0;
-  // The rail and this reservation must resolve the same keyboard state, or the
-  // reserved column and the drawn rail disagree while the IME is up.
-  const railInset = useDuoEdgeRailInset(undefined, railKeyboard);
   const [requestedKeys, setRequestedKeys] = useState(false);
   // A hardware keyboard can focus the terminal without showing an IME.
   if (requestedKeys && keyboardVisible) setRequestedKeys(false);
@@ -986,7 +1019,7 @@ function HomeTerminalSession({
   // the header's spare band, so a short Galaxy window keeps a live shell and a
   // reachable Dismiss instead of a zero-height grid.
   const lineHeight = terminalRowHeight(fontSize, nativeCellHeight);
-  const header = duoRail
+  const header = systemBars
     ? { full: insets.top, compact: insets.top }
     : terminalHeaderHeights({ toolbar, topInset: insets.top });
   const chrome = planTerminalChrome({
@@ -1024,7 +1057,7 @@ function HomeTerminalSession({
     bounded === null ||
     bounded.width <= 0 ||
     bounded.height < gridFloor;
-  // Keys are input too: the accessory, the header's Dismiss and the Duo rail
+  // Keys are input too: the accessory, the header's Dismiss and the Duo's system bar
   // all come through here, and none may reach the Mac under a mask.
   function sendKey(key: TerminalKey) {
     if (masked) return;
@@ -1038,7 +1071,7 @@ function HomeTerminalSession({
   // One trigger, two placements: the corner row when the grid can spare it,
   // otherwise the header, so the keyboard stays reachable without covering a
   // single cell.
-  const keyTrigger = interactive && ready && !masked && !wantsAccessory && !duoRail;
+  const keyTrigger = interactive && ready && !masked && !wantsAccessory && !systemBars;
   const showKeyboardRow = keyTrigger && keyboardRowFits;
   const showHeaderKeyboard = keyTrigger && !keyboardRowFits;
 
@@ -1247,9 +1280,8 @@ function HomeTerminalSession({
     setRequestedKeys(!wantsAccessory);
     sendKey("keyboard");
   };
-  // On the Duo the rail owns every control and the terminal fills the rest.
-  // The shared resolver reserves the band once, including its fallback.
-  const railRight = duoRail ? railInset : insets.right;
+  // The safe area already includes a system bar standing on the side.
+  const railRight = insets.right;
   // Clear every bottom obstruction once: the IME while it is up (even if input
   // is momentarily suspended), otherwise the home indicator; plus the key row.
   const bottom = keyboardInset + (showAccessory ? TERMINAL_ACCESSORY_HEIGHT : 0);
@@ -1279,7 +1311,7 @@ function HomeTerminalSession({
       <AndroidHingeObserver
         onChange={(hinge, windowHinge) => setAndroidHinge(windowHinge ?? hinge)}
       />
-      {duoRail ? (
+      {systemBars ? (
         <View style={{ height: insets.top, backgroundColor: theme.background }} />
       ) : (
         <View style={{ backgroundColor: theme.background }}>
@@ -1405,7 +1437,7 @@ function HomeTerminalSession({
               right: accessoryRight,
               bottom: keyboardVisible ? 0 : insets.bottom,
             }}
-            {...(duoRail
+            {...(systemBars
               ? {}
               : {
                   onDismiss: () => {
@@ -1416,8 +1448,8 @@ function HomeTerminalSession({
           />
         ) : null}
       </View>
-      {duoRail ? (
-        <TerminalDuoRail
+      {systemBars && viewerActive ? (
+        <TerminalSystemBar
           ready={interactive && ready}
           endLabel={actionAccessibilityLabel}
           onBack={leave}
@@ -1432,7 +1464,7 @@ function HomeTerminalSession({
                 }
               : null
           }
-          keyboardHeight={railKeyboard}
+          tintColor={theme.foreground}
         />
       ) : null}
     </View>

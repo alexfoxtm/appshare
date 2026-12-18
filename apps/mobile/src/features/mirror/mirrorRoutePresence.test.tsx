@@ -29,6 +29,24 @@ const state = vi.hoisted(() => ({
   buttons: [] as Array<{ label: string; onPress: () => void }>,
 }));
 
+vi.mock("./MirrorOverflowSurface", async () => {
+  const { MirrorDismissLayer } = await import("./MirrorChromeSurface");
+  return {
+    MirrorOverflowSurface: (props: {
+      readonly sheet: boolean;
+      readonly onDismiss: () => void;
+      readonly children?: import("react").ReactNode;
+    }) =>
+      props.sheet ? (
+        <div data-testid="mirror-more-sheet">{props.children}</div>
+      ) : (
+        <>
+          <MirrorDismissLayer testID="mirror-menu-scrim" onDismiss={props.onDismiss} />
+          {props.children}
+        </>
+      ),
+  };
+});
 vi.mock("expo", () => ({
   requireOptionalNativeModule: () => null,
   requireNativeView: () => () => null,

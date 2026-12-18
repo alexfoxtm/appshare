@@ -38,7 +38,9 @@ One anchored panel, never a centered dialog. Every row shows its current value; 
 
 ## Side bar on a folding iPhone
 
-On a folding iPhone where the system puts its bars on the side, the controls live in that system bar instead of a top bar, and the picture takes the rest of the screen. **×** (Disconnect) sits at the top; below it come the **display**, the **keyboard**, the **input mode** toggle, the **microphone** where offered, **?** and **⋯**. When the bar runs short, the system moves the items that don't fit, help first, into its own overflow at the bottom. There are no corner buttons here: the keyboard lives in the bar.
+On a folding iPhone where the system puts its bars on the side, the controls live in that system bar instead of a top bar, and the picture runs edge to edge under it. **×** (Disconnect) sits at the top; below it come the **display**, **Trackpad** (highlighted while it's on), the **keyboard**, the **microphone** where offered, and **⋯** last. When the bar runs short, the system moves the items that don't fit into its own overflow at the bottom. **⋯** opens More options as a sheet, and the gestures cheat sheet is its **Gestures & help** row. There are no corner buttons here: the keyboard lives in the bar.
+
+On the same iPhone, Devices puts its title and controls in the system bar and its Favorites, Devices and Windows tabs in the system tab bar, which the system labels and places on the side.
 
 ## Key strip
 
@@ -46,4 +48,4 @@ On a folding iPhone where the system puts its bars on the side, the controls liv
 
 ## Gestures
 
-Open **?** any time for the cheat sheet. With **Trackpad**: slide to move the Mac pointer, tap to click, two-finger tap to right-click, two-finger drag to scroll, pinch for a local zoom (double-tap resets it). With **Direct Touch**: tap clicks where you point, and touch-and-hold drags.
+Open **?** any time for the cheat sheet (on a folding iPhone, **⋯** → **Gestures & help**). With **Trackpad**: slide to move the Mac pointer, tap to click, two-finger tap to right-click, two-finger drag to scroll, pinch for a local zoom (double-tap resets it). With **Direct Touch**: tap clicks where you point, and touch-and-hold drags.

@@ -6,7 +6,7 @@ export interface SheetProps {
   readonly onClose: () => void;
   /** Use an in-sheet Android header whose Close action requests dismissal via closing. */
   readonly onAndroidCloseRequest?: () => void;
-  /** On the Duo, request dismissal from the native header Close instead of the sheet edge rail. */
+  /** On the Duo, the header Close requests dismissal through the caller instead of closing at once. */
   readonly onDuoHeaderCloseRequest?: () => void;
   /** Request dismissal from the content and keep it mounted until onClose. */
   readonly closing?: boolean;

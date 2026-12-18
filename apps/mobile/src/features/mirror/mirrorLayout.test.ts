@@ -1082,7 +1082,7 @@ describe("inactive panel padding", () => {
   });
 });
 
-describe("anchored menu beside the Duo rail", () => {
+describe("anchored menu beside the Duo side bar", () => {
   test("uses the full height beside a low More button on the unfolded Duo", () => {
     const menu = deriveMirrorMenuRect({
       safeArea: { top: 0, bottom: 34, left: 0, right: 84 },

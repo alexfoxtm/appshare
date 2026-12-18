@@ -4,7 +4,7 @@
 /**
  * Regression pins for the Neon rail and menus (rail spec §3–§5): exact item set and order per
  * device grammar, one menu order on both platforms, grant gating that disables but never
- * removes, outside-tap dismissal claiming the touch once, and the system side bar's geometry.
+ * removes, outside-tap dismissal claiming the touch once, and the picture under the system side bar.
  * Behaviour pins only; a red pin is a spec change needing sign-off or a real regression.
  */
 
@@ -14,6 +14,24 @@ import { expect, test, vi } from "vite-plus/test";
 
 import type { HostSettings, MirrorAudio } from "../../../modules/appshare-mirror/src/index.ts";
 
+vi.mock("./MirrorOverflowSurface", async () => {
+  const { MirrorDismissLayer } = await import("./MirrorChromeSurface");
+  return {
+    MirrorOverflowSurface: (props: {
+      readonly sheet: boolean;
+      readonly onDismiss: () => void;
+      readonly children?: import("react").ReactNode;
+    }) =>
+      props.sheet ? (
+        <div data-testid="mirror-more-sheet">{props.children}</div>
+      ) : (
+        <>
+          <MirrorDismissLayer testID="mirror-menu-scrim" onDismiss={props.onDismiss} />
+          {props.children}
+        </>
+      ),
+  };
+});
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
 
 /** Round chrome buttons shrink through Animated.timing; the pins assert order and presence. */
@@ -253,15 +271,8 @@ test("the rail keeps its exact item set and order per device grammar", async () 
           inputMode={fullInputMode}
         />
       ),
-      // Disconnect leads at the top, the session actions follow, More is last.
-      expected: [
-        "Disconnect",
-        "Open display options",
-        "Show keyboard",
-        "Switch to Trackpad",
-        "Gestures and help",
-        "More options",
-      ],
+      // Close leads at the top, then Display, Trackpad and Keyboard; More is last and holds Help.
+      expected: ["Disconnect", "Open display options", "Trackpad", "Show keyboard", "More options"],
     },
     {
       grammar: "galaxy/ipad horizontal top rail",
@@ -639,7 +650,7 @@ test("without a grant Keyboard, Input and Keys disable but stay; a grant enables
     // Present but disabled on the bar…
     const keyboard = locked.button("Show keyboard")!;
     expect(keyboard.disabled).toBe(true);
-    const railToggle = locked.button("Switch to Trackpad")!;
+    const railToggle = locked.button("Trackpad")!;
     expect(railToggle.disabled).toBe(true);
     // …present but disabled in the menu…
     const segments = [
@@ -698,7 +709,7 @@ test("without a grant Keyboard, Input and Keys disable but stay; a grant enables
   );
   try {
     expect(granted.button("Show keyboard")!.disabled).toBe(false);
-    expect(granted.button("Switch to Trackpad")!.disabled).toBe(false);
+    expect(granted.button("Trackpad")!.disabled).toBe(false);
     const keysRow = granted.container.querySelector(
       'button[role="menuitem"][aria-label="Keys"]',
     ) as HTMLButtonElement | null;
@@ -759,7 +770,7 @@ test("an outside tap closes the menu and sends no native input", async () => {
   }
 });
 
-test("the system side bar keeps its column and the picture keeps off it and the fold", () => {
+test("the picture runs under the system side bar and keeps off the fold", () => {
   // The bar's column is part of the stage's own safe area; the left inset differs.
   const stageSafe = { top: 32, bottom: 20, left: 12, right: 64 };
   const cases = [
@@ -795,16 +806,16 @@ test("the system side bar keeps its column and the picture keeps off it and the 
     expect(chrome.topBar, entry.posture).toBeNull();
     // Flush to the hardware edge, full height, as wide as the bar's inset.
     expect(chrome.sideBar, entry.posture).toEqual({ x: width - 64, y: 0, width: 64, height });
-    // Each side is inset on its own: the left safe inset is not the bar's.
+    // The bar's glass draws over the picture: only the window's own safe area bounds it.
     const right = chrome.content.x + chrome.content.width;
-    expect(right, `${entry.posture} picture edge`).toBeLessThanOrEqual(width - 64);
+    expect(right, `${entry.posture} picture edge`).toBeLessThanOrEqual(width);
     expect(chrome.content.x, `${entry.posture} leading`).toBeGreaterThanOrEqual(12);
     if (entry.fold !== null) {
       const clear = chrome.content.x >= entry.fold + 8 || right <= entry.fold;
       expect(clear, `${entry.posture} off the fold`).toBe(true);
     } else {
       expect(chrome.content.x, entry.posture).toBe(12);
-      expect(right, entry.posture).toBe(width - 64);
+      expect(right, entry.posture).toBe(width);
     }
     expect(chrome.content.y + chrome.content.height, entry.posture).toBeLessThanOrEqual(
       height - Math.max(20, entry.ime),

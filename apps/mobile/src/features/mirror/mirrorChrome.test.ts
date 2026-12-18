@@ -943,7 +943,7 @@ describe("Match request slot (the virtual display ignores temporary bands)", () 
         safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
       }),
     ],
-    ["Duo rail", duo({ hinge: verticalHinge(471, 669) })],
+    ["Duo side bar", duo({ hinge: verticalHinge(471, 669) })],
     ["Duo flat (floating toolbar)", duo()],
     ["Galaxy", base()],
     ["tabletop", base({ platform: "ios", hinge: horizontalHinge(420, 712) })],
@@ -996,7 +996,7 @@ describe("Match request slot (the virtual display ignores temporary bands)", () 
   });
 });
 
-test("the chooser header clears the top bar and the Duo rail on every form", () => {
+test("the chooser header clears the top bar and the Duo side bar on every form", () => {
   const forms = [
     {
       name: "folded phone",
