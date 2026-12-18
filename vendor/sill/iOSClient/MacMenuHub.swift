@@ -105,6 +105,9 @@ final class WindowSessionObserverView: UIView {
     weak var client: StreamClient? {
         didSet { if client !== oldValue { report() } }
     }
+    private weak var observedScene: UIWindowScene?
+    private weak var observedScreen: UIScreen?
+    private var sceneScreenObservation: NSKeyValueObservation?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -120,14 +123,47 @@ final class WindowSessionObserverView: UIView {
         report()
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        screenMaybeChanged()
+    }
+
     private func report() {
-        guard let client else { return }
+        guard let client else {
+            sceneScreenObservation = nil
+            observedScene = nil
+            observedScreen = nil
+            return
+        }
         client.attachMacTerminalScene(window?.windowScene)
         client.attachFileScene(window?.windowScene)
         MacMenuHub.shared.session(client, window: window)
         DeviceIdleTimer.shared.session(client, window: window)     // auto-lock across windows (PR #230)
         PictureInPictureHub.shared.session(client, window: window) // which window offers Picture in Picture (#291)
         MicrophoneHub.shared.session(client, window: window)       // which window sends the microphone
+        watchSceneScreen()
+        client.refreshScreenMaximumFPS()
+    }
+
+    /// The session's rate follows its window scene's screen (issue #209). Observe the scene's screen
+    /// while that scene is attached, and check it on layout and once a second in StreamClient, since a
+    /// scene moved between screens has no public notification.
+    private func watchSceneScreen() {
+        let scene = window?.windowScene
+        if scene !== observedScene {
+            observedScene = scene
+            sceneScreenObservation = scene?.observe(\.screen, options: [.new]) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.screenMaybeChanged() }
+            }
+        }
+        observedScreen = scene?.screen
+    }
+
+    private func screenMaybeChanged() {
+        let screen = window?.windowScene?.screen
+        guard screen !== observedScreen else { return }
+        observedScreen = screen
+        client?.refreshScreenMaximumFPS()
     }
 }
 

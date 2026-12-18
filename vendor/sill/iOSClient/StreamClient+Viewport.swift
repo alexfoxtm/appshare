@@ -183,35 +183,73 @@ extension StreamClient {
         clearScopedFrameRate()
     }
 
-    /// The rate the host should stream at for this device: the panel's ceiling (120 on ProMotion
-    /// iPads and iPhones, 60 on the iPad mini and other 60 Hz panels), or 60 while Low Power Mode
-    /// is on, which caps the panel at 60 anyway, or while `remote` (away from home through a VPN or
-    /// over the internet: `RemoteRoute.capsFrameRate`). `StreamScreen` re-sends the viewport when
-    /// the first two change, and the host restarts its capture and encoder at the new rate. A LAN
-    /// device at 120 beside a remote one still keeps the shared stream at 120.
-    static func wantedFPS(remote: Bool = false) -> Int {
-        let ceiling = screenMaximumFPS()
-        let rate = ProcessInfo.processInfo.isLowPowerModeEnabled ? min(60, ceiling) : ceiling
-        return remote ? min(60, rate) : rate
+    /// The rate the host should stream at for this session's screen: its ceiling (`screenMaximumFPS`:
+    /// 120 on ProMotion iPads and iPhones, 60 on the iPad mini and other 60 Hz panels), or 60 while
+    /// Low Power Mode is on, which caps the panel at 60 anyway, or while `remote` (away from home
+    /// through a VPN or over the internet: `RemoteRoute.capsFrameRate`). `StreamScreen` re-sends the
+    /// viewport when the ceiling changes (this window moved to another screen, or the screen's mode
+    /// changed) and the host restarts its capture and encoder at the new rate. A LAN device at 120
+    /// beside a remote one still keeps the shared stream at 120.
+    func wantedFPS(remote: Bool = false) -> Int {
+        ScreenRatePolicy.wanted(ceiling: screenMaximumFPS,
+                                lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                                remote: remote)
     }
 
     /// This session is away from home through a VPN or over the internet, so it asks for 60 fps.
     var awayCapsFrameRate: Bool { remoteRoute?.capsFrameRate ?? false }
 
-    /// The fastest rate this device's screen shows, Low Power Mode aside: 120 on ProMotion, 60 on
-    /// the iPad mini and other 60 Hz panels. The Settings panel's frame rate note tells the two
-    /// reasons for a 60 fps stream apart with it.
-    static func screenMaximumFPS() -> Int {
+    /// The screen rate before this session's window attaches (and the fallback when no owning scene
+    /// is known): the app's foreground-active connected scene's screen, else its first scene's, else
+    /// 60. This is the single-window rule `screenMaximumFPS` used before issue #209.
+    static func initialScreenMaximumFPS() -> Int {
+        resolveScreenMaximumFPS(owning: nil)
+    }
+
+    /// Re-reads `screenMaximumFPS` from this session's own window's screen (`owningViewerScene`,
+    /// through `MacMenuHub`) and the connected scenes. Publishes a change so the viewport and the
+    /// Settings footnote follow it, and updates the sound's playout refresh. Main thread.
+    func refreshScreenMaximumFPS() {
+        let next = Self.resolveScreenMaximumFPS(owning: owningViewerScene?.screen.maximumFramesPerSecond)
+        guard next != screenMaximumFPS else { return }
+        screenMaximumFPS = next
+        sound.setRefresh(1 / Double(next))
+    }
+
+    /// This session's screen ceiling: its own window's screen first, then a foreground-active
+    /// connected scene, then the first connected scene, at least 30, 60 with no scene. DEBUG
+    /// `-SillScreenFPS 120` stands in for a ProMotion screen on a 60 Hz simulator (S8).
+    private static func resolveScreenMaximumFPS(owning: Int?) -> Int {
         #if DEBUG
-        // `-SillScreenFPS 120`: the simulator's 60 Hz screen stands in for a ProMotion one, so the
-        // 60 fps request away from home and its footnote can be checked there (S8).
         let forced = UserDefaults.standard.integer(forKey: "SillScreenFPS")
         if forced > 0 { return forced }
         #endif
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        // `connectedScenes` is unordered: prefer the scene the user is looking at.
-        let screen = (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.screen
-        return max(30, screen?.maximumFramesPerSecond ?? 60)
+        let active = scenes.first { $0.activationState == .foregroundActive }
+        return ScreenRatePolicy.maximum(owning: owning,
+                                        foregroundActive: active?.screen.maximumFramesPerSecond,
+                                        firstConnected: scenes.first?.screen.maximumFramesPerSecond)
+    }
+
+    /// The session's screen can change when its window moves between screens (Stage Manager's
+    /// external display), a screen's mode changes, or scenes connect, leave or activate (issue
+    /// #209). A scene's screen move has no public notification, so a one-second check catches it
+    /// too; `refreshScreenMaximumFPS` only publishes an actual change. From init, main thread.
+    func observeScreenRate() {
+        let center = NotificationCenter.default
+        for name in [UIScreen.modeDidChangeNotification, UIScene.willConnectNotification,
+                     UIScene.didDisconnectNotification, UIScene.didActivateNotification,
+                     UIScene.willDeactivateNotification, UIApplication.didBecomeActiveNotification,
+                     UIWindow.didBecomeKeyNotification, UIWindow.didBecomeVisibleNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.refreshScreenMaximumFPS()
+            }
+        }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            self?.refreshScreenMaximumFPS()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        screenRateTimer = timer
     }
 }
 

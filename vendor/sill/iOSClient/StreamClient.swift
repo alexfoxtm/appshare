@@ -628,10 +628,19 @@ final class StreamClient: ObservableObject {
     /// Whether the Mac had sound (`macHasSound`) when a move handed the session over: the panel's Mute
     /// switch stays until the new connection's first kind 16 says (the same Mac). Nil outside a move. Main.
     var soundAcrossMove: Bool?
+    /// The fastest rate this session's screen shows, Low Power Mode aside: 120 on ProMotion, 60 on
+    /// the iPad mini and other 60 Hz panels, at least 30. This session's own window's screen
+    /// (`owningViewerScene`, through MacMenuHub) wins over the app's other connected scenes (#209,
+    /// `ScreenRatePolicy`). Published so Settings' footnote and StreamScreen's viewport follow a
+    /// window moved to another screen. Main thread.
+    @Published var screenMaximumFPS: Int = StreamClient.initialScreenMaximumFPS()
     /// The sound's output: its queue, the playout, the decoder and the engine. The panel's refresh is
-    /// this device's screen's, as the viewport reads it (`screenMaximumFPS`: the scene's screen, not
-    /// `UIScreen.main`), once, as the client is made on the main thread.
-    let sound = AudioOutput(refresh: 1 / Double(StreamClient.screenMaximumFPS()))
+    /// this session's screen's, as the viewport reads it (`screenMaximumFPS`: its window's screen, not
+    /// `UIScreen.main`), read again when that changes (`refreshScreenMaximumFPS`).
+    let sound = AudioOutput(refresh: 1 / Double(StreamClient.initialScreenMaximumFPS()))
+    /// Re-reads `screenMaximumFPS` while the session lives, so a scene moved between screens (which
+    /// has no public notification) follows its new screen within a second. Main thread.
+    var screenRateTimer: Timer?
 
     /// The Mac's current cursor image (hotspot and size in points), for the pointer sprite, whichever
     /// pointer it shows. Not @Published for the same reason as `presence`. Main thread.
@@ -3498,6 +3507,8 @@ final class StreamClient: ObservableObject {
         observePictureActivation()
         // A call pausing the microphone (StreamClient+Microphone).
         observeMicrophoneInterruptions()
+        // This session's screen rate can change with its window's screen (issue #209).
+        observeScreenRate()
     }
 
     // MARK: - The picture's recovery
@@ -3727,6 +3738,7 @@ final class StreamClient: ObservableObject {
     }
 
     deinit {
+        screenRateTimer?.invalidate()
         fileSceneObservers.forEach(NotificationCenter.default.removeObserver)
         if let id = backgroundGrace?.id {
             DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(id) }
@@ -4898,7 +4910,7 @@ final class StreamClient: ObservableObject {
         homeInfo.moveStarted()
         homeMoveViewport = lastViewport.map { v -> Viewport in
             var home = v
-            home.fps = StreamClient.wantedFPS(remote: false)
+            home.fps = wantedFPS(remote: false)
             return home
         }
         if let wired = wiredDial(for: mac) {

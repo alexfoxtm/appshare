@@ -1043,14 +1043,13 @@ struct StreamScreen: View {
         .onChange(of: FullScreenPolicy.mustShow(fullScreenSituation)) { _, reason in
             if let reason, chrome != .shown { showChrome(by: reason.rawValue, person: false) }
         }
-        // The stream rate follows the panel (`StreamClient.wantedFPS`): re-send when Low Power Mode
-        // toggles or the screen's mode changes. Both notifications can arrive off the main thread.
+        // The stream rate follows this window's screen (`wantedFPS`): re-send when Low
+        // Power Mode toggles (the notification can arrive off the main thread) or when the session's
+        // screen changes (its window moved to another screen, or that screen's mode changed).
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: RunLoop.main)) { _ in
             sendViewport(after: 0.25)
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIScreen.modeDidChangeNotification).receive(on: RunLoop.main)) { _ in
-            sendViewport(after: 0.25)
-        }
+        .onChange(of: client.screenMaximumFPS) { _, _ in sendViewport(after: 0.25) }
         // Away from home the stream rate follows the route (60 fps through a VPN or the internet): a
         // session that stops being away (the move home) asks for its full rate whatever path it took
         // (docs/remote-bundle-plan.md §7.3).
@@ -1196,7 +1195,8 @@ struct StreamScreen: View {
             guard !Task.isCancelled, client.macTerminal == nil, client.connected, client.connection === connection,
                   size.width > 0, size.height > 0 else { return }
             if usesScopedViewer, scenePhase != .active { return }
-            let fps = StreamClient.wantedFPS(remote: client.awayCapsFrameRate)
+            client.refreshScreenMaximumFPS()
+            let fps = client.wantedFPS(remote: client.awayCapsFrameRate)
             let request = Viewport(width: Double(size.width), height: Double(size.height),
                                    scale: usesScopedViewer ? nil : textScale, fps: fps,
                                    fitSharedWindow: usesScopedViewer ? true : nil)

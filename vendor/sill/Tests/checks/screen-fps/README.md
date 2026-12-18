@@ -1,0 +1,5 @@
+# `screen-fps`
+
+**Checks:** issue #209: the frame rate a session asks its Mac for comes from its own window's screen, not the first `foregroundActive` scene in Stage Manager's unordered connected scenes. Two windows on a 120 Hz iPad screen and a 60 Hz external display ask for 120 and 60 whichever scene the connected list yields first; before a window attaches (a single window or startup) the old foreground-active then first-scene rule and 60 fallback are unchanged; the ceiling is at least 30; Low Power Mode and away-from-home caps stay 60/unchanged. Reads `StreamClient+Viewport.swift`, `StreamClient.swift`, `StreamScreen.swift`, `HostSettingsPanel.swift`, `MacMenuHub.swift`, `AudioOutput.swift` and `Sill.xcodeproj/project.pbxproj` as source text to pin the per-client `screenMaximumFPS`/`wantedFPS`, the project's compile of `ScreenRatePolicy.swift`, the home move, the viewport re-send when the session moves screens, the Settings footnote, the sound's refresh and the screen-change observers.
+
+**Compiles:** `iOSClient/ScreenRatePolicy.swift` with `main.swift` (`swiftc`). The UI files are read as source text, not compiled or built.

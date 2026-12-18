@@ -1290,18 +1290,18 @@ struct HostSettingsPanel: View {
     }
 
     /// Under the stream rows: what Quality counts and what its top presets need (the Mac's
-    /// Settings › Streaming says the same). A frame rate limit above what this screen shows changes
-    /// nothing for it, which is worth saying on a 60 Hz device; away from home this device asks
-    /// for 60 fps.
+    /// Settings › Streaming says the same). A frame rate limit above what this window's screen shows
+    /// changes nothing for it, which is worth saying on a 60 Hz screen; away from home this session
+    /// asks for 60 fps.
     private var streamFooter: String {
         _ = powerState
         var text = "Quality is per 60 fps; a 120 fps stream gets twice as much. " + QualityPreset.fastLinkNote
         let away = client.awayCapsFrameRate
-        let wanted = StreamClient.wantedFPS(remote: away)
+        let wanted = client.wantedFPS(remote: away)
         guard wanted < 120 else { return text }
-        if away, StreamClient.wantedFPS() > wanted {
+        if away, client.wantedFPS() > wanted {
             text += " Away from home, this \(device) asks for \(wanted) fps, which halves the data your Mac sends."
-        } else if ProcessInfo.processInfo.isLowPowerModeEnabled, StreamClient.screenMaximumFPS() >= 120 {
+        } else if ProcessInfo.processInfo.isLowPowerModeEnabled, client.screenMaximumFPS >= 120 {
             text += " Low Power Mode holds this \(device) to \(wanted) fps."
         } else {
             text += " This \(device) shows up to \(wanted) fps."

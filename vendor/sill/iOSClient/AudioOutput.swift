@@ -455,6 +455,16 @@ final class AudioOutput {
     /// The stream's frame rate, for the guard's one frame. Any thread.
     func setStreamFPS(_ fps: Int) { queue.async { [self] in if fps > 0 { streamFPS = Double(fps); readLatencies() } } }
 
+    /// This session's screen's refresh, for the playout's picture lag (issue #209: its own window's
+    /// screen). A move to another screen changes it; the next latency reading uses it. Any thread.
+    func setRefresh(_ refresh: Double) {
+        queue.async { [self] in
+            guard refresh > 0, refresh != self.refresh else { return }
+            self.refresh = refresh
+            if engine != nil { readLatencies() }
+        }
+    }
+
     /// The pings' median round trip of the last second (rule 13's threshold). Any thread.
     func rtt(median ms: Int?) { queue.async { [self] in model.rtt(median: ms.map { Double($0) / 1000 }) } }
 
