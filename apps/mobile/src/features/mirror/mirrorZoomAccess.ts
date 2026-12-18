@@ -59,6 +59,9 @@ export function useMirrorZoomAccess({
   windowShare,
   display,
   galaxy,
+  initialMode,
+  keepMode = false,
+  onModeChange,
   captureToken,
   isRouteActive,
   subscribeToRouteInactive,
@@ -73,6 +76,12 @@ export function useMirrorZoomAccess({
   display: string;
   /** The Galaxy view: its start rule allows a side-only crop to fill. */
   galaxy?: boolean;
+  /** The mode a recreated screen had, restored once the new view settles. */
+  initialMode?: MirrorZoomMode;
+  /** Keep the mode across a display change instead of picking Fit or Fill again (Android). */
+  keepMode?: boolean;
+  /** The settled mode, so the screen can keep it across a recreation. */
+  onModeChange?: (mode: MirrorZoomMode) => void;
   captureToken: () => MirrorActionToken;
   isRouteActive: () => boolean;
   subscribeToRouteInactive: (retire: () => void) => () => void;
@@ -87,7 +96,11 @@ export function useMirrorZoomAccess({
   const live = useRef<Mount | null>(null);
   const [viewport, setViewport] = useState<Viewport | null>(null);
   /** Last settled switch choice: a transient null viewport must not flicker it. */
-  const [zoomSwitch, setZoomSwitch] = useState(initialZoomSwitchState);
+  const [zoomSwitch, setZoomSwitch] = useState(() =>
+    initialMode === undefined
+      ? initialZoomSwitchState
+      : chooseZoomSwitchMode(initialZoomSwitchState, initialMode),
+  );
   const latest = useRef<Viewport | null>(null);
   /**
    * Last settled magnification. A pinch reports frames while `viewport` is
@@ -101,6 +114,11 @@ export function useMirrorZoomAccess({
   const controls = useMemo(() => ({ busy }), [busy]);
   const enabled = useRef(controls);
   /**
+   * A mode the recreated view has not drawn yet: the screen's saved choice,
+   * applied once the new viewport settles.
+   */
+  const restore = useRef<MirrorZoomMode | null>(initialMode ?? null);
+  /**
    * A display change waiting for its pane to stop changing. Every report past the old pane
    * replaces the candidate and re-arms the quiet period, so an in-between pane of a rotation
    * or fold can never be the one the choice reads.
@@ -113,7 +131,9 @@ export function useMirrorZoomAccess({
     viewport: Viewport | null;
     /** The quiet period after the last pane report. */
     timer: ReturnType<typeof setTimeout> | null;
-  }>({ display, from: null, pending: false, viewport: null, timer: null });
+    /** The mode before the change; the Galaxy keeps it instead of picking again. */
+    mode: MirrorZoomMode;
+  }>({ display, from: null, pending: false, viewport: null, timer: null, mode: zoomSwitch.mode });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the native pane resizes after this commit; the restart waits for its viewport
   useLayoutEffect(() => {
@@ -126,8 +146,10 @@ export function useMirrorZoomAccess({
       pending: true,
       viewport: null,
       timer: null,
+      // Captured before the moving panes can flip the switch's reading.
+      mode: zoomSwitch.mode,
     };
-  }, [display]);
+  }, [display, zoomSwitch.mode]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the settle timer belongs to this hook's lifetime
   useEffect(
@@ -146,9 +168,10 @@ export function useMirrorZoomAccess({
       setMount(next);
       setViewport(null);
       // A new native view is a new base: nothing is held from the old one.
-      setZoomSwitch(initialZoomSwitchState);
+      // The Galaxy keeps the mode (its report settles it); iOS starts over.
+      setZoomSwitch((state) => (keepMode ? { ...state, held: false } : initialZoomSwitchState));
     },
-    [captureToken],
+    [captureToken, keepMode],
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- even a batched blur and refocus must replace the native view
@@ -182,7 +205,11 @@ export function useMirrorZoomAccess({
     if (!current()) return;
     if (next.picture.width > 0 && next.picture.height > 0) lastPicture.current = next.picture;
     if (next.pictureReady && next.gesture === "idle") setSettledScale(next.zoom);
-    setZoomSwitch((state) => readZoomSwitch(state, next));
+    // While a kept mode waits for its new pane, a moving viewport cannot flip
+    // the switch: the restart applies the mode that was chosen.
+    if (!(keepMode && restart.current.pending)) {
+      setZoomSwitch((state) => readZoomSwitch(state, next));
+    }
     if (!next.pictureReady || next.gesture !== "idle") {
       request.current++;
       if (latest.current !== null) {
@@ -201,6 +228,13 @@ export function useMirrorZoomAccess({
         if (restart.current !== due || !due.pending) return;
         applyRestart.current();
       }, MIRROR_RECHOICE_SETTLE_MS);
+    }
+    // A kept mode is drawn again on the new pane; the native command resolves
+    // the cover from that pane, never from a scale read on the old one.
+    const wanted = restore.current;
+    if (wanted !== null && !busy && next.pictureReady && next.gesture === "idle") {
+      restore.current = null;
+      if (wanted === "fill" ? !next.isCover : !next.isFit) void startAgain(wanted);
     }
     const previous = latest.current;
     if (
@@ -242,10 +276,21 @@ export function useMirrorZoomAccess({
       if (!due.pending || busy || settled === null || !current()) return;
       due.pending = false;
       due.viewport = null;
-      const mode = autoStartMode(settled, windowShare, galaxy);
+      // The Galaxy keeps the person's Fit or Fill across a fold; elsewhere
+      // the start rule reads the new pane again.
+      const mode = keepMode ? due.mode : autoStartMode(settled, windowShare, galaxy);
       if (mode === "fit" ? !settled.isFit : !settled.isCover) void startAgain(mode);
+      else setZoomSwitch((state) => chooseZoomSwitchMode(state, mode));
     };
   });
+
+  // One report per settled mode, so a recreated screen can keep it.
+  const modeChanged = useRef(onModeChange);
+  modeChanged.current = onModeChange;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the mode is this hook's state; the screen keeps it outside React
+  useEffect(() => {
+    modeChanged.current?.(zoomSwitch.mode);
+  }, [zoomSwitch.mode]);
 
   async function run(action: string) {
     const before = latest.current;
@@ -307,7 +352,6 @@ export function useMirrorZoomAccess({
     mounted: owned,
     ref,
     // The native picture size, for the controls rail's letterbox bands.
-    // oxlint-disable-next-line react/refs -- the native picture size only labels the rail's letterbox bands, not render input
     picture: lastPicture.current,
     /** The shown part of the picture; a crop means the rest is reachable by panning. */
     visible: viewport?.visible ?? null,

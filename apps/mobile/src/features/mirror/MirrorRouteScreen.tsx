@@ -178,18 +178,21 @@ export function MirrorRouteScreen(props: {
   }
 
   // A press owns its intent: a replacement for the same Mac and revision
-  // must not inherit the previous press's stage state.
+  // must not inherit the previous press's stage state. The same key names the
+  // screen's kept choices, so a recreation restores them and a new press does
+  // not inherit them.
+  const stageKey =
+    selection.macId +
+    ":" +
+    selection.revision +
+    ":" +
+    (selection.intent ?? "manual") +
+    ":" +
+    (selection.press ?? 0);
   return (
     <MirrorStage
-      key={
-        selection.macId +
-        ":" +
-        selection.revision +
-        ":" +
-        (selection.intent ?? "manual") +
-        ":" +
-        (selection.press ?? 0)
-      }
+      key={stageKey}
+      screenKey={stageKey}
       macId={selection.macId}
       revision={selection.revision}
       intent={selection.intent}
