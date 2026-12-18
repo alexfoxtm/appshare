@@ -1049,6 +1049,9 @@ package final class StreamCoordinator {
             server.setStreaming(active != .none)   // link keepalive ticks while a source is live
             // The Mac's cursor shape, never while it is locked (LockPolicy: another user's, or the lock screen's).
             cursorShapes.running = !scopedWindowMode && active != .none && lockAllowed.pointer
+            // The Mac's text focus follows the same rule, then re-reads: the source may have changed.
+            textInput.running = active != .none && lockAllowed.pointer
+            textInput.refresh()
             pointer.setGeometry(scopedWindowMode ? nil : pointerGeometry(), fps: fps)   // also on a restart of the same source
             menuTargetChanged()                     // the menus' app follows the source (only for devices that asked)
             audioFollow()                           // and the sound (the same app keeps its stream)
@@ -1169,6 +1172,9 @@ package final class StreamCoordinator {
     private var deselectWhenSettled = false
     /// The Mac's cursor shape, streamed to the clients that draw the pointer themselves.
     let cursorShapes = CursorShapeWatcher()
+    /// Where the Mac's text focus is, streamed to the clients so their keyboard follows it
+    /// (kind 225, issue #398).
+    let textInput = TextInputFocusWatcher()
     private let macName: String
     /// In every window list (`WindowList.launchID`): a device moving its session from AWDL to the
     /// network checks that the new connection reaches this same running host, since the Bonjour
@@ -1923,6 +1929,8 @@ package final class StreamCoordinator {
                                                  payload: Wire.encode(CursorKind(standard: standard))))
             self?.server.broadcast(StreamMessage(kind: .cursorShape, timestamp: now, isKeyframe: false, payload: blob))
         }
+        textInput.source = { [weak self] in self?.textInputSource() }
+        textInput.onChange = { [weak self] focus in self?.sendTextInputFocus(focus) }
         catalog.onInstalledAppsReady = { [weak self] apps in
             guard let self else { return }
             self.server.broadcast(StreamMessage(kind: .appList, timestamp: Date().timeIntervalSince1970,
@@ -3715,6 +3723,8 @@ package final class StreamCoordinator {
         status.update { $0.offConsoleView = view }      // the card's subtitle
         clipboard.setLocked(!allowed.clipboard)
         cursorShapes.running = active != .none && allowed.pointer
+        textInput.running = active != .none && allowed.pointer
+        textInput.refresh()                  // the focused app may be the lock screen's now, or this session's again
         pointer.setGeometry(pointerGeometry(), fps: fps)     // nothing of the pointer read while locked
         if now.locked {
             fileTransfer.macLocked()
@@ -3979,6 +3989,35 @@ package final class StreamCoordinator {
             guard !synthetic else { return nil }
             if virtualDisplay, stage.isStaged, let onScreen = stage.captureRectOnScreen { return .rect(onScreen) }
             return currentSourceRect().map { .window(id, $0) }
+        }
+    }
+
+    // MARK: The Mac's text focus (kind 225, issue #398)
+
+    /// The shared display or window the text-focus hints are judged against, in the injector's
+    /// space: a Mirror's display (its capture's bounds, not the catalog's Desktop stop, which is
+    /// another display when the viewer mirrors a second screen), else the active source's
+    /// rectangle, which is what the pointer and input are mapped onto.
+    private func textInputSource() -> TextInputFocusWatcher.Source? {
+        if let mirror = mirrorCapture { return .init(rect: mirror.bounds, window: nil) }
+        guard let rect = currentSourceRect() else { return nil }
+        if case .window(let id) = active { return .init(rect: rect, window: id) }
+        return .init(rect: rect, window: nil)
+    }
+
+    /// The debounced focus hint, to the devices that may see this stream: the scoped grant's
+    /// recipient on a scoped host, every ready device otherwise.
+    private func sendTextInputFocus(_ focus: TextInputFocus) {
+        let message = StreamMessage(kind: .textInputFocus, timestamp: Date().timeIntervalSince1970,
+                                    isKeyframe: false, payload: Wire.encode(focus))
+        if let mirror = mirrorCapture {
+            // The picture tag admits it through the Mirror's own gate, as its frames are.
+            server.broadcast(message, picture: .mirror(display: mirror.display),
+                             scopedGeneration: mirror.generation, captureEpoch: mirror.epoch)
+        } else if let share = scopedShare {
+            server.broadcast(message, scopedGeneration: share.publication.generation, captureEpoch: share.captureEpoch)
+        } else {
+            server.broadcast(message)
         }
     }
 

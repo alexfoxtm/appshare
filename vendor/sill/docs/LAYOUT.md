@@ -434,6 +434,15 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   some device is sent it (`PointerWatch.samplerInterval`), and sends kind 26
   to every device not moving it; InputInjector notes each pointer and scroll
   post just before it and, on a synthetic host, posts nothing (`in.dry`).
+  The Mac's text focus (issue #398): `TextInputFocusWatcher` observes the
+  frontmost app's focused element (`kAXFocusedUIElementChangedNotification`,
+  and app activation) while a source streams and the lock allows the pointer,
+  and `TextInputFocusPolicy` (pure) decides what takes text (the text roles,
+  an element macOS marks editable, a terminal's view) and maps its caret's or
+  field's frame into the shared display or window's own space; each change,
+  debounced to at most one per 100 ms (`TextInputFocusDebouncer`), goes to the
+  devices as kind 225 `textInputFocus` (`Sources/StreamProtocol/TextInputFocus.swift`),
+  which older devices skip. `Tests/checks/text-input-focus`.
   Trackpad gestures: `GestureChords` (kind 28's gesture as the Mac's own
   shortcut for its action, the first of its shortcuts that is on; the view
   Sill's last gesture opened, which the opposite gesture closes; the log line;

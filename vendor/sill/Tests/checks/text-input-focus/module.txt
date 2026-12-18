@@ -1,0 +1,3 @@
+Sources/StreamProtocol/*.swift
+Sources/SillHost/TextInputFocusPolicy.swift
+flags: -package-name sill

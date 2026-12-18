@@ -169,6 +169,11 @@ public enum StreamMessageKind: UInt8 {
     // companions that are part of it. Older readers map it to `.unknown` and skip it. Sent only to a
     // device whose hello said `captureGeometry`, and only when the mapping changes.
     case captureGeometry = 224 // host → device: JSON CaptureGeometry (CaptureGeometry.swift)
+    // Where the Mac's text focus is (issue #398), after the group's 224: the pointer's kind 14
+    // group's companion, so a phone opens its keyboard by itself. Older readers map it to
+    // `.unknown` and skip it. JSON TextInputFocus (TextInputFocus.swift), debounced.
+    case textInputFocus = 225 // host → device: JSON TextInputFocus — editable, and the frame of the field or caret
+                              // on the shared display or window (its own space, points), when focus enters or leaves text
     // The shared window's wait (issue #390): the window is minimized, on another Space or its app is
     // hidden, and again when it is back. Older readers map it to `.unknown` and skip it.
     case sharedWindowWait = 226 // host → device: JSON SharedWindowWait (SharedWindowWait.swift), once
