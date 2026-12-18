@@ -1,5 +1,22 @@
 import Foundation
 
+struct StartFailure: Error {}
+
+final class FailingStream: ScopedCaptureStream, @unchecked Sendable {
+    private let lock = NSLock()
+    private var stops = 0
+    var stopCount: Int { lock.withLock { stops } }
+
+    func startCapture(completionHandler: (@Sendable (Error?) -> Void)?) {
+        completionHandler?(StartFailure())
+    }
+
+    func stopCapture(completionHandler: (@Sendable (Error?) -> Void)?) {
+        lock.withLock { stops += 1 }
+        completionHandler?(nil)
+    }
+}
+
 final class FakeStream: ScopedCaptureStream, @unchecked Sendable {
     private typealias Completion = @Sendable (Error?) -> Void
     private let lock = NSLock()
@@ -62,10 +79,16 @@ precondition(ScopedCaptureRecovery.wakesFirst(displayAsleep: true, noDisplay: fa
 precondition(ScopedCaptureRecovery.wakesFirst(displayAsleep: false, noDisplay: true, wakeAllowed: true))
 precondition(!ScopedCaptureRecovery.wakesFirst(displayAsleep: true, noDisplay: true, wakeAllowed: false))
 precondition(!ScopedCaptureRecovery.wakesFirst(displayAsleep: false, noDisplay: false, wakeAllowed: true))
-precondition(ScopedCaptureRecovery.permits(errorDomain: captureDomain, code: -3821))
-precondition(!ScopedCaptureRecovery.permits(errorDomain: captureDomain, code: -3801) &&
+for code in [-3802, -3804, -3805, -3811, -3821] {
+    precondition(ScopedCaptureRecovery.permits(errorDomain: captureDomain, code: code))
+}
+precondition(!ScopedCaptureRecovery.permits(errorDomain: captureDomain, code: -3803) &&
+             !ScopedCaptureRecovery.permits(errorDomain: captureDomain, code: -3801) &&
              !ScopedCaptureRecovery.permits(errorDomain: captureDomain, code: -3817) &&
              !ScopedCaptureRecovery.permits(errorDomain: "Other", code: -3821))
+var nonFinite = ScopedCaptureRecovery()
+precondition(nonFinite.nextDelay(current: true, now: .nan) == nil
+    && nonFinite.nextDelay(current: true, now: .infinity) == nil)
 var cancelledRecovery = ScopedCaptureRecovery()
 precondition(cancelledRecovery.nextDelay(current: true) == 0.25)
 precondition(cancelledRecovery.nextDelay(current: false) == nil)
@@ -77,6 +100,12 @@ for attempt in 0..<3 {
 precondition(flapping.nextDelay(current: true, now: 6) == nil)
 flapping.recovered(now: 7)
 precondition(flapping.nextDelay(current: true, now: 7 + ScopedCaptureRecovery.stableDuration) == 0.25)
+let failing = FailingStream()
+do {
+    try await failing.startBoundedCapture(until: clock.now + .seconds(1))
+    preconditionFailure("A failed start succeeded")
+} catch is StartFailure {}
+precondition(failing.stopCount == 0)
 for scoped in [true, false] {
     let active = FakeStream()
     try await active.startBoundedCapture(until: scoped ? clock.now + .seconds(1) : nil)
@@ -126,6 +155,7 @@ precondition(CaptureRestart.cause(domain: ordinaryDomain, code: -3801) == .permi
 precondition(CaptureRestart.cause(domain: ordinaryDomain, code: -3803) == .permission)
 precondition(CaptureRestart.cause(domain: ordinaryDomain, code: -9999) == .other(ordinaryDomain, -9999))
 precondition(CaptureRestart.cause(domain: "Other", code: 0) == .other("Other", 0))
+precondition(CaptureRestart.cause(domain: "Other", code: -3821) == .other("Other", -3821))
 // The AnswerWithin half: a bounded call that never answered is a reason to try again.
 precondition(CaptureRestart.cause(error: ScopedCaptureWait.TimedOut()) == .noAnswer)
 precondition(CaptureRestart.cause(error: NSError(domain: ordinaryDomain, code: -3821, userInfo: nil)) == .system)
@@ -182,6 +212,11 @@ precondition(rule.note == "The capture couldn't start again. Pick a window on th
 var rescue = rule.displaysChanged(context: live, at: 1100)
 precondition(rescue.tryIn == 0 && rule.tries == 5)
 precondition(rescue.line == "Capture: the displays changed; trying the whole desktop again.")
+var samePick = CaptureRestart()
+samePick.selectBegan(at: 1100)
+_ = samePick.stopped(.system, code: nil, wanted: .desktop, what: "the whole desktop", context: live, at: 1100)
+samePick.picked(.desktop)
+precondition(samePick.phase == .trying)
 rule.picked(.window(42))
 precondition(rule.phase == .idle)
 

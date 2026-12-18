@@ -6,6 +6,10 @@ Duplicate completions resume each wait once.
 A start that succeeds after its deadline retires its old stream, while a successor stream stays
 active. The fixture verifies both the initial timeout retirement and the late-success retirement.
 
+**Mutants:** `run.sh --mutants` changes one behavior at a time in its own copy of the sources (one
+folder per mutant under `.build/checks/scoped-capture/mutants/`, never the file itself) and requires
+this check to fail on every one.
+
 **Compiles:** `ScopedCaptureLifecycle.swift` with a synthetic capture stream, plus the pure
 `CaptureRestart.swift` rule for the ordinary capture. The fixture uses no
 ScreenCaptureKit session, real windows, audio, identities, or system permission prompts.
