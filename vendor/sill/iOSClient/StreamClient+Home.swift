@@ -886,6 +886,22 @@ extension StreamClient {
                   link: link, linkSaved: link, scannedSecret: secret)
     }
 
+    /// A failed pairing at the home card. A wrong code stays on the card under its field; a
+    /// refusal that sends the person to the Mac's row folds the card (`homeAsk` nil) and leaves
+    /// its words as the connect screen's status line above that row, which VoiceOver announces.
+    /// Over a stream the overlay says its own words and there is no card to fold. Main thread.
+    private func homeCardFailed(_ problem: PairingProblem, overlay: Bool) {
+        pairing = .failed(problem)
+        guard !overlay, homeAsk != nil else { return }
+        switch problem {
+        case .homeStopped, .homeExpired, .homeClosed, .homeProofFailed, .homeNoAnswer:
+            cancelHomeAsk(idleStatus: false)
+            status = problem.text
+        default:
+            break
+        }
+    }
+
     /// A proof at the home door: `sill-pair/1` to each target in turn, pinned to `pin`, kind 19
     /// `qr` or `code` with proof_D; kind 20 ok with proof_M checked and naming that key: saved
     /// (`homeTLS`, the Bonjour name), then a pinned session on the row, or over a stream the
@@ -939,7 +955,7 @@ extension StreamClient {
                     self.pair(link: link, overlay: overlay, scanned: scannedSecret != nil)
                     return
                 }
-                self.pairing = .failed(overlay ? .noAnswerOverStream(name) : .homeNoAnswer(name))
+                self.homeCardFailed(overlay ? .noAnswerOverStream(name) : .homeNoAnswer(name), overlay: overlay)
             }
         }
         dialer.start()
@@ -951,7 +967,7 @@ extension StreamClient {
         // Over a stream (Pair This iPad…) no row can be tapped: its words say what to do there.
         let proofFailed: PairingProblem = overlay ? .proofFailedOverStream(name) : .homeProofFailed(name)
         guard case .answer(let r, let key) = outcome else {
-            pairing = .failed(proofFailed)
+            homeCardFailed(proofFailed, overlay: overlay)
             return
         }
         guard r.ok else {
@@ -959,7 +975,7 @@ extension StreamClient {
                 retry(max(0.2, min(r.retryAfter ?? 1, 10)))      // once, silently
                 return
             }
-            pairing = .failed(Self.homeProblem(for: r, mac: name, overStream: overlay))
+            homeCardFailed(Self.homeProblem(for: r, mac: name, overStream: overlay), overlay: overlay)
             return
         }
         // Nothing is saved unless the Mac proved it knows the same key, for the keys of this very
@@ -967,7 +983,7 @@ extension StreamClient {
         guard let key, let proofM = r.proof.flatMap(Base64URL.decode),
               PairingProof.isValidMacProof(proofM, key: key, macFingerprint: w.fingerprint, deviceFingerprint: identity.fingerprint),
               r.macID == MacID.make(fingerprint: w.fingerprint), r.recognitionKey.flatMap(Base64URL.decode)?.count == 32 else {
-            pairing = .failed(proofFailed)
+            homeCardFailed(proofFailed, overlay: overlay)
             return
         }
         // Over a stream whose Mac is the one just paired, the session is now with a saved Mac and
