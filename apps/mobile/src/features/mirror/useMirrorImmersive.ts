@@ -42,10 +42,12 @@ export function useMirrorInsetHold(input: {
   readonly geometry: string;
   readonly insets: MirrorInsetEdges;
   readonly metrics: NativeLayoutMetrics | null;
+  /** The same fact that hides the status bar: the extension follows it. */
+  readonly barsHidden: boolean;
 }): {
   readonly insets: MirrorInsetEdges;
   readonly metrics: NativeLayoutMetrics | null;
-  /** The bars are actually away, so the picture may use their bottom room. */
+  /** The bars are away, so Fill may use their bottom room. */
   readonly barsAway: boolean;
 } {
   const [hold, setHold] = useState<MirrorInsetHold | null>(null);
