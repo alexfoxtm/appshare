@@ -4,6 +4,7 @@ import * as Haptics from "expo-haptics";
 import { useRef, useState } from "react";
 import { useWindowDimensions, View } from "react-native";
 
+import { MOBILE_LIST_TEXT_COLUMN } from "../../lib/designTokens";
 import { AppText } from "./AppText";
 import { SymbolView } from "./AppSymbol";
 import type { SliderRowProps } from "./SliderRow.types";
@@ -38,21 +39,33 @@ export function SliderRow(props: SliderRowProps) {
   const shownValue = draftValue === null ? props.value : snap(draftValue);
 
   return (
-    <View className={props.disabled ? "gap-1 p-4 opacity-[0.45]" : "gap-1 p-4"}>
-      <View className="flex-row flex-wrap items-center gap-x-4 gap-y-1">
-        <View className="max-w-full grow flex-row items-center gap-3">
+    <View
+      className={props.disabled ? "gap-1 py-4 opacity-[0.45]" : "gap-1 py-4"}
+      style={{
+        paddingLeft: MOBILE_LIST_TEXT_COLUMN.inset,
+        paddingRight: MOBILE_LIST_TEXT_COLUMN.inset,
+      }}
+    >
+      <View
+        className="max-w-full grow flex-row items-center"
+        style={{ gap: MOBILE_LIST_TEXT_COLUMN.gap }}
+      >
+        <View
+          className="items-center justify-center"
+          style={{ width: MOBILE_LIST_TEXT_COLUMN.icon }}
+        >
           {fontScale < 2 ? (
-            <View className="size-6 items-center justify-center">
-              <SymbolView name={props.icon} size={22} tintColorClassName="accent-icon" />
-            </View>
+            <SymbolView name={props.icon} size={22} tintColorClassName="accent-icon" />
           ) : null}
-          <AppText textRole="body" className="shrink text-foreground">
+        </View>
+        <View className="min-w-0 flex-1 gap-1">
+          <AppText textRole="body" className="text-foreground">
             {props.label}
           </AppText>
+          <AppText textRole="footnote" className="max-w-full text-foreground-muted">
+            {props.formatValue(shownValue)}
+          </AppText>
         </View>
-        <AppText textRole="footnote" className="max-w-full text-foreground-muted">
-          {props.formatValue(shownValue)}
-        </AppText>
       </View>
       <View className="flex-row items-center gap-3">
         {props.minimumIcon ? (

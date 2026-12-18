@@ -128,8 +128,10 @@ export function mirrorBarsAway(hold: MirrorInsetHold | null, current: MirrorInse
 }
 
 /**
- * The picture's bottom while the bars are away: the glass, cleared by the IME
- * (the larger of its height and reserved slot) and by a laptop hinge.
+ * The picture's bottom edge while the bars are away: the glass, cleared only
+ * by the IME (accepted height or reserved slot, whichever is larger) and a
+ * laptop hinge. Chrome keeps the bar's room, so a revealed bar draws over the
+ * picture instead of shrinking it.
  */
 export function mirrorPictureBottom(input: {
   readonly windowHeight: number;
@@ -170,6 +172,7 @@ export function mirrorFillBounds(input: {
  * the bottom room is taken, as on an iPhone or iPad. */
 export function mirrorPictureRect(input: {
   readonly picture: MirrorRect;
+  readonly windowWidth: number;
   readonly windowHeight: number;
   readonly keyboardHeight: number;
   readonly keyboardReservedHeight: number;
@@ -177,29 +180,36 @@ export function mirrorPictureRect(input: {
   readonly posture: MirrorPosture;
   readonly fill: boolean;
   readonly barsAway: boolean;
+  /** Duo glass, rail excluded. Absent on iPhone and iPad. */
   readonly bounds?: MirrorRect;
+  /** The controls are in the horizontal strip, so no rail reserves a side. */
+  readonly topStrip: boolean;
 }): MirrorRect {
   if (!input.barsAway || !input.fill) return input.picture;
-  const bounds = input.bounds ?? {
-    x: input.picture.x,
-    y: input.picture.y,
-    width: input.picture.width,
-    height: Math.max(0, input.windowHeight - input.picture.y),
-  };
   const hingeTop =
     input.hinge !== null && input.hinge.orientation === "horizontal" && input.posture === "laptop"
       ? input.hinge.rect.y - MIRROR_HINGE_CLEARANCE
       : null;
-  const bottom = Math.min(
-    bounds.y + bounds.height,
-    mirrorPictureBottom({
-      windowHeight: input.windowHeight,
-      keyboardHeight: input.keyboardHeight,
-      keyboardReservedHeight: input.keyboardReservedHeight,
-      hingeTop,
-    }),
-  );
-  return { ...bounds, height: Math.max(0, bottom - bounds.y) };
+  const bottom = mirrorPictureBottom({
+    windowHeight: input.windowHeight,
+    keyboardHeight: input.keyboardHeight,
+    keyboardReservedHeight: input.keyboardReservedHeight,
+    hingeTop,
+  });
+  if (input.bounds) {
+    const capped = Math.min(input.bounds.y + input.bounds.height, bottom);
+    return { ...input.bounds, height: Math.max(0, capped - input.bounds.y) };
+  }
+  const height = Math.max(0, bottom - input.picture.y);
+  if (!input.topStrip) return { ...input.picture, height };
+  // The strip is the only chrome above the picture: nothing reserves a side
+  // column, so Fill reaches the side glass under the bar's own inset.
+  return {
+    x: 0,
+    y: input.picture.y,
+    width: Math.max(0, input.windowWidth),
+    height,
+  };
 }
 
 /** The native metrics to lay out with: the held report while the bar is away. */

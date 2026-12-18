@@ -243,10 +243,14 @@ export function MirrorCommandStrip(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- AppState is outside React; leaving the foreground must cancel the hold
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state !== "active") endHold();
+      if (state === "active") return;
+      // A hold and the sticky modifiers are one cut-short gesture: neither
+      // may survive the scene leaving `.active` (a panel over the app).
+      endHold();
+      commitLatch(MIRROR_NO_MODIFIERS);
     });
     return () => subscription.remove();
-  }, [endHold]);
+  }, [commitLatch, endHold]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the hold's timer outlives React unless the strip's unmount clears it
   useEffect(() => () => stopHold(), [stopHold]);

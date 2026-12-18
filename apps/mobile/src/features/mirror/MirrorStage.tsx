@@ -555,9 +555,10 @@ export function MirrorStage(props: {
     !session.leaving && !foreignMac && !session.displaced
       ? describeCloseGuidance(closedReason)
       : null;
-  // A waiting live route names its reason only from the publication the session holds. Without
-  // one, or once a start is admitted, it waits generically.
-  const showChrome = props.active && actionable && !session.loading && !foreignMac;
+  // A waiting live route names its reason only from the publication the session holds.
+  // An inactive scene stays on screen: chrome may not act, and only a real leave ends it.
+  const chromeInForeground = props.foreground && actionable && !session.loading && !foreignMac;
+  const showChrome = props.active && chromeInForeground;
   const chromeInput: MirrorChromeInput = {
     window: { width, height },
     safeArea: insets,
@@ -578,6 +579,10 @@ export function MirrorStage(props: {
   // request asks for, never the IME-reduced one. Input keeps the live chrome.
   const restChrome = deriveMirrorChrome(restingChromeInput(chromeInput));
   const showPicture = showChrome && shareActive && session.sources.unavailable === undefined;
+  // What stays drawn through a foreground interruption: the window chooser,
+  // the update line and the inline app grid are sheets, not gestures.
+  const showPictureInForeground =
+    chromeInForeground && shareActive && session.sources.unavailable === undefined;
   // A menu belongs to a live picture: when the share, route or connection
   // retires it, the anchored surfaces close with it before paint instead of
   // sitting over the error panel (the owner's "Can't reach this Mac" with
@@ -586,11 +591,14 @@ export function MirrorStage(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the picture and route lifetime are external sources for menu state
   useLayoutEffect(() => {
     if (mountPicture && props.active) return;
+    // Menus and the help sheet are gestures: they reset when the scene leaves
+    // `.active` or the picture goes. The Display/App Windows card is a sheet:
+    // it is retired by the route leaving, the connection changing or the
+    // person dismissing it, not by a foreground interruption.
     setOverflowOpen(false);
     setMenuPage("root");
     setHelpOpen(false);
-    retireOpening();
-  }, [mountPicture, props.active, retireOpening]);
+  }, [mountPicture, props.active]);
   /* oxlint-enable react/set-state-in-effect */
   const zoom = useMirrorZoomAccess({
     macId: props.macId,
@@ -1104,6 +1112,7 @@ export function MirrorStage(props: {
         ? { x: 0, y: 0, width, height }
         : mirrorPictureRect({
             picture: pictureRect,
+            windowWidth: width,
             windowHeight: height,
             keyboardHeight,
             keyboardReservedHeight,
@@ -1112,6 +1121,7 @@ export function MirrorStage(props: {
             fill: zoom.mode === "fill",
             barsAway: insetHold.barsAway,
             bounds: fillBoundsFor(railChrome, pictureRect),
+            topStrip: !railChrome.vertical,
           })
       : inactiveSlot;
   // The window chooser may use the free lower page under a laptop fold, which
@@ -1136,6 +1146,7 @@ export function MirrorStage(props: {
   const matchSize = matchRequestSize(
     mirrorPictureRect({
       picture: restingPicture,
+      windowWidth: width,
       windowHeight: height,
       keyboardHeight: 0,
       keyboardReservedHeight: 0,
@@ -1144,6 +1155,7 @@ export function MirrorStage(props: {
       fill: zoom.mode === "fill",
       barsAway: insetHold.barsAway,
       bounds: fillBoundsFor(restChrome, restingPicture),
+      topStrip: !railChrome.vertical,
     }),
   );
   // Any open dropdown owns the screen: the mirrored view must not see a touch
@@ -1307,7 +1319,10 @@ export function MirrorStage(props: {
     loading: session.loading,
     connection: session.connection,
     share: session.share,
-    error: showChrome || recovery !== null ? null : session.error,
+    // The update line carries the error whenever the sheets can draw, not
+    // only while the chrome can act: an inactive scene must keep the start
+    // title instead of surfacing a spent error as it.
+    error: chromeInForeground || recovery !== null ? null : session.error,
     foreignMac,
     closedReason: closedReasonText,
     shareEndedReason,
@@ -1673,12 +1688,18 @@ export function MirrorStage(props: {
     return () => cancelAnimationFrame(frame);
   }, [overflowOpen, pickerOpen, helpOpen]);
 
+  // The update line and the Display card's notice are sheets, not gestures:
+  // they keep their sentence through `inactive` and act on nothing.
   const actionLine =
-    showChrome && session.sources.deniedPermission !== "screenRecording"
+    chromeInForeground && session.sources.deniedPermission !== "screenRecording"
       ? // A person leaving owns no failure line; an explicit notice still shows.
         (notice ?? (session.leaving ? null : session.error))
       : null;
   const livePicture = showPicture && MirrorView !== null && !waitingForWindow;
+  // The update line is a sheet: it keeps its text through `inactive` and is
+  // dismissed only by a real background or by the panel that covers it.
+  const livePictureInForeground =
+    showPictureInForeground && MirrorView !== null && !waitingForWindow;
   // Awake only for a live, in-front Mirror: connecting, failed, ended, blurred
   // and backgrounded states let the phone sleep, and any touch on the stage
   // re-arms the ten-minute limit without a render (mirrorKeepAwake.ts).
@@ -1696,11 +1717,14 @@ export function MirrorStage(props: {
           : null;
   const update = useMirrorUpdate({
     // Without a picture the panel shows the error and the session speaks it.
-    action: notice === null && (!livePicture || actionLine === spentError) ? null : actionLine,
-    pending: livePicture ? pendingStatus : null,
-    control: livePicture ? controlLine : null,
-    slow: livePicture && session.slowLink && session.share?.phase === "sharing",
-    hidden: dropdownOpen || waitingForWindow || !props.active || !props.foreground,
+    action:
+      notice === null && (!livePictureInForeground || actionLine === spentError)
+        ? null
+        : actionLine,
+    pending: livePictureInForeground ? pendingStatus : null,
+    control: livePictureInForeground ? controlLine : null,
+    slow: livePictureInForeground && session.slowLink && session.share?.phase === "sharing",
+    hidden: dropdownOpen || waitingForWindow || !props.foreground,
     isRouteActive: props.isRouteActive,
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restart the expiry timer when a covering panel closes
@@ -2288,7 +2312,7 @@ export function MirrorStage(props: {
           </>
         ) : null}
 
-        {livePicture && update !== null ? (
+        {livePictureInForeground && update !== null ? (
           <MirrorUpdate
             update={update}
             hidden={dropdownOpen}
@@ -2307,7 +2331,7 @@ export function MirrorStage(props: {
           />
         ) : null}
 
-        {pickerOpen && showChrome && panelReachable && opening !== null ? (
+        {pickerOpen && chromeInForeground && panelReachable && opening !== null ? (
           <>
             <MirrorDismissLayer
               testID="mirror-display-scrim"
@@ -2512,7 +2536,8 @@ export function MirrorStage(props: {
         )}
       </MirrorRegion>
 
-      {(waitingForWindow || windowRestart !== null) && (showPicture || windowRestart !== null) ? (
+      {(waitingForWindow || windowRestart !== null) &&
+      (showPictureInForeground || windowRestart !== null) ? (
         <View
           collapsable={false}
           testID="mirror-window-chooser"

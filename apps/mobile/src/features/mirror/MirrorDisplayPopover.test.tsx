@@ -1613,6 +1613,114 @@ it("keeps the native picture mounted through a foreground interruption", async (
   }
 });
 
+it("keeps the update line and its Display notice up through a foreground interruption", async () => {
+  await using ui = await openPopover();
+  await startSharedControl(ui);
+  await act(async () => ui.share({ ...sharing, displayId: "a" }));
+  await act(async () =>
+    ui.emit({ ...matchedControl, screen: { ...matchedControl.screen, currentDisplayId: "a" } }),
+  );
+  native.stopRouteControl.mockRejectedValueOnce({ code: "busy", message: "raw" });
+  const notice = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice"]');
+  await ui.press("Open display options");
+  await ui.press("Match this device");
+  await ui.dismissPicker();
+  expect(notice()?.textContent).toBe("The Mac is busy.");
+  try {
+    // Control Centre / the notification panel: the scene is inactive, but the
+    // update line is a sheet, so its sentence stays.
+    environment.active = false;
+    environment.foreground = true;
+    await ui.rerender();
+    expect(notice()?.textContent).toBe("The Mac is busy.");
+
+    // An open Display card keeps the same actionLine as its notice.
+    environment.active = true;
+    await ui.rerender();
+    await ui.press("Open display options");
+    expect(ui.card()?.textContent).toContain("The Mac is busy.");
+    environment.active = false;
+    await ui.rerender();
+    expect(ui.card()?.textContent).toContain("The Mac is busy.");
+
+    // A real background still hides it.
+    environment.foreground = false;
+    await ui.rerender();
+    expect(notice()).toBeNull();
+  } finally {
+    environment.active = true;
+    environment.foreground = true;
+  }
+});
+
+it("keeps the start title over a spent error when the scene goes inactive", async () => {
+  vi.useFakeTimers();
+  try {
+    await using ui = await openPopover();
+    await startSharedControl(ui);
+    await act(async () => ui.share({ ...sharing, displayId: "a" }));
+    await act(async () =>
+      ui.emit({ ...matchedControl, screen: { ...matchedControl.screen, currentDisplayId: "a" } }),
+    );
+    native.stopRouteControl.mockRejectedValueOnce({ code: "busy", message: "raw" });
+    const notice = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice"]');
+    await ui.press("Open display options");
+    await ui.press("Match this device");
+    await ui.dismissPicker();
+    expect(notice()?.textContent).toBe("The Mac is busy.");
+    // The error has had its say.
+    await act(async () => vi.advanceTimersByTimeAsync(16000));
+    expect(notice()).toBeNull();
+    // A new start is in flight: its own title owns the line again.
+    await act(async () => ui.share({ phase: "starting", target: "screen" }));
+    const startTitle = notice()?.textContent;
+    expect(startTitle).toBeTruthy();
+    expect(startTitle).not.toBe("The Mac is busy.");
+    try {
+      // Going inactive must not bring the spent error back over that title.
+      environment.active = false;
+      environment.foreground = true;
+      await ui.rerender();
+      expect(notice()?.textContent).toBe(startTitle);
+    } finally {
+      environment.active = true;
+      environment.foreground = true;
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the App Windows sheet up through a foreground interruption", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(macOffer));
+  await ui.dismissPicker();
+  await ui.openWindow();
+  const sheet = () => ui.container.querySelector('[aria-label="Window"]');
+  expect(sheet()).not.toBeNull();
+  try {
+    // Control Centre / the notification panel: the scene is inactive but the
+    // sheet is not a gesture, so it keeps the same list.
+    environment.active = false;
+    environment.foreground = true;
+    await ui.rerender();
+    expect(sheet()).not.toBeNull();
+
+    environment.active = true;
+    await ui.rerender();
+    expect(sheet()).not.toBeNull();
+
+    // A real background still dismisses it.
+    environment.active = false;
+    environment.foreground = false;
+    await ui.rerender();
+    expect(sheet()).toBeNull();
+  } finally {
+    environment.active = true;
+    environment.foreground = true;
+  }
+});
+
 /**
  * The screen stays on only for a live, in-front Mirror, and only for ten
  * minutes past the last touch: the stage holds its own tag, drops it at the
@@ -2666,6 +2774,39 @@ it.skipIf(isAndroid)("fills a book-posture Duo to the glass under its top strip"
     width: Number.parseFloat(picture.style.width || "0"),
     height: Number.parseFloat(picture.style.height || "0"),
   }).toEqual({ x: 0, y: 0, width: 673, height: 841 });
+});
+
+it.skipIf(isAndroid)("fills the 13-inch iPad's glass under the top strip", async () => {
+  // Issue 81's acceptance: landscape iPad, Fill on, the strip showing. The
+  // picture runs from the strip's bottom to the bottom edge of the glass,
+  // so the Mac's Dock touches it and the menu bar shows under the strip.
+  const window = { width: 1366, height: 1024 };
+  const insets = { top: 24, bottom: 20, left: 0, right: 0 };
+  await using ui = await openPopover({ window, insets, isPad: true });
+  await showPicture(ui);
+  const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
+  expect({
+    x: Number.parseFloat(picture.style.left || "0"),
+    y: Number.parseFloat(picture.style.top || "0"),
+    width: Number.parseFloat(picture.style.width || "0"),
+    height: Number.parseFloat(picture.style.height || "0"),
+  }).toEqual({ x: 0, y: 84, width: 1366, height: 1024 - 84 });
+});
+
+it.skipIf(isAndroid)("fills the side glass beside the top strip", async () => {
+  // A landscape iPhone has horizontal safe insets. Fill beside the horizontal
+  // strip takes them too, so no black column sits beside the Mac picture.
+  const window = { width: 844, height: 390 };
+  const insets = { top: 0, bottom: 21, left: 47, right: 47 };
+  await using ui = await openPopover({ window, insets, isPad: false });
+  await showPicture(ui);
+  const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
+  expect({
+    x: Number.parseFloat(picture.style.left || "0"),
+    y: Number.parseFloat(picture.style.top || "0"),
+    width: Number.parseFloat(picture.style.width || "0"),
+    height: Number.parseFloat(picture.style.height || "0"),
+  }).toEqual({ x: 0, y: 60, width: 844, height: 390 - 60 });
 });
 
 it("keeps the Display card on its side of a book fold", async () => {
