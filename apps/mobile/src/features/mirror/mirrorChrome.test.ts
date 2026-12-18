@@ -1217,3 +1217,17 @@ test("a tucked chrome reserves nothing: the picture takes the whole window", () 
   expect(chrome.keyboardButton).toBeNull();
   expect(chrome.content).toEqual({ x: 0, y: 0, width: window.width, height: window.height });
 });
+
+test("the Galaxy corner band follows the Android height class", () => {
+  const at = (height: number) =>
+    deriveMirrorChrome(
+      base({
+        platform: "android",
+        window: { width: 840, height },
+        safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      }),
+    );
+  // Compact height (< 480) has no room for the resting band; medium keeps it.
+  expect(at(479).bottomBand.height).toBe(0);
+  expect(at(480).bottomBand.height).toBe(56);
+});

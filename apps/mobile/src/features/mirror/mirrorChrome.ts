@@ -7,6 +7,7 @@
 
 import { MIRROR_DOCKED_TOP_PAD } from "./mirrorCapsuleMetrics.ts";
 import { bookControlsSide, type MirrorHinge, type MirrorRect } from "./mirrorLayout.ts";
+import { deriveWindowSizeClass } from "../../lib/window-size-class";
 import type { DuoRailRegion } from "../../lib/duoRail.ts";
 
 /** The chrome classes the spec resolves from platform + hinge + form. */
@@ -33,7 +34,10 @@ export type MirrorRailMetrics = {
   readonly reservedRegions?: ReadonlyArray<DuoRailRegion>;
   /** This window is on a hinged device (the Duo's inner display or cover). */
   readonly hasHinge?: boolean;
-  /** UIKit's width class. */
+  /**
+   * UIKit's width class on iOS, carried with the report. The Galaxy has no
+   * such report: it lays out from the Android window size classes.
+   */
   readonly horizontalSizeClass?: "compact" | "regular";
   /** UIKit's height class; absent from binaries that predate it. */
   readonly verticalSizeClass?: "compact" | "regular";
@@ -389,6 +393,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     };
   }
   const android = input.platform === "android";
+  const sizeClass = deriveWindowSizeClass({ width: w, height: h });
   const keyboard = clampNonNegative(input.keyboardReservedHeight);
   const keyboardTop = h - Math.max(keyboard, safe.bottom);
   const verticalBarEdge = input.metrics?.verticalBarEdge ?? "none";
@@ -485,7 +490,8 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const topBarHeight = android ? GALAXY_BAR_HEIGHT : 52;
   const round = android ? GALAXY_TARGET : 44;
   const edgeInset = android ? GALAXY_INSET : 16;
-  const cornerBand = h < 480 ? 0 : android ? 56 : 52;
+  // A compact-height window has no room for the resting corner band.
+  const cornerBand = sizeClass.height === "compact" ? 0 : android ? 56 : 52;
   const keyStripHeight = android ? 48 : 44;
   const available = w - safe.left - safe.right;
   // A windowed iPad keeps the system's window buttons clear on the leading

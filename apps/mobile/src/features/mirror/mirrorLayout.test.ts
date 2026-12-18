@@ -1161,3 +1161,10 @@ describe("menu anchor pane", () => {
     expect(menu.rect.height).toBeLessThanOrEqual(324);
   });
 });
+
+test("the capsule labels follow the Android width class", () => {
+  const at = (width: number) =>
+    deriveMirrorLayout({ ...phone, window: { width, height: 900 } }).capsule.labels;
+  expect(at(599)).toBe(false);
+  expect(at(600)).toBe(true);
+});

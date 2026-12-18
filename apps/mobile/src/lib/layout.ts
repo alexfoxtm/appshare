@@ -1,14 +1,11 @@
 import { scaledTypographyLineHeight } from "./appearancePreferences";
 import { MOBILE_TYPOGRAPHY } from "./typography";
 import type { NativeLayoutMetrics } from "./reserved-regions";
+import { deriveWindowSizeClass } from "./window-size-class";
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
-
-const MEDIUM_LAYOUT_MIN_WIDTH = 600;
-const EXPANDED_LAYOUT_MIN_WIDTH = 720;
-const SPLIT_LAYOUT_MIN_HEIGHT = 600;
 
 const SPLIT_SIDEBAR_MIN_WIDTH = 280;
 const SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH = 380;
@@ -104,6 +101,9 @@ export function deriveLayout(input: {
   const { width, height } = input;
   const metrics = input.nativeMetrics;
   const usableWidth = width - (metrics?.safeArea.left ?? 0) - (metrics?.safeArea.right ?? 0);
+  // Android has no native metrics view, so its layout is resolved from the
+  // window itself. The class already follows a fold, split screen or rotation.
+  const sizeClass = deriveWindowSizeClass({ width, height });
   // UIKit retains split columns below the generic tablet breakpoint. Native
   // columns follow its size class while reserving room for both column minimums.
   // Unfolded in portrait, the inner display reports neither a side bar nor a
@@ -123,9 +123,9 @@ export function deriveLayout(input: {
           ? "medium"
           : "expanded"
         : "compact"
-      : height < SPLIT_LAYOUT_MIN_HEIGHT || width < MEDIUM_LAYOUT_MIN_WIDTH
+      : sizeClass.height === "compact" || sizeClass.width === "compact"
         ? "compact"
-        : width >= EXPANDED_LAYOUT_MIN_WIDTH
+        : sizeClass.width === "expanded"
           ? "expanded"
           : // Only the Android shell floats a sidebar over a page; iOS keeps its phone stack.
             metrics

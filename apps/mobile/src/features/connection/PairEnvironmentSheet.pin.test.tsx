@@ -1,33 +1,8 @@
 /**
- * Screen-level regression pin for the Add Mac (pairing) sheet.
- *
- * The sheet keeps one stable frame in every state:
- *
- * 1. Title and primary rows — the native sheet is titled "Add Mac", and when
- *    Wi-Fi pairing is available the Wi-Fi section names no progress timeline:
- *    launching pairing marks nothing complete in JS, and the native
- *    presenter owns discovery, comparison and waiting.
- * 2. One primary action per state — an available Wi-Fi route offers exactly
- *    one primary ("Find nearby Macs"); a build with no pairing route offers
- *    none. A second primary, or a state with none where one is required,
- *    fails the pin.
- * 3. Disabled, never removed — while a pairing attempt runs, Find, Scan (iOS)
- *    and the exit stay drawn, disabled, and refuse presses; they enable again
- *    when it settles.
- * 4. A11y roles and labels of the key controls — the Find press is a button
- *    named by its text with a disabled state.
- * 5. No centered-modal trap — every state keeps exactly one exit.
- *
- * Already pinned elsewhere, so not repeated here (skipped):
- * - No text ingress, the unavailable copy, and the Android Close flow
- *   (`PairEnvironmentSheet.test.tsx`).
- * - Scan hidden until the anchor reports an exact int32 tag, and the anchored
- *   request shape (`PairEnvironmentSheet.test.tsx`).
- * - No progress timeline, the one local button, error copy and
- *   stale-completion ownership (`PairEnvironmentSheet.test.tsx`).
- * - Dismissal held while an attempt runs and released after
- *   (`PairEnvironmentSheet.test.tsx`).
- * - The Duo sheet's Close rail (`components/ui/Sheet.test.tsx`).
+ * Add Mac pin: one stable frame per state. The native sheet is titled "Add Mac";
+ * an available Wi-Fi route has one primary (Find nearby Macs) and no progress timeline.
+ * While an attempt runs, Find, Scan (iOS) and the exit stay drawn, disabled and refusing
+ * presses; key controls keep their a11y roles and every state keeps exactly one exit.
  */
 
 import { act } from "react";

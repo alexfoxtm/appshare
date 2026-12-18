@@ -462,6 +462,9 @@ export function ConnectionsRouteScreen({
                         ? gt`On your Mac, open AppShare → Pair Device… No account needed.`
                         : gt`On your Mac, open Settings → AppShare Network → Pair Device…`}
                     </Text>
+                    <Text className="text-center text-sm leading-5 text-foreground-muted">
+                      {gt`A Mac paired in an older AppShare has to be paired again.`}
+                    </Text>
                   </View>
                 ) : undefined
               }

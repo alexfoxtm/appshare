@@ -19,7 +19,9 @@ final class LANPairing {
     }
 
     enum Channel {
-        case dial(pin: Data, device: Data, sni: String, alpn: String, until: UInt64)
+        /// A nil pin is the typed code's first dial: the PAKE binds the Mac's
+        /// key and the six-digit comparison is what the person trusts.
+        case dial(pin: Data?, device: Data, sni: String, alpn: String, until: UInt64)
         case sendProof(Data), sendAnswer(Data), readExactly(Int), close
     }
 
@@ -37,6 +39,12 @@ final class LANPairing {
         // Exact presentation, bound Wi-Fi lease (including r), key and store generations.
         let current: (Owner) -> Bool
         let preflight: (Owner, String, UInt64) -> Void
+        /// The typed code's first step: only this phone's identity, before the
+        /// Mac's key is known. Nil when no key can be had.
+        let preflightCode: (Owner, UInt64) -> Void
+        /// After TLS: admit the Mac the session proved, with its pin. False
+        /// ends the attempt with the failure the store chose.
+        let admitCode: (Owner, String, Data, UInt64) -> Bool
         let channel: (Owner, Channel) -> Void
         let prompt: (Owner, Prompt) -> Void
         let enqueueCommit: (Owner) -> Void
@@ -59,6 +67,11 @@ final class LANPairing {
     private var dialDeadline: UInt64 = 0
     private var phase = Phase.idle
     private var link: LANPairLink?
+    private var code: String?
+    private var pakeStart: PairingPAKE.DeviceStart?
+    private var pakeFinish: PairingPAKE.DeviceFinish?
+    private var macID = ""
+    private var macPin = Data()
     private var device = Data()
     private var expected = Data()
     private var promptID: UUID?
@@ -78,12 +91,29 @@ final class LANPairing {
         self.link = link
     }
 
+    /// The typed code. No pin yet: the Mac's key comes from the TLS session,
+    /// and the PAKE plus the six-digit comparison prove it.
+    init?(owner: Owner, code: String, ports: Ports, start: UInt64) {
+        let budget = UInt64(PairingWire.comparisonReplyDeadline * 1e9)
+        guard start <= UInt64.max - budget, code.count == 6,
+              code.allSatisfy({ $0.isASCII && $0.isNumber }),
+              Base64URL.decode(owner.tag)?.count == 12 else { return nil }
+        self.owner = owner
+        self.ports = ports
+        self.deadline = start + budget
+        self.code = code
+    }
+
     func start() {
-        guard phase == .idle, let link else { return }
+        guard phase == .idle else { return }
         phase = .preparing
         guard live() else { return }
         ports.alarm(owner, deadline)
-        ports.preflight(owner, link.macID, deadline)
+        if let link {
+            ports.preflight(owner, link.macID, deadline)
+        } else {
+            ports.preflightCode(owner, deadline)
+        }
     }
 
     func receive(_ event: Event, from source: Owner) {
@@ -96,7 +126,7 @@ final class LANPairing {
         case .eof:
             if pending == nil { finish(expected.isEmpty ? .failed : .unconfirmed) }
         case .prepared(let digest):
-            guard phase == .preparing, let link, digest.count == 32 else { return finish(.failed) }
+            guard phase == .preparing, digest.count == 32 else { return finish(.failed) }
             device = digest
             let now = ports.now()
             guard now < deadline else { return finish(.expired) }
@@ -104,17 +134,28 @@ final class LANPairing {
             phase = .dialing
             channelOpen = true
             ports.alarm(owner, dialDeadline)
-            ports.channel(owner, .dial(pin: link.pin, device: device, sni: PairingWire.serverName,
+            ports.channel(owner, .dial(pin: link?.pin, device: device, sni: PairingWire.serverName,
                                        alpn: PairingWire.pairingALPN, until: dialDeadline))
         case .ready(let tls):
-            guard phase == .dialing, let link,
+            guard phase == .dialing,
                   tls.negotiatedALPN == PairingWire.pairingALPN,
-                  SessionDialer.constantTimeEqual(tls.localSPKIHash, device),
-                  SessionDialer.constantTimeEqual(tls.leafSPKIHash, link.pin) else { return finish(.failed) }
-            sendProof(link, tls)
+                  SessionDialer.constantTimeEqual(tls.localSPKIHash, device) else { return finish(.failed) }
+            if let link {
+                guard SessionDialer.constantTimeEqual(tls.leafSPKIHash, link.pin) else { return finish(.failed) }
+                sendProof(link, tls)
+            } else {
+                guard tls.leafSPKIHash.count == 32 else { return finish(.failed) }
+                macPin = tls.leafSPKIHash
+                macID = MacID.make(fingerprint: macPin)
+                guard ports.admitCode(owner, macID, macPin, deadline) else { return finish(.failed) }
+                sendCode(tls)
+            }
         case .proofSent:
             guard phase == .sending else { return finish(.failed) }
             phase = .comparing
+            // The typed code's six digits come from the Mac's PAKE answer,
+            // not from the request, so they wait for it.
+            guard pakeStart == nil else { return }
             let id = UUID()
             promptID = id
             let digits = PairingCompareCode.code(macProof: expected)
@@ -123,10 +164,17 @@ final class LANPairing {
             guard phase == .comparing, promptID == id else { return }
             promptID = nil
             guard match else { return finish(.declined) }
-            guard let frame = Self.request(PairCompareAnswer(accepted: true)), live() else { return finish(.failed) }
+            var proof: Data?
+            if let pakeFinish { proof = pakeFinish.deviceProof }
+            guard let frame = Self.request(PairCompareAnswer(
+                accepted: true, proof: proof.map(Base64URL.encode))), live() else { return finish(.failed) }
+            proof?.resetBytes(in: proof!.indices)
             phase = .answering
             mayHaveGranted = true
             ports.channel(owner, .sendAnswer(frame))
+            // The typed code's PAKE answer already used the first read; arm
+            // the one for the Mac's final kind 20.
+            if pakeFinish != nil { ports.channel(owner, .readExactly(1)) }
             ports.prompt(owner, .waiting)
         case .answerSent:
             guard phase == .answering else { return finish(.failed) }
@@ -135,12 +183,19 @@ final class LANPairing {
         case .received(let data):
             // An old host can grant on D alone. Even a partial unsolicited reply
             // must not become acceptable because a tap arrived while reading it.
-            guard phase == .answering || phase == .waiting, pending == nil else {
+            let awaitingPake = phase == .comparing && pakeStart != nil && pakeFinish == nil
+            guard phase == .answering || phase == .waiting || awaitingPake, pending == nil else {
                 mayHaveGranted = true
                 return finish(.failed)
             }
             if let length = bodyLength {
-                guard data.count == length, let record = verified(data) else { return finish(.failed) }
+                guard data.count == length else { return finish(.failed) }
+                if awaitingPake {
+                    receivedKind = false
+                    bodyLength = nil
+                    return receivePake(data)
+                }
+                guard let record = verified(data) else { return finish(.failed) }
                 pending = record
                 queueIfReady()
             } else if !receivedKind {
@@ -194,9 +249,31 @@ final class LANPairing {
         ports.channel(owner, .readExactly(1))
     }
 
+    /// The typed code's first message: Ya, with no proof yet. The Mac answers
+    /// with Yb; the six digits and the device's proof follow from it.
+    private func sendCode(_ tls: TLS) {
+        guard let code,
+              let start = PairingPAKE.deviceStart(
+                code: code,
+                context: .init(deviceFingerprint: tls.localSPKIHash, macFingerprint: tls.leafSPKIHash)
+              ) else { return finish(.failed) }
+        pakeStart = start
+        let request = PairRequest(method: PairRequest.code, proof: "", name: "Device", model: nil,
+                                  compare: true, pake: Base64URL.encode(start.message))
+        guard var frame = Self.request(request), live() else { return finish(.failed) }
+        defer { frame.resetBytes(in: frame.indices) }
+        phase = .sending
+        ports.alarm(owner, deadline)
+        ports.channel(owner, .sendProof(frame))
+        ports.channel(owner, .readExactly(1))
+    }
+
     private func verified(_ body: Data) -> Record? {
-        guard let link, Self.successShape(body), let result = Wire.decode(PairResult.self, from: body),
-              result.ok, result.compared == true, result.macID == link.macID,
+        let id = link?.macID ?? macID
+        let pin = link?.pin ?? macPin
+        guard !id.isEmpty, pin.count == 32, Self.successShape(body),
+              let result = Wire.decode(PairResult.self, from: body),
+              result.ok, result.compared == true, result.macID == id,
               let key = result.recognitionKey.flatMap(Base64URL.decode), key.count == 32,
               LANRecognitionTag.matches(owner.tag, recognitionKey: key),
               var proof = result.proof.flatMap(Base64URL.decode) else { return nil }
@@ -205,7 +282,29 @@ final class LANPairing {
         let clean = (result.name ?? "").components(separatedBy: .controlCharacters)
             .joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         let name = clean.isEmpty || clean.utf8.count > 256 ? "Mac" : String(clean.prefix(64))
-        return Record(macID: link.macID, name: name, pin: link.pin, deviceDigest: device, recognitionKey: key)
+        return Record(macID: id, name: name, pin: pin, deviceDigest: device, recognitionKey: key)
+    }
+
+    /// The typed code's first kind 20: the Mac's PAKE message, or a refusal.
+    private func receivePake(_ body: Data) {
+        guard let result = Wire.decode(PairResult.self, from: body) else { return finish(.failed) }
+        if !result.ok {
+            if result.reason == PairResult.pake, let start = pakeStart,
+               let message = result.pake.flatMap(Base64URL.decode),
+               let fin = PairingPAKE.deviceFinish(start, macMessage: message) {
+                pakeFinish = fin
+                expected = fin.macProof
+                let id = UUID()
+                promptID = id
+                ports.prompt(owner, .compare(id, PairingCompareCode.runs(fin.compareCode)))
+                return
+            }
+            if result.reason == PairResult.declined { return finish(.declined) }
+            if result.reason == "expired" { return finish(.expired) }
+            return finish(.failed)
+        }
+        // An ok before the PAKE answer is not a grant this device can verify.
+        finish(.failed)
     }
 
     // JSONDecoder can collapse duplicate keys. Admit only the flat success grammar
@@ -276,6 +375,9 @@ final class LANPairing {
         promptID = nil
         link = nil
         pending = nil
+        pakeStart = nil
+        pakeFinish = nil
+        macPin.resetBytes(in: macPin.indices)
         expected.resetBytes(in: expected.indices)
         ports.alarm(owner, nil)
         ports.prompt(owner, .clear)
