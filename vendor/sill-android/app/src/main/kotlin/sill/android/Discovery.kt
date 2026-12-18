@@ -87,11 +87,12 @@ class Discovery private constructor(
 
     internal fun nsdInfoLost(rawName: String) = loop.onRegisteredServiceLost(rawName)
 
+    internal fun nsdResolveFailed(generation: Int, rawName: String) = loop.onResolveRegistrationFailed(generation, rawName)
+
     private inner class NsdBridge(private val nsd: NsdManager) : DiscoveryTransport {
         private val browsers = HashMap<Int, NsdManager.DiscoveryListener>()
         private val announced = HashMap<String, NsdServiceInfo>()
         private val pending = ArrayDeque<NsdServiceInfo>()
-        private val retriedResolves = HashSet<String>()
         private val infoCallbacks = HashMap<String, NsdManager.ServiceInfoCallback>()
         private var resolving = false
 
@@ -126,12 +127,16 @@ class Discovery private constructor(
         override fun retire(generation: Int) {
             val browser = browsers.remove(generation)
             announced.clear()
-            retriedResolves.clear()
             pending.clear()
             if (browser != null) {
                 try { nsd.stopServiceDiscovery(browser) } catch (_: RuntimeException) {}
             }
             for (name in infoCallbacks.keys.toList()) unregisterInfo(name)
+        }
+
+        override fun resolve(generation: Int, rawName: String) {
+            val info = announced[rawName] ?: return
+            resolve(generation, info)
         }
 
         private fun found(generation: Int, info: NsdServiceInfo) {
@@ -146,7 +151,6 @@ class Discovery private constructor(
             if (!loop.onServiceLost(generation, name)) return
             announced.remove(name)
             pending.removeAll { it.serviceName == name }
-            retriedResolves.remove(name)
             unregisterInfo(name)
         }
 
@@ -158,8 +162,7 @@ class Discovery private constructor(
                         posts.post {
                             if (loop.isClosed || infoCallbacks[name] !== this) return@post
                             infoCallbacks.remove(name)
-                            announced.remove(name)
-                            loop.onResolveRegistrationFailed(name)
+                            loop.onResolveRegistrationFailed(generation, name)
                         }
                     }
 
@@ -184,8 +187,7 @@ class Discovery private constructor(
                     nsd.registerServiceInfoCallback(info, executor, cb)
                 } catch (_: RuntimeException) {
                     infoCallbacks.remove(name)
-                    announced.remove(name)
-                    loop.onResolveRegistrationFailed(name)
+                    loop.onResolveRegistrationFailed(generation, name)
                     Log.w(TAG, "Couldn't register nearby Mac service callback")
                 }
             } else {
@@ -217,12 +219,7 @@ class Discovery private constructor(
                         posts.post {
                             resolving = false
                             if (!loop.isClosed && current()) {
-                                if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE && retriedResolves.add(name)) {
-                                    posts.postDelayed({ if (!loop.isClosed && current()) resolve(generation, info) }, 250)
-                                } else {
-                                    announced.remove(name)
-                                    loop.onResolveRegistrationFailed(name)
-                                }
+                                loop.onResolveRegistrationFailed(generation, name)
                             }
                             if (!loop.isClosed) next()
                         }
@@ -240,8 +237,7 @@ class Discovery private constructor(
                 })
             } catch (_: RuntimeException) {
                 resolving = false
-                announced.remove(name)
-                loop.onResolveRegistrationFailed(name)
+                loop.onResolveRegistrationFailed(generation, name)
                 posts.post { if (!loop.isClosed) next() }
             }
         }

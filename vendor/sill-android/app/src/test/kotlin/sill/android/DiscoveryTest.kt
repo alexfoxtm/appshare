@@ -225,12 +225,69 @@ class DiscoveryTest {
         assertEquals(1, nsd.browsed.size)
     }
 
+    @Test fun failedResolveRetriesTheStillAnnouncedMac() {
+        discovery.start()
+        val generation = nsd.browsed.single()
+        assertTrue(discovery.nsdFound(generation, "Mac"))
+
+        discovery.nsdResolveFailed(generation, "Mac")
+        assertEquals(listOf(DiscoveryRetry.resolveDelay(1)), posts.delays())
+        assertTrue(nsd.resolved.isEmpty())
+
+        posts.runAll()
+        assertEquals(listOf(generation to "Mac"), nsd.resolved)
+
+        discovery.nsdResolved(generation, "Mac", mac)
+        assertEquals(listOf(mac), published.last())
+        assertTrue(posts.delays().isEmpty())
+    }
+
+    @Test fun failedResolveBacksOffAndStopsWhenTheMacIsLost() {
+        discovery.start()
+        val generation = nsd.browsed.single()
+        discovery.nsdFound(generation, "Mac")
+
+        discovery.nsdResolveFailed(generation, "Mac")
+        posts.runAll()
+        discovery.nsdResolveFailed(generation, "Mac")
+        assertEquals(listOf(DiscoveryRetry.resolveDelay(2)), posts.delays())
+        assertEquals(1, nsd.resolved.size)
+
+        discovery.nsdLost(generation, "Mac")
+        posts.runAll()
+        assertEquals(1, nsd.resolved.size)
+        assertTrue(posts.delays().isEmpty())
+    }
+
+    @Test fun failedResolveStopsWhenTheSearchStopsOrRestarts() {
+        discovery.start()
+        val generation = nsd.browsed.single()
+        discovery.nsdFound(generation, "Mac")
+        discovery.nsdResolveFailed(generation, "Mac")
+
+        discovery.restart()
+        posts.runAll()
+        assertTrue(nsd.resolved.isEmpty())
+
+        val second = nsd.browsed.last()
+        discovery.nsdFound(second, "Other")
+        discovery.nsdResolveFailed(second, "Other")
+        discovery.close()
+        posts.runAll()
+        assertTrue(nsd.resolved.isEmpty())
+    }
+
     private class FakeNsd : DiscoveryTransport {
         val browsed = mutableListOf<Int>()
         val retired = mutableListOf<Int>()
+        val resolved = mutableListOf<Pair<Int, String>>()
 
         override fun browse(generation: Int) {
             browsed.add(generation)
+        }
+
+        override fun resolve(generation: Int, rawName: String) {
+            resolved.add(generation to rawName)
         }
 
         override fun retire(generation: Int) {

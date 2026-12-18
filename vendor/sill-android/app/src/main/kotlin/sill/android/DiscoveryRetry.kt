@@ -8,11 +8,15 @@ import sill.protocol.Tls
 /** Backoff for consecutive NSD browser failures. A stable run resets the next wait. */
 internal object DiscoveryRetry {
     private val delays = longArrayOf(1_000, 2_000, 4_000, 8_000, 16_000, 30_000)
+    private val resolveDelays = longArrayOf(250, 1_000, 2_000, 4_000, 8_000)
 
     fun nextFailure(previous: Int, ranForMillis: Long): Int =
         if (ranForMillis >= 30_000) 1 else (previous + 1).coerceAtMost(delays.size)
 
     fun delay(failures: Int): Long = delays[failures.coerceIn(1, delays.size) - 1]
+
+    /** Wait before resolving an announced Mac again after its resolve failed. Capped at 8 s. */
+    fun resolveDelay(failures: Int): Long = resolveDelays[failures.coerceIn(1, resolveDelays.size) - 1]
 
     data class LanResumePlan(val target: Target?, val attempt: Int, val clearUserEnded: Boolean) {
         val refreshDiscovery: Boolean get() = target == null

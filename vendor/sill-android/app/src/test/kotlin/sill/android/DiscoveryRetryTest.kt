@@ -308,6 +308,11 @@ class DiscoveryRetryTest {
         assertEquals(listOf(1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 30_000L, 30_000L, 30_000L), waits)
     }
 
+    @Test fun failedResolveWaitsGrowAndCapAtEightSeconds() {
+        val waits = (1..6).map { DiscoveryRetry.resolveDelay(it) }
+        assertEquals(listOf(250L, 1_000L, 2_000L, 4_000L, 8_000L, 8_000L), waits)
+    }
+
     @Test fun stableBrowserResetsTheWait() {
         assertEquals(6, DiscoveryRetry.nextFailure(6, ranForMillis = 29_999))
         val failures = DiscoveryRetry.nextFailure(6, ranForMillis = 30_000)

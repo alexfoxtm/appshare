@@ -13,6 +13,8 @@ internal class DiscoveryLoop(
     private val found = LinkedHashMap<String, FoundMac>()
     private val announced = HashSet<String>()
     private val stale = HashSet<String>()
+    private val resolveFailures = HashMap<String, Int>()
+    private val resolveRetries = HashMap<String, Runnable>()
     private var wanted = false
     private var sessionActive = false
     private var nextGeneration = 0
@@ -112,6 +114,7 @@ internal class DiscoveryLoop(
     fun onServiceLost(gen: Int, rawName: String): Boolean {
         if (closed || generation != gen || gen == 0) return false
         announced.remove(rawName)
+        clearResolveRetry(rawName)
         found.remove(rawName)
         noteFresh(rawName)
         publish()
@@ -120,6 +123,7 @@ internal class DiscoveryLoop(
 
     fun onResolved(gen: Int, rawName: String, mac: FoundMac) {
         if (!isCurrent(gen, rawName)) return
+        clearResolveRetry(rawName)
         noteFresh(rawName)
         found[rawName] = mac
         publish()
@@ -128,6 +132,7 @@ internal class DiscoveryLoop(
     /** API 34 service-info updates. The adapter has already checked that the registration is live. */
     fun onServiceUpdated(rawName: String, mac: FoundMac) {
         if (closed || !wanted) return
+        clearResolveRetry(rawName)
         noteFresh(rawName)
         found[rawName] = mac
         publish()
@@ -136,14 +141,29 @@ internal class DiscoveryLoop(
     fun onRegisteredServiceLost(rawName: String) {
         // stop() already cleared the rows and unregistered the callback. A late delivery must not publish.
         if (closed || !wanted) return
+        clearResolveRetry(rawName)
         found.remove(rawName)
         noteFresh(rawName)
         publish()
     }
 
-    fun onResolveRegistrationFailed(rawName: String) {
-        if (closed) return
-        announced.remove(rawName)
+    /**
+     * A resolve of an announced Mac failed. Keep the name announced and retry it with a growing
+     * wait. The retry does nothing once the Mac is lost or the search stops, restarts or closes.
+     */
+    fun onResolveRegistrationFailed(gen: Int, rawName: String) {
+        if (!isCurrent(gen, rawName)) return
+        val failures = (resolveFailures[rawName] ?: 0) + 1
+        resolveFailures[rawName] = failures
+        resolveRetries.remove(rawName)?.let { posts.removeCallbacks(it) }
+        lateinit var retry: Runnable
+        retry = Runnable {
+            if (resolveRetries[rawName] !== retry) return@Runnable
+            resolveRetries.remove(rawName)
+            if (isCurrent(gen, rawName)) transport.resolve(gen, rawName)
+        }
+        resolveRetries[rawName] = retry
+        posts.postDelayed(retry, DiscoveryRetry.resolveDelay(failures))
     }
 
     fun hasBrowser(): Boolean = !closed && generation != 0
@@ -171,7 +191,19 @@ internal class DiscoveryLoop(
         val gen = generation
         generation = 0
         announced.clear()
+        clearResolveRetries()
         if (gen != 0) transport.retire(gen)
+    }
+
+    private fun clearResolveRetry(rawName: String) {
+        resolveFailures.remove(rawName)
+        resolveRetries.remove(rawName)?.let { posts.removeCallbacks(it) }
+    }
+
+    private fun clearResolveRetries() {
+        resolveRetries.values.forEach { posts.removeCallbacks(it) }
+        resolveRetries.clear()
+        resolveFailures.clear()
     }
 
     private fun noteFresh(name: String) {
@@ -195,5 +227,6 @@ internal interface DiscoveryPosts {
 
 internal interface DiscoveryTransport {
     fun browse(generation: Int)
+    fun resolve(generation: Int, rawName: String)
     fun retire(generation: Int)
 }
