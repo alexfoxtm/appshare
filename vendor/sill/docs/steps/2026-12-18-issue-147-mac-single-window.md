@@ -15,5 +15,8 @@ retry exhaustion. The source at the branch point already satisfies that retry co
   still reset without keeping the connection. A moved live window now reads `waiting` (no picture,
   no cancel), and all three retire through `retireMovedSingleWindow`. A confirmed close keeps the
   `.windowClosed` path (`scoped-presence`: 199 checks, 33 of 33 mutants).
+- `headless-window` still expected #150's old one-line rebind and failed on the base. Its ordered
+  assertion now names the single-window guard between the frame compare and `applyPlacedFrame`
+  (448 passed, 0 failed).
 - The retry itself is #150's; this does not change when a move ends the choice, only that it no
   longer costs the device its connection.
