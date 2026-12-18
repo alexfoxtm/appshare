@@ -205,8 +205,13 @@ export function mirrorPictureRect(input: {
     hingeTop,
   });
   if (input.bounds) {
+    // The glass extension is for the picture alone. With the IME up the stage
+    // is a working area, so the picture keeps the safe top and shrinks only
+    // from the bottom; the reserved slot keeps that through the hide animation.
+    const keyboard = Math.max(0, input.keyboardHeight, input.keyboardReservedHeight);
+    const y = keyboard > 0 ? Math.max(input.bounds.y, input.picture.y) : input.bounds.y;
     const capped = Math.min(input.bounds.y + input.bounds.height, bottom);
-    return { ...input.bounds, height: Math.max(0, capped - input.bounds.y) };
+    return { ...input.bounds, y, height: Math.max(0, capped - y) };
   }
   const height = Math.max(0, bottom - input.picture.y);
   if (!input.topStrip) return { ...input.picture, height };
