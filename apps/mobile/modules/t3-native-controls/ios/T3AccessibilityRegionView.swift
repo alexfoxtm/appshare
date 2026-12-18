@@ -1,15 +1,15 @@
 import ExpoModulesCore
 import UIKit
 
-/// A region root that stays a non-element. iOS speaks the label on entry when
-/// the view is a landmark container, and the controls inside remain their own
-/// accessibility elements.
+/// A region root that stays a non-element. On iOS, VoiceOver speaks the label
+/// on entry only for a semantic group container, and the controls inside remain
+/// their own accessibility elements.
 final class T3AccessibilityRegionView: ExpoView {
   var regionLabel: String? {
     didSet { accessibilityLabel = regionLabel }
   }
 
-  var containerType = "landmark" {
+  var containerType = "semanticGroup" {
     didSet { applyContainerType() }
   }
 
@@ -24,7 +24,7 @@ final class T3AccessibilityRegionView: ExpoView {
     case "semanticGroup": accessibilityContainerType = .semanticGroup
     case "list": accessibilityContainerType = .list
     case "none": accessibilityContainerType = .none
-    default: accessibilityContainerType = .landmark
+    default: accessibilityContainerType = .semanticGroup
     }
   }
 }

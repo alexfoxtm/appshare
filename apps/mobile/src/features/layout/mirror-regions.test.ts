@@ -49,10 +49,10 @@ describe("Mirror phone regions", () => {
     }
   });
 
-  test("a region root is a named landmark container, not a merged leaf", () => {
+  test("a region root is a named semantic group container, not a merged leaf", () => {
     expect(mirrorRegionAccessibility("picture")).toEqual({
       accessibilityLabel: "Picture",
-      accessibilityContainerType: "landmark",
+      accessibilityContainerType: "semanticGroup",
     });
     expect(mirrorRegionAccessibility("picture")).not.toHaveProperty("accessible");
   });

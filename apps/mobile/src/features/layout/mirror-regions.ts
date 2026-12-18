@@ -35,12 +35,13 @@ export function mirrorRegionLabel(region: MirrorPhoneRegion): string {
 
 /**
  * Accessibility props for a region root. The root stays a non-element: no
- * `accessible`, so iOS keeps the controls inside as separate stops. A landmark
- * container type is what makes VoiceOver speak the label on entry.
+ * `accessible`, so iOS keeps the controls inside as separate stops. On iOS,
+ * VoiceOver speaks a container label on entry only for a semantic group;
+ * landmarks are for web content and tvOS.
  */
 export function mirrorRegionAccessibility(region: MirrorPhoneRegion) {
   return {
     accessibilityLabel: mirrorRegionLabel(region),
-    accessibilityContainerType: "landmark" as const,
+    accessibilityContainerType: "semanticGroup" as const,
   };
 }
