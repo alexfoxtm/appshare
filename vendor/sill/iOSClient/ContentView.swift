@@ -3042,6 +3042,11 @@ struct ConnectScreen: View {
         let highlighted = asking(mac)
         // Every row of one Mac shows its one picture: Wired, Wi-Fi, Direct and Remote (ConnectionList.tileMac).
         let preview = ConnectionList.tileMac(macID: mac.macID, savedByName: mac.savedByName).flatMap { client.macPreviews[$0] }
+        // At an accessibility text size the words take that size and wrap, so the whole Mac name shows
+        // on the Duo cover; at ordinary sizes they keep 14 and 12 pt on one line.
+        let largeText = typeSize.isAccessibilitySize
+        let nameFont: Font = largeText ? .subheadline.weight(.medium) : .system(size: 14, weight: .medium)
+        let wordFont: Font = largeText ? .caption : .system(size: 12)
         return Button(action: { client.connect(to: mac) }) {
             VStack(alignment: .leading, spacing: 0) {
                 // The band sets the size; the picture fills it as an overlay, which never sizes the
@@ -3064,15 +3069,17 @@ struct ConnectScreen: View {
                     .clipped()
                 VStack(alignment: .leading, spacing: 2) {
                     Text(mac.name)
-                        .font(.system(size: 14, weight: .medium))
+                        .font(nameFont)
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(largeText ? nil : 1)
                         .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
                     if let word = mac.word {
                         Text(word)
-                            .font(.system(size: 12))
+                            .font(wordFont)
                             .foregroundStyle(WorkspacePalette.muted)
-                            .lineLimit(1)
+                            .lineLimit(largeText ? nil : 1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(.horizontal, 10)
