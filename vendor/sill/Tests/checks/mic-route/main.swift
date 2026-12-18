@@ -408,4 +408,46 @@ do { // A silent sound system is visible to the main actor, and clears when the 
     check(route.answering(), "it clears by itself when the queue answers again")
 }
 
-if failures == 0 { print("mic-route: demand binding and the default-input route hold.") } else { exit(1) }
+// MARK: Keeper
+
+do { // The keeper waits for the exact host, then restores a left journal once.
+    let host = MicrophoneKeeper.Host(pid: 400, start: 77)
+    var restored = 0
+    func look(_ start: UInt64?, hostRunning: Bool = false, journal: Bool = true,
+              keeper: MicrophoneKeeper.Run = .init()) -> MicrophoneKeeper.Step {
+        keeper.step(host: host, startTime: { _ in start }, otherHostRunning: { hostRunning },
+                    journalPresent: { journal }, restore: { restored += 1 })
+    }
+    check(look(77) == .wait && restored == 0, "the keeper waits while its host runs")
+    check(look(99) == .wait && restored == 0, "a reused pid is not the host's exit")
+    check(look(77, hostRunning: true) == .wait, "another host does not end the wait")
+    check(look(nil, hostRunning: true) == .leave && restored == 0, "host gone with another AppShare host: nothing")
+    check(look(nil, journal: false) == .leave && restored == 0, "host gone with no journal: no Core Audio")
+    let once = MicrophoneKeeper.Run()
+    check(look(nil, keeper: once) == .restore && restored == 1, "host gone with a journal: restored")
+    check(look(nil, keeper: once) == .leave && restored == 1, "restored once")
+}
+do { // A reused pid: the other process's exit is never the host's, so it never restores.
+    let host = MicrophoneKeeper.Host(pid: 400, start: 77)
+    let reused = MicrophoneKeeper.Run()
+    var restored = 0
+    func look(_ start: UInt64?) -> MicrophoneKeeper.Step {
+        reused.step(host: host, startTime: { _ in start }, otherHostRunning: { false },
+                    journalPresent: { true }, restore: { restored += 1 })
+    }
+    check(look(99) == .wait && restored == 0, "a reused pid waits")
+    check(look(nil) == .leave && restored == 0, "and its exit never restores the journal")
+}
+do { // The keeper's restore is the route's: the person's own choice made meanwhile is kept.
+    let (a, j, r) = fresh()
+    _ = r.begin()
+    a.current = "BuiltInMic"
+    let keeper = MicrophoneKeeper.Run()
+    let step = keeper.step(host: .init(pid: 400, start: 77), startTime: { _ in nil },
+                           otherHostRunning: { false }, journalPresent: { j.record != nil },
+                           restore: { _ = MicrophoneRoute(system: a, journal: j, queue: .main).recover() })
+    check(step == .restore && a.current == "BuiltInMic" && j.record == nil && !a.routable,
+          "the keeper keeps a choice made after the crash")
+}
+
+if failures == 0 { print("mic-route: demand binding, the default-input route and its keeper hold.") } else { exit(1) }

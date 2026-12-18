@@ -16,6 +16,10 @@ if CommandLine.arguments.dropFirst().first == "--appshare-terminal-keeper" {
     exit(MainActor.assumeIsolated { MacTerminalKeeper.run() })
 }
 
+if CommandLine.arguments.dropFirst().first == "--appshare-microphone-keeper" {
+    MicrophoneKeeper.run()
+}
+
 if let operation = CommandLine.arguments.dropFirst().first,
    operation == "--register-sign-in-verifier" || operation == "--sign-in-verifier-status" {
     MainActor.assumeIsolated {

@@ -1441,6 +1441,15 @@ package final class StreamCoordinator {
                 }
                 route.publish()
             }
+            // A keeper outlives this host: if it is killed, the keeper restores a journalled default
+            // input once this exact process is gone (MicrophoneKeeper). Only AppShare's own signed
+            // code starts one, the way the terminal keeper is gated: Sill.app's menu-bar build
+            // (`me.saffer.sill.mac`) must not.
+            if MacTerminalKeeperIPC.runningAsAppShare,
+               let executable = Bundle.main.executableURL?.path,
+               let start = MicrophoneKeeper.startTime(of: getpid()) {
+                MicrophoneKeeper.spawn(executable: executable, host: .init(pid: getpid(), start: start))
+            }
         } else {
             microphone = nil
         }

@@ -7,6 +7,7 @@ import module
 
 RD = "Sources/SillHost/MicrophoneReaders.swift"
 RT = "Sources/SillHost/MicrophoneRoute.swift"
+MK = "Sources/SillHost/MicrophoneKeeper.swift"
 MUTANTS = [
     ("nothing bound hears everyone", RD, "        case .none:\n            return []", "        case .none:\n            return readers.map(\\.pid)"),
     ("a dead app still counts", RD, "if pid == app.pid { return facts.isAlive(pid) }", "if pid == app.pid { return true }"),
@@ -47,5 +48,16 @@ MUTANTS = [
     ("route work on the caller's thread", RT, "queue.async(execute: work)", "queue.sync(execute: work)"),
     ("the main actor's copy is never updated", RT,
      "published.withLock { $0 = Published(routed: routed, holdsInput: holds, beat: now) }", "published.withLock { _ in }"),
+    ("keeper acts for a reused pid", MK, "            guard now == nil else {", "            guard now == nil || now != host.start else {"),
+    ("keeper restores with no journal", MK,
+     "            guard journalPresent() else { finished = true; return .leave }",
+     "            guard true else { finished = true; return .leave }"),
+    ("keeper restores beside another host", MK,
+     "            guard !otherHostRunning() else { finished = true; return .leave }",
+     "            guard true else { finished = true; return .leave }"),
+    ("keeper restores twice", MK, "            guard !finished else { return .leave }\n", ""),
+    ("keeper restores for a reused pid's exit", MK,
+     "            guard !hostPIDReused else { finished = true; return .leave }",
+     "            guard true else { finished = true; return .leave }"),
 ]
 module.mutate("mic-route", MUTANTS, sys.argv[1] if len(sys.argv) > 1 else os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
