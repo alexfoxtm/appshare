@@ -13430,7 +13430,7 @@ extension StreamCoordinator {
         let wasTerminal = modes.selected?.mode == .terminal
         let single = modes.selected?.singleRequest != nil
         let terminal = modes.selected?.terminalRequest != nil
-        modes.reset(note: note)
+        modes.reset(note: note, keepingSingleWindowPicker: keepingConnection && single)
         if terminal {
             // A dedicated Terminal is this viewer's own link: its watch and PTY attachment end
             // here, and no other viewer's Terminal or visual session is touched. The connection

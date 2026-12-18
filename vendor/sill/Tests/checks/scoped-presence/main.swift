@@ -407,8 +407,48 @@ check(resumeCapture?.contains("share.captureResumePending = nil") == true
 let retryEnd = body(coordinator, from: "private func restartInterruptedScopedCapture(",
                     to: "private func restartScopedCapture(")
 check(retryEnd?.contains("resetViewerMode(id, note:") == true
-        && retryEnd?.contains("keepingConnection: true") == true,
-      "retry exhaustion ends the watch but keeps the connection and its note")
+        && retryEnd?.contains("keepingConnection: true") == true
+        && retryEnd?.contains("self.publishPicker(id)") == true,
+      "retry exhaustion ends the watch but keeps the connection, its note and the list that carries it")
+let resetMode = body(coordinator, from: "private func resetViewerMode(",
+                     to: "private func resetViewerModes()")
+check(resetMode?.contains("keepingSingleWindowPicker: keepingConnection && single") == true,
+      "a kept single-window picker releases the one-flow mark; another kept session does not")
+let sendList = body(coordinator, from: "private func sendScopedList(",
+                    to: "private var publishedScopedShare")
+check(sendList?.contains("if viewerModes[id]?.isDedicated == true, list.viewerModes?.singleWindow == nil,") == true,
+      "only a session still dedicated retires its empty list instead of sending it")
+
+// MARK: A kept single-window picker, as the session runs it
+
+let retryNote = "The Mac couldn’t restart screen capture. Choose the window again to retry."
+let kept = HostViewerModeSession(singleWindow: 2)
+let firstOffer = kept.offer([.windows], at: 1)
+check(firstOffer.singleWindow?.phase == .offered, "a single-window link is offered its one window")
+check(kept.begin(ViewerModeRequest(generation: firstOffer.generation, mode: .windows, singleWindow: 2),
+                 at: 1) != nil, "its first window request starts the flow")
+check(kept.isDedicated, "the flow marks the socket as its own")
+// The retry budget is spent: the flow ends with a note while the connection is kept.
+kept.reset(note: retryNote, keepingSingleWindowPicker: true)
+let again = kept.offer([.windows], at: 2)
+check(!kept.isDedicated, "a kept picker is not still dedicated to the ended flow")
+check(again.note == retryNote, "the exhaustion note survives the offer")
+check(again.singleWindow?.phase == .offered, "the kept picker offers the window again")
+let page = HostViewerModeSession.singleWindowList(again, macName: "Mac", launchID: UUID().uuidString, info: nil)
+check(page != nil, "the note and the offer make a list")
+check(page?.viewerModes?.note == retryNote, "the list carries the exhaustion note to the device")
+check(kept.begin(ViewerModeRequest(generation: again.generation, mode: .windows, singleWindow: 2),
+                 at: 2) != nil, "the device can choose a window again")
+// Every other reset keeps the one-flow mark: a dedicated socket is never recycled.
+let ended = HostViewerModeSession(singleWindow: 2)
+let endedOffer = ended.offer([.windows], at: 1)
+check(ended.begin(ViewerModeRequest(generation: endedOffer.generation, mode: .windows, singleWindow: 2),
+                  at: 1) != nil, "a plain flow starts too")
+ended.reset()
+check(ended.isDedicated, "a plain reset keeps the socket to its one flow")
+check(ended.offer([.windows], at: 2).singleWindow == nil, "and offers no window again")
+check(ended.begin(ViewerModeRequest(generation: ended.offerGeneration, mode: .windows, singleWindow: 2),
+                  at: 2) == nil, "so no second choice is accepted on it")
 
 let returnSource = body(coordinator, from: "private func resumeScopedShareFromBackground(",
                         to: "private func cancelBackgroundHold(")

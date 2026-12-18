@@ -15,7 +15,10 @@ CHECK = "scoped-presence"
 # The files the check reads as text at run time; the compiled module is CatalogWindows.swift.
 READ = ["Sources/SillHost/ScopedShare.swift", "Sources/SillHost/ScopedPublication.swift",
         "Sources/SillHost/StreamCoordinator.swift",
-        "Sources/SillHost/StreamServer.swift", "Sources/SillHost/HostViewerModeSession.swift"]
+        "Sources/SillHost/StreamServer.swift", "Sources/SillHost/HostViewerModeSession.swift",
+        "Sources/SillHost/CatalogWindows.swift", "Sources/StreamProtocol/Switcher.swift",
+        "Sources/StreamProtocol/ScopedDivider.swift", "Sources/StreamProtocol/StreamMessage.swift",
+        "Sources/StreamProtocol/Compatibility.swift", "Sources/StreamProtocol/MacTerminal.swift"]
 MUTANTS = [
     ("lookup timeout leaks a permission diagnosis", "Sources/SillHost/StreamCoordinator.swift",
      "if failure?.stage == .captureDenied,", "if failure?.stage != .emptyCatalog,"),
@@ -70,6 +73,21 @@ MUTANTS = [
     ("retry exhaustion cancels the kept connection", "Sources/SillHost/StreamCoordinator.swift",
      "self.resetViewerMode(id, note: \"The Mac couldn’t restart screen capture. Choose the \\(again) again to retry.\",\n                                         keepingConnection: true)",
      "self.resetViewerMode(id, note: \"The Mac couldn’t restart screen capture. Choose the \\(again) again to retry.\",\n                                         keepingConnection: false)"),
+    ("retry exhaustion never publishes the picker", "Sources/SillHost/StreamCoordinator.swift",
+     "keepingConnection: true)\n                    self.publishPicker(id)",
+     "keepingConnection: true)"),
+    ("exhaustion keeps the one-flow mark", "Sources/SillHost/StreamCoordinator.swift",
+     "keepingSingleWindowPicker: keepingConnection && single", "keepingSingleWindowPicker: false"),
+    ("a kept picker stays dedicated", "Sources/SillHost/HostViewerModeSession.swift",
+     "            if keepingSingleWindowPicker, singleWindow != nil {\n                dedicated = false",
+     "            if keepingSingleWindowPicker, singleWindow != nil {\n                dedicated = true"),
+    ("a plain reset also releases the socket", "Sources/SillHost/HostViewerModeSession.swift",
+     "if keepingSingleWindowPicker, singleWindow != nil {", "if singleWindow != nil {"),
+    ("the exhaustion note hides the second offer", "Sources/SillHost/HostViewerModeSession.swift",
+     "&& (note == nil || singleWindowRetry) && modes.contains(.windows)",
+     "&& note == nil && modes.contains(.windows)"),
+    ("the exhaustion note refuses the offered list", "Sources/SillHost/HostViewerModeSession.swift",
+     "state.note == nil || single.phase == .offered", "state.note == nil"),
     ("a recovery rebinds a moved single window", "Sources/SillHost/StreamCoordinator.swift",
      "guard share.publication.singleWindowID == nil else { return false }\n                    applyPlacedFrame(bounds, to: share)",
      "applyPlacedFrame(bounds, to: share)"),
@@ -109,6 +127,12 @@ def main():
                 print(f"NOT APPLIED {name}: pattern found {src.count(old)} times", flush=True)
                 continue
             open(path, "w").write(src.replace(old, new))
+            # Rebuild from the mutated root: the check compiles HostViewerModeSession.swift, so a
+            # mutant there must reach the binary, not only the text the check reads.
+            ok, log = module.build(CHECK, root, exe)
+            if not ok:
+                print(f"DOES NOT COMPILE {name}: {log[:400]}", flush=True)
+                continue
             r = subprocess.run([exe], cwd=root, capture_output=True, text=True, timeout=300)
             failed = [l[5:] for l in r.stdout.splitlines() if l.startswith("FAIL")]
             hit = r.returncode != 0
