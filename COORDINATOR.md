@@ -119,7 +119,7 @@ Assign with `delegate_task`. The child has no parent history, so the task must c
 
 Route by `providerInstanceId`, never by label. `claudeAgent` is the Almatech account. `claudeAgent_almatech` is the 3205 account, despite its name.
 
-Pick every helper's route from the Routing section of `~/.t3/MODEL_LEDGER.md`: the first route with room, the next one on a limit error, and record that error in the ledger. A role stops only when it has no route left. SubQ is the default writer, on a worktree, `role: "implementation"`. Sonnet writes only after a handover, in that same worktree. Planners and reviewers stay read-only on the shared checkout, `role: "design"` or `role: "review"`.
+Pick every helper's route from the Routing section of `~/.t3/MODEL_LEDGER.md`: the first route with room, the next one on a limit error, and record that error in the ledger. A role stops only when it has no route left. That section lists the routes by kind of task, including Codex (Astra, Sol) and Antigravity (Neon, Carbon, Hydrogen). Where this file names one model for a role, the ledger wins. SubQ is the default writer, on a worktree, `role: "implementation"`. Sonnet writes only after a handover, in that same worktree. Planners and reviewers stay read-only on the shared checkout, `role: "design"` or `role: "review"`.
 
 ## Worktrees
 
