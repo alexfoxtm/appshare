@@ -124,7 +124,9 @@ final class ScopedPublication: @unchecked Sendable {
     func bindCapture(_ epoch: UUID, generation: UUID) -> Bool {
         lock.withLock {
             guard value?.generation == generation else { return false }
-            if value?.singleWindowID != nil, captureEpoch != nil || captureInterrupted { return false }
+            // A single window may bind again after its capture was suspended (a recoverable loss):
+            // only a second capture for the same grant at once is refused.
+            if value?.singleWindowID != nil, captureEpoch != nil { return false }
             if captureEpoch != epoch { mirrorInput = nil }
             captureEpoch = epoch
             captureInterrupted = false
@@ -141,7 +143,10 @@ final class ScopedPublication: @unchecked Sendable {
             captureInterrupted = true
             live = false
             mirrorInput = nil
-            if !recoverable || value?.singleWindowID != nil { value = nil; listening = nil }
+            // A recoverable loss keeps the grant reserved so the same window can be captured
+            // again; a confirmed close or a refusal drops it. `grant` still reads nil while
+            // suspended, because no sends are live.
+            if !recoverable { value = nil; listening = nil }
             return true
         }
     }

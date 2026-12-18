@@ -165,6 +165,10 @@ final class HostViewerModeSession: @unchecked Sendable {
     }
     // A socket used for this flow is never recycled, even between reset and NWConnection cancellation.
     private var dedicated = false
+    /// A single window's flow ended with a note while its connection was kept for the picker: the
+    /// next offer presents the one window again, beside that note, so the device can choose a second
+    /// time. Only such a kept picker sets it; a selection or another reset clears it.
+    private var singleWindowRetry = false
 
     init(automaticMirrorControl: Bool = false, singleWindow: Int? = nil, terminalConsent: Int? = nil,
          mirrorControlConsent: Bool = false) {
@@ -180,10 +184,13 @@ final class HostViewerModeSession: @unchecked Sendable {
     /// Build from an allowlist before any legacy side-channel registrations take place.
     static func singleWindowList(_ state: ViewerModeState, macName: String, launchID: String,
                                  info: WindowInfo?) -> WindowList? {
+        // A note beside an offer is the reason to choose again (a kept picker after a failed
+        // restart), never a refusal: only a note on a pending or granted window refuses it.
         guard let single = state.singleWindow, single.version == 1 || single.version == 2,
               state.mirror == nil, state.offered.contains(.windows),
-              state.note == nil || (state.note == recordingDenied && single.version == 2
-                  && single.phase == .pending && single.choices?.isEmpty == true),
+              state.note == nil || single.phase == .offered
+                  || (state.note == recordingDenied && single.version == 2
+                      && single.phase == .pending && single.choices?.isEmpty == true),
               ViewerMirrorState.isDisplayID(state.generation) else { return nil }
         var list = WindowList(macName: macName, windows: [], active: .none,
                               launchID: launchID.lowercased(), protocol: SillProtocol.current)
@@ -721,8 +728,9 @@ final class HostViewerModeSession: @unchecked Sendable {
             if !dedicated {
                 // Preserve a Mirror failure until a new selection or reset clears it. A generation 2
                 // link offers the exact-window marker at version 2, a generation 1 link as before.
-                window = supportsSingleWindow && allowSingleWindow && selection == nil && note == nil
-                    && modes.contains(.windows)
+                // A kept single-window picker offers its one window beside the note that kept it.
+                window = supportsSingleWindow && allowSingleWindow && selection == nil
+                    && (note == nil || singleWindowRetry) && modes.contains(.windows)
                     ? .init(phase: .offered, version: singleWindow ?? 1) : nil
                 terminal = supportsTerminalConsent && allowTerminalConsent && selection == nil && note == nil
                     && modes.contains(.terminal)
@@ -848,6 +856,7 @@ final class HostViewerModeSession: @unchecked Sendable {
             selection = next
             active = nil
             note = nil
+            singleWindowRetry = false
             mirror = nil
             clearMirrorControlLocked()
             return next
@@ -1091,7 +1100,7 @@ final class HostViewerModeSession: @unchecked Sendable {
         }
     }
 
-    func reset(note: String? = nil) {
+    func reset(note: String? = nil, keepingSingleWindowPicker: Bool = false) {
         lock.withLock {
             closedWindow = nil
             generation = UUID()
@@ -1112,6 +1121,14 @@ final class HostViewerModeSession: @unchecked Sendable {
             sourceCurrent = nil
             active = nil
             self.note = note
+            singleWindowRetry = false
+            // A connection kept for another pick of the same one-window flow must leave the
+            // one-flow mark behind, or no offer, list or second choice can ever pass it. Every
+            // other reset keeps it: a socket used for a flow is never recycled.
+            if keepingSingleWindowPicker, singleWindow != nil {
+                dedicated = false
+                singleWindowRetry = true
+            }
             sentPicture = nil
             mirror = nil
             clearArtworkLocked()
