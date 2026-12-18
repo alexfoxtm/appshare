@@ -53,6 +53,7 @@ import { isSendFilesAvailable } from "../send-files/sendFilesNative";
 import { beginSend } from "../send-files/sendFilesSelection";
 import { readLocalNetworkAccess } from "../../connection/homePairing";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { MirrorRegion } from "../layout/MirrorRegion";
 import { isConnectionActionable, isDisplayOpeningBlocked } from "./mirrorGuards.ts";
 import {
   MIRROR_CAPSULE_HEIGHT,
@@ -868,11 +869,10 @@ export function MirrorStage(props: {
           hinge: pictureHinge,
         })
       : undefined;
-  // The Duo menu is planned inward of its rail and inside that free area, so
-  // its height is the room on the side it actually uses. Every other grammar
-  // keeps the anchored top-bar card below.
-  // `deriveMirrorMenuRect` plans inward of a right rail. A left rail keeps the
-  // general anchored card, which is clamped between the rail and the safe edge.
+  // The Duo menu is planned inward of its rail, so its height is the room on
+  // the side it uses. Every other grammar keeps the anchored top-bar card.
+  // `deriveMirrorMenuRect` plans inward of a right rail; a left rail keeps the
+  // general card, clamped between the rail and the safe edge.
   const duoMenu =
     railChrome.duoRail !== null && railSide === "right"
       ? deriveMirrorMenuRect({
@@ -2020,48 +2020,50 @@ export function MirrorStage(props: {
           importantForAccessibility={dropdownOpen ? "no-hide-descendants" : "auto"}
         >
           {showChrome ? (
-            railChrome.vertical && railChrome.duoRailLayout !== null ? (
-              <MirrorDuoRail
-                layout={railChrome.duoRailLayout}
-                displayButtonRef={displayRef}
-                helpButtonRef={helpRef}
-                overflowButtonRef={overflowRef}
-                displayName={displayName}
-                displayDisabled={displayDisabled}
-                displayOpen={popoverOpen}
-                onOpenDisplay={onOpenDisplay}
-                onDisconnect={disconnectFromExit}
-                onHelp={() => openHelp("help")}
-                onOverflow={openOverflow}
-                helpVisible={helpButtonVisible}
-                helpOpen={helpOpen}
-                overflowOpen={overflowOpen}
-                keyboard={railKeyboard}
-                inputMode={inputModeControl ?? null}
-                microphone={microphone}
-                onScrollOffset={setRailScroll}
-              />
-            ) : railChrome.topBar !== null ? (
-              <MirrorTopBar
-                rect={railChrome.topBar}
-                displayButtonRef={displayRef}
-                helpButtonRef={helpRef}
-                overflowButtonRef={overflowRef}
-                displayName={displayName}
-                displayDisabled={displayDisabled}
-                displayOpen={popoverOpen}
-                onOpenDisplay={onOpenDisplay}
-                onDisconnect={disconnectFromExit}
-                onHelp={() => openHelp("help")}
-                onOverflow={openOverflow}
-                helpVisible={helpButtonVisible}
-                helpOpen={helpOpen}
-                overflowOpen={overflowOpen}
-                keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
-                inputMode={inputButtonVisible ? (inputModeControl ?? null) : null}
-                microphone={microphone}
-              />
-            ) : null
+            <MirrorRegion region="toolbar">
+              {railChrome.vertical && railChrome.duoRailLayout !== null ? (
+                <MirrorDuoRail
+                  layout={railChrome.duoRailLayout}
+                  displayButtonRef={displayRef}
+                  helpButtonRef={helpRef}
+                  overflowButtonRef={overflowRef}
+                  displayName={displayName}
+                  displayDisabled={displayDisabled}
+                  displayOpen={popoverOpen}
+                  onOpenDisplay={onOpenDisplay}
+                  onDisconnect={disconnectFromExit}
+                  onHelp={() => openHelp("help")}
+                  onOverflow={openOverflow}
+                  helpVisible={helpButtonVisible}
+                  helpOpen={helpOpen}
+                  overflowOpen={overflowOpen}
+                  keyboard={railKeyboard}
+                  inputMode={inputModeControl ?? null}
+                  microphone={microphone}
+                  onScrollOffset={setRailScroll}
+                />
+              ) : railChrome.topBar !== null ? (
+                <MirrorTopBar
+                  rect={railChrome.topBar}
+                  displayButtonRef={displayRef}
+                  helpButtonRef={helpRef}
+                  overflowButtonRef={overflowRef}
+                  displayName={displayName}
+                  displayDisabled={displayDisabled}
+                  displayOpen={popoverOpen}
+                  onOpenDisplay={onOpenDisplay}
+                  onDisconnect={disconnectFromExit}
+                  onHelp={() => openHelp("help")}
+                  onOverflow={openOverflow}
+                  helpVisible={helpButtonVisible}
+                  helpOpen={helpOpen}
+                  overflowOpen={overflowOpen}
+                  keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
+                  inputMode={inputButtonVisible ? (inputModeControl ?? null) : null}
+                  microphone={microphone}
+                />
+              ) : null}
+            </MirrorRegion>
           ) : null}
 
           {showChrome ? (
@@ -2085,21 +2087,23 @@ export function MirrorStage(props: {
           ) : null}
 
           {railChrome.keysStrip !== null && !textSelecting ? (
-            <MirrorKeyStrip
-              rect={railChrome.keysStrip}
-              disabled={keyRow?.disabled ?? true}
-              onPress={keyRow?.onPress ?? (() => {})}
-              screenReader={screenReader}
-              {...(railChrome.vertical
-                ? {}
-                : {
-                    onHide: closeKeys,
-                    hideLabel: keyboardVisible ? gt`Hide keyboard` : gt`Close keys`,
-                    hideIcon: keyboardVisible
-                      ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
-                      : { ios: "xmark", android: "close" },
-                  })}
-            />
+            <MirrorRegion region="modifierKeys">
+              <MirrorKeyStrip
+                rect={railChrome.keysStrip}
+                disabled={keyRow?.disabled ?? true}
+                onPress={keyRow?.onPress ?? (() => {})}
+                screenReader={screenReader}
+                {...(railChrome.vertical
+                  ? {}
+                  : {
+                      onHide: closeKeys,
+                      hideLabel: keyboardVisible ? gt`Hide keyboard` : gt`Close keys`,
+                      hideIcon: keyboardVisible
+                        ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
+                        : { ios: "xmark", android: "close" },
+                    })}
+              />
+            </MirrorRegion>
           ) : null}
         </View>
 
@@ -2397,8 +2401,9 @@ export function MirrorStage(props: {
         ) : null}
       </View>
 
-      <View
-        collapsable={false}
+      <MirrorRegion
+        region="picture"
+        pointerEvents={dropdownOpen ? "none" : "auto"}
         testID="mirror-picture"
         style={{
           position: "absolute",
@@ -2409,52 +2414,57 @@ export function MirrorStage(props: {
         }}
       >
         {mountPicture && MirrorView ? (
-          // oxlint-disable-next-line react/static-components -- getOptionalAppShareMirrorView returns the one native view, memoized for the stage's life
-          <MirrorView
-            key={zoom.key}
-            ref={zoom.ref}
-            startAt="fit"
-            pointerEvents={dropdownOpen || waitingForWindow ? "none" : "auto"}
-            pinchEnabled
-            {...streamPreferences}
-            matchRequestSize={matchSize ?? undefined}
-            accessible={!waitingForWindow && !dropdownOpen}
-            accessibilityElementsHidden={waitingForWindow || dropdownOpen}
-            importantForAccessibility={
-              waitingForWindow || dropdownOpen ? "no-hide-descendants" : "auto"
-            }
-            accessibilityLabel={
-              waitingForWindow
-                ? waitingLabel
-                : currentWindowLabel
-                  ? resolve(msg`Mac window, ${{ title: currentWindowLabel }}`)
-                  : shareTitle
-                    ? resolve(msg`Mac screen, ${{ shareTitle }}`)
-                    : resolve(msg("Mac screen"))
-            }
-            accessibilityRole="image"
-            accessibilityValue={zoom.value}
-            accessibilityActions={
-              session.control.hold === "taken"
-                ? [
-                    ...(zoom.actions ?? []),
-                    { name: "takeControl", label: resolve(msg("Take control")) },
-                  ]
-                : zoom.actions
-            }
-            onAccessibilityAction={(event) =>
-              void (event.nativeEvent.actionName === "takeControl"
-                ? session.control.take()
-                : zoom.run(event.nativeEvent.actionName))
-            }
-            onTakeControl={() => {
-              if (!dropdownOpen) void session.control.take();
-            }}
-            onNotice={(event) => setNotice(event.nativeEvent.message)}
-            onTextSelectionChange={(event) => setTextSelecting(event.nativeEvent.selecting)}
-            onViewportChange={(event) => zoom.record(event.nativeEvent)}
-            style={{ flex: 1 }}
-          />
+          <MirrorRegion
+            region="trackpad"
+            pointerEvents={dropdownOpen || waitingForWindow ? "none" : "box-none"}
+          >
+            {/* oxlint-disable-next-line react/static-components -- getOptionalAppShareMirrorView returns the one native view, memoized for the stage's life */}
+            <MirrorView
+              key={zoom.key}
+              ref={zoom.ref}
+              startAt="fit"
+              pointerEvents={dropdownOpen || waitingForWindow ? "none" : "auto"}
+              pinchEnabled
+              {...streamPreferences}
+              matchRequestSize={matchSize ?? undefined}
+              accessible={!waitingForWindow && !dropdownOpen}
+              accessibilityElementsHidden={waitingForWindow || dropdownOpen}
+              importantForAccessibility={
+                waitingForWindow || dropdownOpen ? "no-hide-descendants" : "auto"
+              }
+              accessibilityLabel={
+                waitingForWindow
+                  ? waitingLabel
+                  : currentWindowLabel
+                    ? resolve(msg`Mac window, ${{ title: currentWindowLabel }}`)
+                    : shareTitle
+                      ? resolve(msg`Mac screen, ${{ shareTitle }}`)
+                      : resolve(msg("Mac screen"))
+              }
+              accessibilityRole="image"
+              accessibilityValue={zoom.value}
+              accessibilityActions={
+                session.control.hold === "taken"
+                  ? [
+                      ...(zoom.actions ?? []),
+                      { name: "takeControl", label: resolve(msg("Take control")) },
+                    ]
+                  : zoom.actions
+              }
+              onAccessibilityAction={(event) =>
+                void (event.nativeEvent.actionName === "takeControl"
+                  ? session.control.take()
+                  : zoom.run(event.nativeEvent.actionName))
+              }
+              onTakeControl={() => {
+                if (!dropdownOpen) void session.control.take();
+              }}
+              onNotice={(event) => setNotice(event.nativeEvent.message)}
+              onTextSelectionChange={(event) => setTextSelecting(event.nativeEvent.selecting)}
+              onViewportChange={(event) => zoom.record(event.nativeEvent)}
+              style={{ flex: 1 }}
+            />
+          </MirrorRegion>
         ) : (
           <InactiveMirrorPanel
             notice={dropdownOpen ? null : actionLine}
@@ -2489,7 +2499,7 @@ export function MirrorStage(props: {
             onExit={props.onClose}
           />
         )}
-      </View>
+      </MirrorRegion>
 
       {(waitingForWindow || windowRestart !== null) && (showPicture || windowRestart !== null) ? (
         <View
@@ -2503,36 +2513,40 @@ export function MirrorStage(props: {
             height: chooserSlot.height,
           }}
         >
-          <MirrorWindowChooser
-            state={chooserState}
-            label={waitingLabel}
-            choosing={session.choosing}
-            choices={choices}
-            artworkOfferId={
-              choices === null || session.choosing ? null : (session.pendingOffer?.offerId ?? null)
-            }
-            connection={session.connection}
-            disconnecting={session.disconnecting}
-            restarting={session.restarting}
-            onRestart={session.restartWindow}
-            padding={deriveChooserPadding({
-              window: { width, height },
-              safeArea: insets,
-              slot: chooserSlot,
-              topBar: railChrome.topBar,
-              rail: railChrome.duoRail,
-              bottom:
-                layout.capsule.mode === "floating"
-                  ? layout.capsule.bottom + MIRROR_CAPSULE_HEIGHT + 12
-                  : 12,
-              hinge,
-              keyboardHeight,
-            })}
-            width={chooserSlot.width}
-            fontScale={fontScale}
-            onChoose={(choiceId) => void session.chooseWindow(choiceId)}
-            onCancel={session.cancelWindow}
-          />
+          <MirrorRegion region="windows">
+            <MirrorWindowChooser
+              state={chooserState}
+              label={waitingLabel}
+              choosing={session.choosing}
+              choices={choices}
+              artworkOfferId={
+                choices === null || session.choosing
+                  ? null
+                  : (session.pendingOffer?.offerId ?? null)
+              }
+              connection={session.connection}
+              disconnecting={session.disconnecting}
+              restarting={session.restarting}
+              onRestart={session.restartWindow}
+              padding={deriveChooserPadding({
+                window: { width, height },
+                safeArea: insets,
+                slot: chooserSlot,
+                topBar: railChrome.topBar,
+                rail: railChrome.duoRail,
+                bottom:
+                  layout.capsule.mode === "floating"
+                    ? layout.capsule.bottom + MIRROR_CAPSULE_HEIGHT + 12
+                    : 12,
+                hinge,
+                keyboardHeight,
+              })}
+              width={chooserSlot.width}
+              fontScale={fontScale}
+              onChoose={(choiceId) => void session.chooseWindow(choiceId)}
+              onCancel={session.cancelWindow}
+            />
+          </MirrorRegion>
         </View>
       ) : null}
 
