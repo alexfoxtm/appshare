@@ -1,7 +1,8 @@
 #!/bin/bash
 # Settings column (iOSClient/HostSettingsPanel.swift) read as text: the section rows,
 # footnotes, dividers, Away from home label and version line use the shared layout gutter,
-# and the Disconnect foot keeps its own 14 pt inset with the header buttons.
+# the Disconnect foot keeps its own 14 pt inset with the header buttons, and Send File to Mac…
+# is a row in its own Rows group with rowFrame().
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
 python3 - "$root/iOSClient/HostSettingsPanel.swift" <<'PY'
@@ -71,9 +72,36 @@ if foot:
     if gutter in foot:
         failures.append("Disconnect foot uses the layout gutter instead of its own 14 pt inset")
 
+# Send File to Mac… (issue 185) is a row in its own Rows group with rowFrame(), not a bare button
+# left reading as part of Audio & Microphone.
+part = block("private var devicePart: some View {")
+if part:
+    send = part.find('"Send File to Mac…"')
+    if send < 0:
+        failures.append("devicePart has no Send File to Mac… button")
+    else:
+        rows = part.rfind("Rows {", 0, send)
+        end = None
+        if rows >= 0:
+            depth = 0
+            for index in range(rows + len("Rows "), len(part)):
+                character = part[index]
+                if character == "{":
+                    depth += 1
+                elif character == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end = index
+                        break
+        if end is None or send > end:
+            failures.append("Send File to Mac… is not inside a Rows group")
+        elif ".rowFrame()" not in part[send:end]:
+            failures.append("Send File to Mac… does not use rowFrame()")
+
+
 if failures:
     for failure in failures:
         print(f"FAIL settings-column: {failure}")
     sys.exit(1)
-print("ok   settings column: five sites use AppShareDesign.Layout.gutter; Disconnect foot keeps its own 14")
+print("ok   settings column: five sites use AppShareDesign.Layout.gutter; Disconnect foot keeps its own 14; Send File to Mac… is a Rows row with rowFrame")
 PY
