@@ -39,6 +39,15 @@ internal object DiscoveryRetry {
         return LanResumePlan(fresh, maxOf(1, attempt), clearUserEnded = true)
     }
 
+    /**
+     * A session end during the background hold or resume grace keeps the stream screen and
+     * reconnects quietly only for a socket failure with no goodbye, or a Mac goodbye that asked
+     * for a reconnect. Every other goodbye takes the foreground path: show the Mac's words,
+     * hold the redial, and wait for a quit to register again.
+     */
+    fun quietResume(revoked: Boolean, goodbye: Goodbye?): Boolean =
+        !revoked && (goodbye == null || goodbye.reconnect == true)
+
     fun isListed(target: Target, nearby: FoundMac?) =
         nearby != null && nearby.host == target.host && nearby.port == target.port
 

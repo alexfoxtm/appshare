@@ -275,6 +275,20 @@ class DiscoveryRetryTest {
         assertFalse(DiscoveryRetry.pendingOwnsFailedDial("mac-a", null))
     }
 
+    @Test fun terminalGoodbyesDoNotTakeTheQuietResumePath() {
+        assertTrue(DiscoveryRetry.quietResume(revoked = false, goodbye = null))
+        assertTrue(DiscoveryRetry.quietResume(revoked = false, goodbye = Goodbye("sleep", null, null, true)))
+        assertTrue(DiscoveryRetry.quietResume(revoked = false, goodbye = Goodbye("windowSwitch", null, null, true)))
+        for (reason in listOf(Goodbye.QUIT, Goodbye.REMOTE_OFF, Goodbye.INTERNET_OFF, Goodbye.UPDATE, Goodbye.BUSY, "ended")) {
+            assertFalse(reason, DiscoveryRetry.quietResume(revoked = false, goodbye = Goodbye(reason, null, null, null)))
+            assertFalse(reason, DiscoveryRetry.quietResume(revoked = false, goodbye = Goodbye(reason, null, null, false)))
+        }
+        assertFalse(DiscoveryRetry.quietResume(revoked = true, goodbye = Goodbye(Goodbye.REMOVED, null, null, true)))
+        assertFalse(DiscoveryRetry.quietResume(revoked = true, goodbye = Goodbye(Goodbye.PAIRING_REQUIRED, null, null, true)))
+        assertFalse(DiscoveryRetry.quietResume(revoked = true, goodbye = null))
+        assertFalse(DiscoveryRetry.quietResume(revoked = true, goodbye = Goodbye("sleep", null, null, true)))
+    }
+
     @Test fun heldAutoConnectDoesNotResumeLan() {
         assertNull(DiscoveryRetry.planLanResume(autoHold = true, userEnded = false, goodbyeReason = null, fresh = fresh, attempt = 1))
         val proceed = DiscoveryRetry.planLanResume(

@@ -2924,8 +2924,7 @@ class MainActivity : Activity() {
         // so the Mac's 5-minute background hold resumes the exact same shared app.
         val inBgHold = !inForeground && backgroundHoldSince > 0L
         val inResumeGrace = inForeground && SystemClock.elapsedRealtime() < resumeGraceUntil
-        if ((inBgHold || inResumeGrace) && error !is Session.Refused &&
-            (goodbye == null || (goodbye.reason != Goodbye.REMOVED && goodbye.reason != Goodbye.PAIRING_REQUIRED))) {
+        if ((inBgHold || inResumeGrace) && DiscoveryRetry.quietResume(revoked, goodbye)) {
             if (inBgHold) {
                 resumeOnStart = routeLookup == null
             } else {
@@ -2945,6 +2944,8 @@ class MainActivity : Activity() {
             }
             return
         }
+        if (inBgHold) cancelBackgroundHold()
+        if (inResumeGrace) resumeGraceUntil = 0L
         when (ending) {
             is WindowChoice.Ending.Switch -> {
                 clearLiveHandles()
