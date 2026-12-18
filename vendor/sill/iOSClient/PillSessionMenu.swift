@@ -80,6 +80,7 @@ enum PillSessionMenu {
 struct PillSessionMenuButton: View {
     @ObservedObject var client: StreamClient
     let window: WindowInfo?
+    let side: CGFloat
     let showTrackpad: Bool
     let openViewerModeChooser: () -> Void
     let trackpad: () -> Void
@@ -102,9 +103,9 @@ struct PillSessionMenuButton: View {
     var body: some View {
         ZStack {
             Image(systemName: "ellipsis.circle")
-                .font(.system(size: 17, weight: .medium))
+                .font(.system(size: side < 42 ? 15 : 17, weight: .medium))
                 .foregroundStyle(open ? Self.accent : Self.ink)
-                .frame(width: 42, height: 42)
+                .frame(width: side, height: side)
                 .background(open ? Color.white.opacity(0.10) : Color.clear, in: Circle())
                 .accessibilityHidden(true)
             PillSessionMenuControl(
@@ -116,7 +117,7 @@ struct PillSessionMenuButton: View {
                 menusClosed: menusClosed
             )
         }
-        .frame(width: 42, height: 42)
+        .frame(width: side, height: side)
         .contentShape(Circle())
         .onChange(of: open) { _, isOpen in onOpenChange(isOpen) }
     }

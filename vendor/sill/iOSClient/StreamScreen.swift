@@ -2899,8 +2899,10 @@ struct StreamScreen: View {
 
     private var scopedHeaderLeadingInset: CGFloat {
         // iPadOS draws its window buttons over custom chrome when the app is windowed.
-        if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad, !coversScreen { return 64 }
-        return 12
+        if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad, !coversScreen {
+            return ScopedHeaderLayout.leadingInset(windowButtons: true)
+        }
+        return ScopedHeaderLayout.leadingInset(windowButtons: false)
     }
 
     private func toggleMacTerminal() {
@@ -3479,6 +3481,10 @@ struct ScopedWindowHeader: View {
 
     private var hostName: String { client.macName.isEmpty ? "Mac" : client.macName }
 
+    private var layout: ScopedHeaderLayout {
+        ScopedHeaderLayout(barWidth: barWidth, systemLeadingInset: leadingInset)
+    }
+
     private var switcherWidth: CGFloat {
         let pages = (leadingPageWidth ?? 0) + (trailingPageWidth ?? 0)
         let budget = pages > 0 ? pages : barWidth
@@ -3504,7 +3510,8 @@ struct ScopedWindowHeader: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 10)
-        .padding(.horizontal, max(12, leadingInset))
+        .padding(.leading, layout.leadingInset)
+        .padding(.trailing, layout.trailingInset)
         .animation(actionReduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.38, dampingFraction: 0.86), value: collapsed)
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: switcherOpen)
         .onAppear { armTuck() }
@@ -3573,7 +3580,7 @@ struct ScopedWindowHeader: View {
     }
 
     private var streamPill: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: layout.itemSpacing) {
             pillIdentity
             pillDivider
             keyboardControl
@@ -3583,24 +3590,24 @@ struct ScopedWindowHeader: View {
             pillButton("xmark.circle", label: "Disconnect", action: disconnect)
             collapseButton
         }
-        .padding(6)
+        .padding(layout.outerPadding)
         .modifier(PillGlass(capsule: true))
     }
 
     private var pickerPill: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: layout.itemSpacing) {
             pillButton("chevron.left", label: "Back to Macs", action: disconnect)
             Text(hostName)
                 .font(.system(size: 15, weight: .semibold))
                 .lineLimit(1)
                 .foregroundStyle(Self.pillInk)
-                .frame(maxWidth: nameLimit)
+                .frame(maxWidth: layout.pickerTitleLimit(nameLimit: nameLimit))
             overflowButton
             pillDivider
             pillButton("xmark.circle", label: "Disconnect", action: disconnect)
             collapseButton
         }
-        .padding(6)
+        .padding(layout.outerPadding)
         .modifier(PillGlass(capsule: true))
     }
 
@@ -3641,9 +3648,9 @@ struct ScopedWindowHeader: View {
     }
 
     private var pillIdentity: some View {
-        HStack(spacing: 10) {
-            appIcon(28)
-            if barWidth >= 340 {
+        HStack(spacing: layout.iconSpacing) {
+            appIcon(layout.iconSide)
+            if layout.showsTitle {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(appTitle)
                         .font(.system(size: 15, weight: .semibold))
@@ -3656,11 +3663,12 @@ struct ScopedWindowHeader: View {
                     }
                 }
                 .foregroundStyle(Self.pillInk)
-                .frame(minWidth: 0, maxWidth: nameLimit, alignment: .leading)
+                .frame(minWidth: 0, maxWidth: layout.streamTitleLimit(nameLimit: nameLimit),
+                       alignment: .leading)
             }
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 4)
+        .padding(.leading, layout.identityLeading)
+        .padding(.trailing, layout.identityTrailing)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
         .accessibilityLabel(windowSubtitle.map { "\(appTitle), \($0)" } ?? appTitle)
@@ -3693,14 +3701,14 @@ struct ScopedWindowHeader: View {
         Rectangle()
             .fill(Color.white.opacity(0.12))
             .frame(width: 1, height: 26)
-            .padding(.horizontal, 4)
+            .padding(.horizontal, layout.dividerPadding)
     }
 
     private func pillButton(_ symbol: String, label: String, on: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 17, weight: .medium))
-                .frame(width: 42, height: 42)
+                .font(.system(size: layout.compact ? 15 : 17, weight: .medium))
+                .frame(width: layout.buttonSide, height: layout.buttonSide)
                 .foregroundStyle(on ? Self.pillAccent : Self.pillInk)
                 .background(on ? Color.white.opacity(0.10) : Color.clear, in: Circle())
                 .contentShape(Circle())
@@ -3735,6 +3743,7 @@ struct ScopedWindowHeader: View {
         PillSessionMenuButton(
             client: client,
             window: window,
+            side: layout.buttonSide,
             showTrackpad: showTrackpad,
             openViewerModeChooser: openViewerModeChooser,
             trackpad: trackpad,
@@ -3759,8 +3768,8 @@ struct ScopedWindowHeader: View {
             sessionMenuOpen = false
         } label: {
             Image(systemName: "chevron.up")
-                .font(.system(size: 16, weight: .semibold))
-                .frame(width: 36, height: 36)
+                .font(.system(size: layout.compact ? 14 : 16, weight: .semibold))
+                .frame(width: layout.collapseSide, height: layout.collapseSide)
                 .foregroundStyle(Self.pillInk)
                 .contentShape(Circle())
         }
