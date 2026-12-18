@@ -52,6 +52,9 @@ for error in [errAETimeout, errAEEventNotPermitted] {
     precondition(unavailable(resolve(windowReply([.init(int32: 7)], error: Int32(error)))))
 }
 precondition(unavailable(resolve(windowReply([.init(string: "42")]))), "malformed IDs leave the window kind unknown")
+let notAList = windowReply([])
+notAList.setParam(.init(string: "42"), forKeyword: keyDirectObject)
+precondition(unavailable(resolve(notAList)), "a non-list reply leaves the window kind unknown")
 precondition(unavailable(resolve(terminalWindows, secureInput: true)))
 precondition(unavailable(resolve(terminalWindows, binding: nil)))
 precondition(resolve(terminalWindows).input == "session")
@@ -100,6 +103,16 @@ let ambiguous = try ITermLocalAPI.target(in: window(id: "first") + window(id: "s
 precondition(ambiguous == nil)
 let changed = try ITermLocalAPI.target(in: window(id: "selected", active: other), session: session)
 precondition(changed == nil)
+
+func repeatedWindow(id: String) -> Data {
+    let summary = field(1, session) + Proto.bytes(2, Data())
+    let node = Proto.bytes(2, Proto.bytes(1, summary)) + Proto.bytes(2, Proto.bytes(1, summary))
+    let tab = field(2, "5") + Proto.bytes(3, node) + field(4, "-1") + field(7, session)
+    return Proto.bytes(1, Proto.bytes(1, tab) + field(2, id) + field(5, "5"))
+}
+
+let repeated = try ITermLocalAPI.target(in: repeatedWindow(id: "repeated"), session: session)
+precondition(repeated == nil, "a session counted twice in one tab leaves the target unknown")
 
 var master: Int32 = -1
 var slave: Int32 = -1

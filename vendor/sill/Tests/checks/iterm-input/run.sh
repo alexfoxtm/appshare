@@ -1,9 +1,15 @@
 #!/bin/bash
+# iTerm2 input (Sources/SillHost/ITermBinding, ITermSessionInput, ITermLocalAPI, ITermWebSocket):
+# the approved terminal session only, no input broadcast, stale targets, secure input and writes
+# after revocation rejected, against a local socket fixture.
+#   Tests/checks/iterm-input/run.sh
+#   Tests/checks/iterm-input/run.sh --mutants   one-behavior mutants; each must fail it
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
 source "$here/../common.sh"
+if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
 scratch="$(mktemp -d "$out/iterm-check.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
 
