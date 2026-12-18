@@ -20,8 +20,8 @@ let home = root.appendingPathComponent("Home")
 try! fm.createDirectory(at: home, withIntermediateDirectories: true)
 
 /// One fixture .app Bundle(url:) reads: an Info.plist with an identifier and an executable.
-func app(_ name: String, id: String, info extra: [String: Any] = [:]) {
-    let bundle = applications.appendingPathComponent(name)
+func app(_ name: String, id: String, info extra: [String: Any] = [:], in folder: URL? = nil) {
+    let bundle = (folder ?? applications).appendingPathComponent(name)
     let contents = bundle.appendingPathComponent("Contents")
     let macos = contents.appendingPathComponent("MacOS")
     try! fm.createDirectory(at: macos, withIntermediateDirectories: true)
@@ -115,6 +115,21 @@ let mixedSection = InstalledPickerSection.state(offer: offer, catalog: mixed)
 check(mixedSection?.choices?.count == 1, "rows with a non-opaque id are left out")
 check(mixedSection?.choices?.allSatisfy { InstalledOfferCatalog.isOpaqueID($0.id) } == true,
       "only opaque rows remain")
+
+// A catalog larger than one offer may carry: the section stops at maxChoices × maxPages rows.
+let manyApplications = root.appendingPathComponent("ManyApplications")
+for index in 1...481 {
+    app(String(format: "Bulk %03d.app", index), id: "com.example.bulk\(index)", in: manyApplications)
+}
+let many = InstalledOfferCatalog.listing(in: [manyApplications.path],
+                                        reach: InstalledApps.Reach(home: home.path),
+                                        ownBundleID: "me.saffer.sill.mac", ownBundlePath: nil)
+check(many.apps.count == 481, "a large catalog lists every app")
+let manySection = InstalledPickerSection.state(offer: offer, catalog: many)
+let cap = WindowPickerState.maxChoices * WindowPickerState.maxPages
+check(manySection?.choices?.count == cap, "a section holds at most maxChoices × maxPages rows")
+check(manySection?.choices?.map(\.id) == Array(many.apps.prefix(cap).map(\.id)),
+      "the rows are the catalog's first maxChoices × maxPages apps, in its order")
 
 print("\(cases - failures) of \(cases) checks passed")
 exit(failures == 0 ? 0 : 1)
