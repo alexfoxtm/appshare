@@ -519,7 +519,8 @@ final class VirtualStage {
                  ordinaryFitPlacement: WindowSizer.Placement? = nil, refreshingStageCapture: Bool = false,
                  exactWindow: Bool = false, fit: Bool = true,
                  liveApprovedBounds: (() -> CGRect?)? = nil,
-                 stillWanted: () -> Bool = { true }) async throws -> Prepared {
+                 stillWanted: () -> Bool = { true },
+                 screenRecordingAllowed: Bool = CGPreflightScreenCaptureAccess()) async throws -> Prepared {
         self.refreshHz = refreshHz
         // (1) A run-level decision already made.
         if let why = disabledReason { throw Failure.disabled(why) }
@@ -527,8 +528,10 @@ final class VirtualStage {
         // (2) Nothing created yet: check the parts that need no display first. Screen Recording is
         // checked here on purpose: measured 2026-09-22, SCShareableContent never returns in an
         // unauthorized process once a virtual display exists, so never create one without it.
+        // A caller that already asked CaptureAccessGate passes its admission: a false preflight is
+        // not a refusal when a live ScreenCaptureKit query has just served AppShare.
         guard AXIsProcessTrusted() else { throw Failure.accessibilityOff }
-        guard CGPreflightScreenCaptureAccess() else { throw Failure.screenRecordingOff }
+        guard screenRecordingAllowed else { throw Failure.screenRecordingOff }
         let ordinaryOwner = try exactWindow ? nil : (ordinaryOwner ?? self.ordinaryOwner(of: window))
         var p: WindowSizer.Placement
         if let current = placement, current.windowID == window.windowID {

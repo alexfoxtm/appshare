@@ -8436,7 +8436,8 @@ extension StreamCoordinator {
                     _ = try await stage.prepare(window: window, wanted: ask.size, envelope: ask.envelope,
                                                 captureScale: stageScale, refreshHz: fps >= 24 ? fps : 60,
                                                 home: home, exactWindow: true, fit: ask.mayFit,
-                                                liveApprovedBounds: share.liveBounds, stillWanted: stillThisAttempt)
+                                                liveApprovedBounds: share.liveBounds, stillWanted: stillThisAttempt,
+                                                screenRecordingAllowed: captureAllowed())
                     if !HeadlessWindowPolicy.retainsPreFitRecord(stagingSucceeded: true) {
                         _ = fits.take(window.windowID)
                     }

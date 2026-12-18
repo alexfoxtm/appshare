@@ -210,6 +210,11 @@ if let gateStart = coordinator.range(of: "private func headlessGate()"),
 } else {
     check(false, "the headless placement gate uses CaptureAccessGate's admission, not the raw preflight")
 }
+check(coordinator.contains("screenRecordingAllowed: captureAllowed())"),
+      "the headless placement hands the stage CaptureAccessGate's admission, not the raw preflight")
+check(stageSource.contains("guard screenRecordingAllowed else { throw Failure.screenRecordingOff }")
+      && !stageSource.contains("guard CGPreflightScreenCaptureAccess() else { throw Failure.screenRecordingOff }"),
+      "the stage's Screen Recording guard reads the caller's admission")
 check(stageSource.contains("if !exactWindow { evictForeignWindows"), "scoped placement does not evict other windows")
 check(stageSource.contains("uniqueFrame: exactWindow"), "an ambiguous same-frame Accessibility match is refused")
 check(stageSource.contains("onHeadlessDisplay?(gen)"), "the display generation is bound before the online wait")
