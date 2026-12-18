@@ -26,6 +26,8 @@ enum MirrorWireKind: Int {
   case trackpadGesture = 28
   case audio = 43
   case microphone = 48
+  /// In: whether the cursor shape that follows is a standard macOS one.
+  case cursorKind = 50
   case scopedAudio = 204
   case mirrorAudio = 223
   case nextDisplay = 47 // out: move the Desktop to the next display
@@ -36,6 +38,54 @@ enum MirrorWireKind: Int {
   case viewerModeRequest = 216 // out: a display request or a Mac-approved window request
   case terminalSession = 210 // in/out: the Mac Terminal attachment's frames
   case fileTransfer = 209 // in/out: explicit file transfer; upload frames on a files link
+}
+
+/// One kind 14 cursor: the Mac's current pointer image and where its tip is.
+/// The body is the host's `CursorShapeBlob`: hotspot x, hotspot y, width and
+/// height as big-endian Float32 in Mac points, then the cursor's PNG. Kind 50,
+/// sent just before it, says whether it is one of macOS's standard cursors.
+/// Decoding is pure and bounded here; the session turns the PNG into an image.
+struct MirrorCursorShape: Equatable {
+  static let headerBytes = 16
+  /// A cursor PNG is a few KB (the 2x representation). The transport caps the
+  /// message already; this keeps a hostile body from holding the whole cap.
+  static let maxPNGBytes = 1 << 20
+  /// No real cursor is anywhere near this; it only rejects nonsense.
+  static let maxSide = 1024.0
+  static let pngSignature = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+  let hotspot: MirrorGeometry.Point
+  let size: MirrorGeometry.Size
+  let png: Data
+
+  static func decode(_ data: Data) -> MirrorCursorShape? {
+    guard data.count > headerBytes, data.count - headerBytes <= maxPNGBytes else { return nil }
+    let bytes = [UInt8](data)
+    func float(_ index: Int) -> Double {
+      let offset = index * 4
+      let bits = bytes[offset..<offset + 4].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+      return Double(Float(bitPattern: bits))
+    }
+    let hotspot = MirrorGeometry.Point(x: float(0), y: float(1))
+    let size = MirrorGeometry.Size(width: float(2), height: float(3))
+    guard size.width.isFinite, size.height.isFinite,
+      size.width > 0, size.height > 0,
+      size.width <= maxSide, size.height <= maxSide,
+      hotspot.x.isFinite, hotspot.y.isFinite,
+      hotspot.x >= 0, hotspot.y >= 0,
+      hotspot.x <= size.width, hotspot.y <= size.height
+    else { return nil }
+    let png = data.dropFirst(headerBytes)
+    guard png.starts(with: pngSignature) else { return nil }
+    return MirrorCursorShape(hotspot: hotspot, size: size, png: Data(png))
+  }
+}
+
+/// Kind 50: whether the kind 14 that follows is a standard macOS cursor or an
+/// app's own. Its field is optional; an absent or malformed flag is unknown,
+/// and a Mac from before it is taken as standard.
+struct MirrorCursorKind: Decodable, Equatable {
+  var standard: Bool?
 }
 
 /// Ordinary screen catalogs tolerate new keys. The negotiated window
