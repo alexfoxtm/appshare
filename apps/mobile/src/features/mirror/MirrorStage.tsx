@@ -27,6 +27,7 @@ import {
   ScrollView,
   View,
   useWindowDimensions,
+  type NativeSyntheticEvent,
   type ViewStyle,
 } from "react-native";
 import type { ElementRef, RefObject } from "react";
@@ -51,7 +52,7 @@ import {
 } from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { ViewIntent } from "../connection/savedMacs";
-import { isSendFilesAvailable } from "../send-files/sendFilesNative";
+import { discardHomeFileDrop, isSendFilesAvailable } from "../send-files/sendFilesNative";
 import { beginSend } from "../send-files/sendFilesSelection";
 import { readLocalNetworkAccess } from "../../connection/homePairing";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -505,6 +506,8 @@ export function MirrorStage(props: {
   /** Set synchronously on a successful owned disconnect: the one navigation
       that follows must not re-confirm, even before React updates. */
   const leavingRef = useRef(false);
+  /** One dropped file set at a time: a second drop during the leave is closed. */
+  const dropInFlightRef = useRef(false);
 
   /**
    * The opening loses authority without a person dismissal: a blur, AppState
@@ -677,6 +680,7 @@ export function MirrorStage(props: {
   // local-keyboard claim so the Mac key row comes back for the next screen.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the chooser is an external owner of this claim
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- the chooser is an external owner of this claim and unmounts without a callback
     if (!chooserShowing) setChooserSearching(false);
   }, [chooserShowing]);
   const MirrorView = useMemo(getOptionalAppShareMirrorView, []);
@@ -1406,6 +1410,50 @@ export function MirrorStage(props: {
           .finally(() => hold(false));
       },
     });
+  };
+
+  /**
+   * A file dropped on the Mirror is a send: the send run shares the one Home
+   * route, so Mirror leaves first, without a question - the drop was the
+   * intent. The staged drop is adopted and sent by the send screen.
+   */
+  const onDropFiles = (event: NativeSyntheticEvent<{ token: string }>) => {
+    const { token } = event.nativeEvent;
+    if (dropInFlightRef.current || macName === null || !isSendFilesAvailable()) {
+      discardHomeFileDrop(token);
+      return;
+    }
+    dropInFlightRef.current = true;
+    const action = session.captureToken();
+    void session
+      .stopAndDisconnect(action)
+      .then(
+        (message) => {
+          if (message !== null) {
+            setNotice(message);
+            discardHomeFileDrop(token);
+            return;
+          }
+          // The stage may be gone while the Mirror settled: the drop is
+          // closed here rather than opened on a route nobody sees.
+          if (!props.isRouteActive()) {
+            discardHomeFileDrop(token);
+            return;
+          }
+          leavingRef.current = true;
+          const selection = beginSend({
+            macId: props.macId,
+            revision: props.revision,
+            name: macName.name,
+            dropToken: token,
+          });
+          navigation.dispatch(StackActions.replace("SendFiles", { selection }));
+        },
+        () => discardHomeFileDrop(token),
+      )
+      .finally(() => {
+        dropInFlightRef.current = false;
+      });
   };
   const closedReasonText = describeCloseReason(closedReason);
   const shareEndedReason = describeShareEndReason(
@@ -2695,6 +2743,7 @@ export function MirrorStage(props: {
                 onTakeControl={() => {
                   if (!dropdownOpen) void session.control.take();
                 }}
+                {...(Platform.OS === "android" ? { onDropFiles } : {})}
                 onNotice={(event) => setNotice(event.nativeEvent.message)}
                 onTextSelectionChange={(event) => setTextSelecting(event.nativeEvent.selecting)}
                 onViewportChange={(event) => zoom.record(event.nativeEvent)}

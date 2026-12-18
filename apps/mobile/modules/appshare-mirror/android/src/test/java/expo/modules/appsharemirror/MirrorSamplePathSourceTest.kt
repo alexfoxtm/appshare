@@ -269,6 +269,18 @@ class MirrorSamplePathSourceTest {
     assertTrue(metrics.contains("else if (redraw)"))
   }
 
+  /** A dropped file is opened natively inside the drop: JavaScript hears only its token. */
+  @Test
+  fun aDroppedFileCrossesOnlyItsTokenNeverItsUri() {
+    val view = source(androidView)
+    val drop = body(view, "private fun dropFiles(")
+    assertTrue(drop.contains("AndroidHomeFileSource.open(context, Uri.parse(uri))"))
+    assertTrue(drop.contains("onDropFiles(mapOf(\"token\" to token))"))
+    for (leak in listOf("\"uri\"", "\"uris\"", "\"path\"", "\"name\"", "\"names\"")) {
+      assertFalse("a drop must not hand JavaScript $leak", drop.contains(leak))
+    }
+  }
+
   /**
    * The app switcher never keeps a Mac picture: both native Mac surfaces hold
    * one shared Recents protection, and Android 13+ hides only the Recents

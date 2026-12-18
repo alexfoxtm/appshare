@@ -122,6 +122,8 @@ function fakeNative() {
   return {
     openHomeFiles: vi.fn(),
     pickHomeFiles: vi.fn(async () => ({ added: 1, refused: 0 })),
+    adoptHomeFileDrop: vi.fn(async () => ["1", "2"]),
+    discardHomeFileDrop: vi.fn(),
     removeHomeFile: vi.fn(),
     sendHomeFiles: vi.fn(),
     stopHomeFiles: vi.fn(),
@@ -145,7 +147,7 @@ async function fresh() {
 }
 
 async function mount(
-  row: { macId: string; revision: string; name: string } = {
+  row: { macId: string; revision: string; name: string; dropToken?: string } = {
     macId: "mac-1",
     revision: "r1",
     name: "Studio",
@@ -501,4 +503,38 @@ it("an unconfirmed row sends again only through its own action", async () => {
   await act(async () => row?.action?.onPress());
   expect(native.sendHomeFiles).toHaveBeenCalledWith(selection.owner, ["1"]);
   await unmount();
+});
+
+it("adopts a dropped file set on the first snapshot and sends it", async () => {
+  const { native, selection, deliver, unmount } = await mount({
+    macId: "mac-1",
+    revision: "r1",
+    name: "Studio",
+    dropToken: "drop-1",
+  });
+  // The drop waits for a snapshot from the run it belongs to.
+  expect(native.adoptHomeFileDrop).not.toHaveBeenCalled();
+  await deliver({ owner: selection.owner, link: "connecting", sending: false, items: [] });
+  await act(async () => {});
+  expect(native.adoptHomeFileDrop).toHaveBeenCalledWith(selection.owner, "drop-1");
+  expect(native.sendHomeFiles).toHaveBeenCalledWith(selection.owner, ["1", "2"]);
+  // One adoption per drop: the next snapshot sends nothing more.
+  native.sendHomeFiles.mockClear();
+  await deliver({ owner: selection.owner, link: "ready", sending: false, items: [] });
+  await act(async () => {});
+  expect(native.adoptHomeFileDrop).toHaveBeenCalledOnce();
+  expect(native.sendHomeFiles).not.toHaveBeenCalled();
+  await unmount();
+});
+
+it("closes a dropped file set that no run ever adopted", async () => {
+  const { native, unmount } = await mount({
+    macId: "mac-1",
+    revision: "r1",
+    name: "Studio",
+    dropToken: "drop-2",
+  });
+  await unmount();
+  expect(native.discardHomeFileDrop).toHaveBeenCalledWith("drop-2");
+  expect(native.adoptHomeFileDrop).not.toHaveBeenCalled();
 });

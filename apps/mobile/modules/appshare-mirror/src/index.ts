@@ -693,6 +693,12 @@ export type AppShareMirrorViewProps = ViewProps & {
   onTextSelectionChange?: (event: NativeSyntheticEvent<{ selecting: boolean }>) => void;
   /** First frame drawn; `nativeEvent: { picture: Size }`. */
   onPictureReady?: (event: NativeSyntheticEvent<{ picture: Size }>) => void;
+  /**
+   * Android only: files were dropped on the Mirror. The token names them on
+   * the native side, where the drop's grant was read; the send run that opens
+   * next adopts it.
+   */
+  onDropFiles?: (event: NativeSyntheticEvent<{ token: string }>) => void;
 };
 
 /**

@@ -21,7 +21,9 @@ import {
 } from "./sendFiles";
 import type { SendItemState } from "./sendFilesContract";
 import {
+  adoptHomeFileDrop,
   closeHomeFiles,
+  discardHomeFileDrop,
   isSendFilesAvailable,
   openHomeFiles,
   pickHomeFiles,
@@ -94,6 +96,9 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
   const live = useRef(false);
   const lastPick = useRef<"photos" | "files">("files");
   const asking = useRef(false);
+  // Android: a dropped file waits for the first snapshot, which proves the
+  // native run is open, then is adopted and sent once.
+  const dropPending = useRef<string | null>(selection.dropToken ?? null);
   const owner = selection.owner;
   const macName = selection.name;
 
@@ -112,6 +117,7 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
     if (!navigation.isFocused()) return;
     if (claimed.current !== selection) {
       if (!consumeSend(selection)) {
+        // oxlint-disable-next-line react/set-state-in-effect -- admission is native state outside React; a refused press has no screen
         setPhase("unavailable");
         return;
       }
@@ -131,6 +137,22 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
       const next = receiveHomeFiles(current, accepted, Date.now());
       commit(next);
       setNowMs(Date.now());
+      const drop = dropPending.current;
+      if (drop !== null) {
+        dropPending.current = null;
+        void adoptHomeFileDrop(owner, drop)
+          .then((ids) => {
+            if (ids.length === 0) return;
+            try {
+              sendHomeFiles(owner, ids);
+            } catch {
+              // The facade re-checks the module; a missing one cannot send.
+            }
+          })
+          .catch(() => {
+            // A drop that cannot be taken is gone: the screen keeps its list.
+          });
+      }
     });
     try {
       openHomeFiles(owner, selection.macId, selection.revision);
@@ -144,6 +166,9 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
     return () => {
       live.current = false;
       unsubscribe();
+      const drop = dropPending.current;
+      dropPending.current = null;
+      if (drop !== null) discardHomeFileDrop(drop);
       try {
         closeHomeFiles(owner);
       } catch {
@@ -153,10 +178,9 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
   }, [commit, navigation, owner, selection]);
 
   // Back, the native swipe and the platform dismissal all pass through
-  // usePreventRemove while a send is running: it also puts this route in the
-  // PreventRemove context, so native-stack holds the UIKit dismissal instead
-  // of popping the screen under JS. The callback's action already remembers
-  // which routes were asked, so dispatching it leaves exactly once.
+  // usePreventRemove while sending: it puts this route in the PreventRemove
+  // context, so native-stack holds the UIKit dismissal instead of popping the
+  // screen under JS; the action already remembers which routes were asked.
   const sending = model?.event?.sending === true;
   usePreventRemove(phase === "open" && sending && isFocused, ({ data }) => {
     if (asking.current) return;
