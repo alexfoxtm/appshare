@@ -65,6 +65,11 @@ import {
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
 import { MirrorWindowChooser } from "./MirrorWindowChooser";
 import type { MirrorZoomMode } from "./mirrorZoomMode.ts";
+import {
+  EMPTY_MIRROR_SCREEN_STATE,
+  keepMirrorScreenState,
+  readMirrorScreenState,
+} from "./mirrorScreenState.ts";
 import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
 import { useMirrorKeyboard } from "./useMirrorKeyboard";
 import {
@@ -302,6 +307,12 @@ export function MirrorStage(props: {
   readonly revision: string;
   /** The saved-Mac press asked for this target; absent opens manual selection. */
   readonly intent?: ViewIntent | undefined;
+  /**
+   * This press's identity, the same one the route keys the stage with. The
+   * screen's kept choices are filed under it, so a recreation restores them
+   * and a new press does not inherit them. Absent keeps nothing.
+   */
+  readonly screenKey?: string;
   /** This press was already admitted once and is returning from a background. */
   readonly resuming?: boolean;
   /** The app and route are in front; a session connects only then. */
@@ -384,6 +395,21 @@ export function MirrorStage(props: {
   const screenReader = readerEnabled === true;
   const localNetworkAccess = useLocalNetworkAccess();
   const navigation = useNavigation();
+  /**
+   * The route identity is the one key the kept record can be filed under.
+   * Without it (a bare stage) nothing is kept or restored.
+   */
+  const screenKey = props.screenKey ?? "";
+  const keepScreen = Platform.OS === "android" && screenKey !== "";
+  /**
+   * What this screen had before it was recreated. Samsung's guidance says
+   * folding or unfolding recreates the activity, while the native session is
+   * handed on; these choices come back with the screen instead of starting
+   * over. iOS never reads the kept record.
+   */
+  const [keptScreen] = useState(() =>
+    keepScreen ? readMirrorScreenState(screenKey) : EMPTY_MIRROR_SCREEN_STATE,
+  );
 
   const [localMetrics, setLocalMetrics] = useState<NativeLayoutMetrics | null>(null);
   /** Stage-space Android crease; null after a clear event, never stale. */
@@ -660,14 +686,23 @@ export function MirrorStage(props: {
   // A single Mac window fixes input to Direct Touch: the hand toggle, the key
   // strip and the device frame-rate cap all belong to whole-display shares.
   const windowShareLive = session.share?.phase === "sharing" && session.share.target === "window";
+  /** The window's size class and fold: a display change for the zoom and the keyboard. */
+  const displayKey = `${metrics?.horizontalSizeClass ?? "unknown"} ${hinge === null ? "none" : "crease"}`;
   const zoom = useMirrorZoomAccess({
     macId: props.macId,
     owner: connectionOwner,
     generation: session.generation,
     busy: session.acting || session.disconnecting,
     windowShare: windowShareLive,
-    display: `${metrics?.horizontalSizeClass ?? "unknown"} ${hinge === null ? "none" : "crease"}`,
+    display: displayKey,
     galaxy: Platform.OS === "android",
+    // The Galaxy keeps the mode across a fold and a recreation; iOS picks
+    // again for the new pane, as before.
+    initialMode: keepScreen ? (keptScreen.zoom ?? undefined) : undefined,
+    keepMode: Platform.OS === "android",
+    onModeChange: keepScreen
+      ? (mode) => keepMirrorScreenState(screenKey, { zoom: mode })
+      : undefined,
     captureToken: session.captureToken,
     isRouteActive: props.isRouteActive,
     subscribeToRouteInactive: props.subscribeToRouteInactive,
@@ -716,6 +751,25 @@ export function MirrorStage(props: {
   // The key row's one drawn state: the menu's Keys row and the bar's toggle
   // read this same value, so they never disagree with the strip.
   const keysShown = mirrorKeysShown({ keysOpen, keyboardReservedHeight });
+  /**
+   * The IME was up before the screen was recreated: ask it back once the new
+   * control presentation can take it. A ref, not a drawn state - the toggle
+   * follows the real IME, never an intention.
+   */
+  const keyboardRestore = useRef(keepScreen && keptScreen.keyboard === true);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the native control presentation to bring the IME back
+  useEffect(() => {
+    if (!keyboardRestore.current) return;
+    if (session.control.phase !== "active" || !session.control.canToggleKeyboard) return;
+    keyboardRestore.current = false;
+    void session.control.setKeyboard(true).then((message) => {
+      if (message !== null) setNotice(message);
+    });
+  }, [session.control]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the screen's record in step with the drawn keyboard
+  useEffect(() => {
+    if (keepScreen) keepMirrorScreenState(screenKey, { keyboard: keyboardDrawn });
+  }, [keepScreen, keyboardDrawn, screenKey]);
   const keyboardControl = capsuleSlotFree
     ? {
         checked: keyboardDrawn,
@@ -727,6 +781,8 @@ export function MirrorStage(props: {
             (session.control.phase !== "active" || !session.control.canToggleKeyboard)),
         onToggle: () => {
           if (!mayBeginOpening(openingRef.current) || !props.isRouteActive()) return;
+          // The person's answer outranks a restore still waiting for the grant.
+          keyboardRestore.current = false;
           if (
             !keyboardDrawn &&
             (session.control.phase !== "active" || !session.control.canToggleKeyboard)
@@ -739,6 +795,7 @@ export function MirrorStage(props: {
         },
       }
     : undefined;
+
   // Before consent, the switch changes only this viewer's preference.
   const inputModeControlState = session.control.inputMode;
   const inputModeControl =
@@ -760,6 +817,28 @@ export function MirrorStage(props: {
           },
         }
       : undefined;
+  /** The input mode a recreated screen had, put back once the grant can take it. */
+  const restoredInput = useRef<MirrorInputMode | null>(keepScreen ? keptScreen.input : null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the kept choice is restored through the native control presentation, which arrives after mount
+  useEffect(() => {
+    if (!keepScreen || inputModeControlState === null) return;
+    const wanted = restoredInput.current;
+    if (wanted !== null) {
+      if (inputModeControlState.mode === wanted) {
+        restoredInput.current = null;
+      } else if (inputModeControlState.canSelect) {
+        // One attempt: a refusal leaves the native mode on screen, never a loop.
+        restoredInput.current = null;
+        void inputModeControlState.select(wanted).then((message) => {
+          if (message !== null) setNotice(message);
+        });
+      }
+      return;
+    }
+    if (readMirrorScreenState(screenKey).input !== inputModeControlState.mode) {
+      keepMirrorScreenState(screenKey, { input: inputModeControlState.mode });
+    }
+  }, [inputModeControlState, keepScreen, screenKey]);
   // The compact key row lives in the Display card: it exists only on a live
   // control grant with the native HID tap path, and each press is fenced
   // again by the session's send path before anything reaches the Mac.

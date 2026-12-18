@@ -792,7 +792,14 @@ type PopoverEnvironment = {
   onClose?: () => void;
   /** The Mac's remembered display, passed to the stage for preselection. */
   rememberedDisplayId?: string;
+  /**
+   * The press key the kept screen state is filed under. Each stage gets its
+   * own by default; a recreation case passes the same key twice.
+   */
+  screenKey?: string;
 };
+
+let screenKeySequence = 0;
 
 async function openPopover(options: PopoverEnvironment = {}) {
   vi.resetAllMocks();
@@ -915,9 +922,12 @@ async function openPopover(options: PopoverEnvironment = {}) {
     };
   };
   const onClose = options.onClose ?? (() => {});
+  // One press key per stage: a recreation case passes the same key again.
+  const screenKey = options.screenKey ?? `fixture-${++screenKeySequence}`;
   // A fresh element every time: the mocks read the mutable environment at render.
   const stage = () => (
     <MirrorStage
+      screenKey={screenKey}
       macId="fixture-mac"
       intent={options.directScreen ? "screen" : options.directWindow ? "window" : undefined}
       revision="fixture-revision"
@@ -1982,7 +1992,8 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
   ]);
 });
 
-it("picks Fit or Fill from the settled pane, not an in-between one", async () => {
+// The Galaxy keeps the mode across a fold; iOS still picks again.
+it.skipIf(isAndroid)("picks Fit or Fill from the settled pane, not an in-between one", async () => {
   const cover = { width: 360, height: 840 };
   const inner = { width: 712, height: 844 };
   await using ui = await openPopover({ window: cover });
@@ -2068,6 +2079,140 @@ it("picks Fit or Fill from the settled pane, not an in-between one", async () =>
     ]);
   } finally {
     vi.useRealTimers();
+  }
+});
+
+it.skipIf(!isAndroid)("a fold keeps Fill and re-applies it to the new pane", async () => {
+  const cover = { width: 360, height: 840 };
+  const inner = { width: 712, height: 844 };
+  const crease = {
+    orientation: "vertical" as const,
+    bent: true,
+    rect: { x: 356, y: 0, width: 24, height: 844 },
+  };
+  await using ui = await openPopover({ window: cover });
+  await startSharedControl(ui);
+  // Filled on the cover.
+  await act(async () => ui.emitViewport({ ...closeCover, pane: { width: 360, height: 700 } }));
+  vi.useFakeTimers();
+  try {
+    environment.window = inner;
+    environment.posture = crease;
+    await ui.rerender();
+    // The new pane reports a fit, as a regrown view would. The person's Fill
+    // is kept and applied to this pane, not replaced by the auto rule.
+    const settled = {
+      ...viewport,
+      zoom: 1,
+      isFit: true,
+      isCover: false,
+      fitAvailable: false,
+      pane: { width: 712, height: 700 },
+    };
+    native.fill.mockResolvedValue({ ...settled, zoom: 1.9, isFit: false, isCover: true });
+    await act(async () => ui.emitViewport(settled));
+    await act(async () => vi.advanceTimersByTimeAsync(MIRROR_RECHOICE_SETTLE_MS));
+    expect(native.fit).not.toHaveBeenCalled();
+    expect(native.fill).toHaveBeenCalledOnce();
+    expect(native.fill).toHaveBeenCalledWith({ animated: false });
+    // Fill resolves the cover from the committed pane: no scale crosses the bridge.
+    expect(native.fill.mock.calls[0]).toHaveLength(1);
+    // The same session is kept: a fold is not a new dial.
+    expect(connectCalls).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.skipIf(!isAndroid)("a fold keeps Trackpad and the keyboard", async () => {
+  const cover = { width: 360, height: 840 };
+  const inner = { width: 712, height: 844 };
+  const crease = {
+    orientation: "vertical" as const,
+    bent: true,
+    rect: { x: 356, y: 0, width: 24, height: 844 },
+  };
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover({ window: cover });
+    await startSharedControl(ui);
+    native.setRouteInputMode.mockResolvedValue({
+      mode: "touchpad",
+      requested: "touchpad",
+      available: ["directTouch", "touchpad"],
+    });
+    await ui.press("Switch to Trackpad");
+    expect(ui.button("Switch to Direct Touch")).not.toBeNull();
+    await ui.rerender();
+    expect(ui.button("Hide keyboard")).not.toBeNull();
+
+    environment.window = inner;
+    environment.posture = crease;
+    await ui.rerender();
+    expect(ui.button("Switch to Direct Touch")).not.toBeNull();
+    expect(ui.button("Hide keyboard")).not.toBeNull();
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it.skipIf(!isAndroid)("a recreated screen restores Fill, Trackpad and the keyboard", async () => {
+  const key = "fixture-recreation";
+  {
+    const first = await openPopover({ screenKey: key });
+    await startSharedControl(first);
+    native.setRouteInputMode.mockResolvedValue({
+      mode: "touchpad",
+      requested: "touchpad",
+      available: ["directTouch", "touchpad"],
+    });
+    await first.press("Switch to Trackpad");
+    expect(first.button("Switch to Direct Touch")).not.toBeNull();
+    keyboard.visible = true;
+    keyboard.height = 300;
+    await first.rerender();
+    expect(first.button("Hide keyboard")).not.toBeNull();
+    await first[Symbol.asyncDispose]();
+  }
+  // The recreation dropped the IME; the native session and the kept record stay.
+  keyboard.visible = false;
+  keyboard.height = 0;
+  try {
+    const second = await openPopover({ screenKey: key });
+    const touchpad = {
+      mode: "touchpad",
+      requested: "touchpad",
+      available: ["directTouch", "touchpad"],
+    };
+    native.setRouteInputMode.mockResolvedValue(touchpad);
+    await startSharedControl(second);
+    // The kept Fill is the switch's mode on the recreated screen.
+    await second.press("More options");
+    expect(second.button("Fill screen")?.getAttribute("aria-checked")).toBe("true");
+    expect(native.setRouteInputMode).toHaveBeenCalledWith(
+      "fixture-owner",
+      "fixture-focus",
+      "touchpad",
+      activeControl.screen.controlRevision,
+    );
+    // The IME is asked back on the new presentation, and the toggle says
+    // Hide once it returns.
+    expect(native.setRouteKeyboard).toHaveBeenCalledWith(
+      "fixture-owner",
+      "fixture-focus",
+      true,
+      activeControl.screen.controlRevision,
+    );
+    keyboard.visible = true;
+    keyboard.height = 300;
+    await second.rerender();
+    expect(second.button("Hide keyboard")).not.toBeNull();
+    await second[Symbol.asyncDispose]();
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
   }
 });
 
