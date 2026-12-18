@@ -2508,9 +2508,10 @@ it.skipIf(isAndroid)(
     };
     // The column is drawn on the reported edge, so the request is the picture
     // slot beside it - not the whole window a floating toolbar would overlay.
+    // Under the hidden bar Fill reaches the glass: only the rail narrows it.
     const besideRail = {
       width: window.width - insets.right,
-      height: window.height - insets.bottom,
+      height: window.height,
     };
     expect((await measureMatchRequest(options)).requested).toEqual(besideRail);
     keyboard.visible = true;
@@ -2620,8 +2621,9 @@ it("fills the Duo inner display beside the right rail", async () => {
     // The flush edge rail: right edge, top to bottom, no gap beside it.
     expect(controlsRect).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
     expect(controlsRect.x).toBeGreaterThanOrEqual(679);
-    // The picture fills the screen up to the rail, never under it.
-    expect(pictureRect).toEqual({ x: 0, y: 32, width: 1294, height: 848 });
+    // The picture fills the screen up to the rail, never under it. Fill under
+    // the hidden bar reaches the glass, so the home indicator's strip is covered.
+    expect(pictureRect).toEqual({ x: 0, y: 32, width: 1294, height: 868 });
     expect(pictureRect.x + pictureRect.width).toBeLessThanOrEqual(controlsRect.x);
   }
   expect(overlaps(pictureRect, controlsRect)).toBe(false);

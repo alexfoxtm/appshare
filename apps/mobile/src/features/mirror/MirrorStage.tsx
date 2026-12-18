@@ -157,7 +157,7 @@ import { deriveZoomChipRect } from "./mirrorZoomChipLayout.ts";
 import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
 import { useMirrorKeepAwake } from "./mirrorKeepAwake";
-import { mirrorGeometryKey } from "./mirrorImmersive.ts";
+import { mirrorGeometryKey, mirrorPictureRect } from "./mirrorImmersive.ts";
 import { useMirrorImmersiveStatusBar, useMirrorInsetHold } from "./useMirrorImmersive";
 
 /** How long a claimed IME hide gets to move the observed geometry. */
@@ -359,13 +359,64 @@ export function MirrorStage(props: {
   // The native hinge flag survives even when no active crease divides the window.
   const sharedMetrics = useNativeLayoutMetrics();
   const reportedMetrics = localMetrics ?? sharedMetrics;
+
+  const streamPreferences = preferencesReady
+    ? {
+        maxFrameRate: mirrorFrameRateCap(mirrorFrameRate),
+        maxStreamLongEdge: mirrorMaxStreamLongEdge,
+      }
+    : undefined;
+  const session = useMirrorSession(
+    props.macId,
+    props.revision,
+    props.active,
+    props.isRouteActive,
+    props.subscribeToRouteInactive,
+    readerEnabled,
+    AccessibilityInfo.announceForAccessibility,
+    props.intent,
+    props.foreground,
+    streamPreferences,
+    !preferencesReady && preferencesLoadState?.status === "failed"
+      ? { retry: preferencesLoadState.canRetry ? retryPreferencesLoad : undefined }
+      : undefined,
+  );
+  const actionable =
+    session.connection !== null &&
+    "owner" in session.connection &&
+    session.connection.owner !== undefined &&
+    isConnectionActionable(session.connection, props.macId);
+  const foreignMac =
+    session.connection !== null &&
+    session.connection.phase !== "idle" &&
+    session.connection.macId !== props.macId;
+  const shareActive = session.share?.phase === "starting" || session.share?.phase === "sharing";
+  // A foreground interruption keeps the picture mounted: the view owns the
+  // selected mode and zoom, and rebinding would reset both. A real background
+  // retires the share. An unavailable source retires the picture so the
+  // recovery panel is not covered.
+  const mountPicture =
+    shareActive &&
+    actionable &&
+    !session.loading &&
+    !foreignMac &&
+    props.foreground &&
+    session.sources.unavailable === undefined;
+  // The one fact that hides the status bar below. The glass extension follows
+  // it rather than an inset change: a notched iPhone keeps its top inset while
+  // the bar is hidden, and a rotation starts a fresh hold. iOS-only like the
+  // hide itself; Android's immersive path waits for a device pass.
+  const barsHidden = Platform.OS === "ios" && mountPicture && props.active && props.foreground;
+
   // The status bar's room is held across its hide (mirrorImmersive.ts), so
   // the picture, the toolbar and the Duo rail lay out exactly as they did
-  // with the bar; a new window geometry drops the hold.
+  // with the bar; a new window geometry starts the hold over, keeping the
+  // hidden fact.
   const insetHold = useMirrorInsetHold({
     geometry: mirrorGeometryKey({ width, height, hinge }),
     insets: safeArea,
     metrics: reportedMetrics,
+    barsHidden,
   });
   const insets = insetHold.insets;
   const metrics = insetHold.metrics;
@@ -390,27 +441,6 @@ export function MirrorStage(props: {
   /** The native Select text still is up: no Mac input is offered while it is. */
   const [textSelecting, setTextSelecting] = useState(false);
 
-  const streamPreferences = preferencesReady
-    ? {
-        maxFrameRate: mirrorFrameRateCap(mirrorFrameRate),
-        maxStreamLongEdge: mirrorMaxStreamLongEdge,
-      }
-    : undefined;
-  const session = useMirrorSession(
-    props.macId,
-    props.revision,
-    props.active,
-    props.isRouteActive,
-    props.subscribeToRouteInactive,
-    readerEnabled,
-    AccessibilityInfo.announceForAccessibility,
-    props.intent,
-    props.foreground,
-    streamPreferences,
-    !preferencesReady && preferencesLoadState?.status === "failed"
-      ? { retry: preferencesLoadState.canRetry ? retryPreferencesLoad : undefined }
-      : undefined,
-  );
   const displayRef = useRef<ElementRef<typeof Pressable> | null>(null);
   /** The `?` trigger, so dismissing the help sheet can return focus to it. */
   const helpRef = useRef<ElementRef<typeof Pressable> | null>(null);
@@ -487,20 +517,11 @@ export function MirrorStage(props: {
       ? null
       : hinge;
 
-  const actionable =
-    session.connection !== null &&
-    "owner" in session.connection &&
-    session.connection.owner !== undefined &&
-    isConnectionActionable(session.connection, props.macId);
   /** Current native owner: an opening captured under another one is retired. */
   const connectionOwner =
     session.connection !== null && "owner" in session.connection
       ? session.connection.owner
       : undefined;
-  const foreignMac =
-    session.connection !== null &&
-    session.connection.phase !== "idle" &&
-    session.connection.macId !== props.macId;
   // A native retry in flight is not a terminal close: its reason would read as
   // final and wake the manual Retry the retry owner already owns. Only an
   // explicit native fact counts, never a retryable-looking reason.
@@ -532,7 +553,6 @@ export function MirrorStage(props: {
       : null;
   // A waiting live route names its reason only from the publication the session holds. Without
   // one, or once a start is admitted, it waits generically.
-  const shareActive = session.share?.phase === "starting" || session.share?.phase === "sharing";
   const showChrome = props.active && actionable && !session.loading && !foreignMac;
   const chromeInput: MirrorChromeInput = {
     window: { width, height },
@@ -554,17 +574,6 @@ export function MirrorStage(props: {
   // request asks for, never the IME-reduced one. Input keeps the live chrome.
   const restChrome = deriveMirrorChrome(restingChromeInput(chromeInput));
   const showPicture = showChrome && shareActive && session.sources.unavailable === undefined;
-  // A foreground interruption keeps the picture mounted: the view owns the
-  // selected mode and zoom, and rebinding would reset both. A real background
-  // retires the share. An unavailable source retires the picture so the
-  // recovery panel is not covered.
-  const mountPicture =
-    shareActive &&
-    actionable &&
-    !session.loading &&
-    !foreignMac &&
-    props.foreground &&
-    session.sources.unavailable === undefined;
   // A menu belongs to a live picture: when the share, route or connection
   // retires it, the anchored surfaces close with it before paint instead of
   // sitting over the error panel (the owner's "Can't reach this Mac" with
@@ -1074,29 +1083,52 @@ export function MirrorStage(props: {
     keyboard: keyboardReservedHeight,
     keys: keysOpen,
   });
+  // While the bars are away Fill owns their bottom room and reaches the glass,
+  // cleared only by the IME's lifted slot or a laptop hinge. Fit keeps its
+  // planned slot. The chrome keeps the held safe area, so a swipe that brings
+  // a bar back draws it over the picture instead of moving it.
   const pageRect =
     mountPicture && MirrorView
       ? overlayGalaxy
         ? { x: 0, y: 0, width, height }
-        : pictureRect
+        : mirrorPictureRect({
+            picture: pictureRect,
+            windowHeight: height,
+            keyboardHeight,
+            keyboardReservedHeight,
+            hinge: pictureHinge,
+            posture: layout.posture,
+            fill: zoom.mode === "fill",
+            barsAway: insetHold.barsAway,
+          })
       : inactiveSlot;
   // The Match request asks for the picture slot as it will rest: the IME, the
-  // key row gone, and the Android overlay grammar read at rest too. Input keeps
-  // the live pageRect above; only the virtual display is sized from this.
+  // key row gone, and the Android overlay grammar read at rest too. The same
+  // glass extension applies, so at rest the request still equals the drawn
+  // picture; input keeps the live pageRect above.
   const matchSize = matchRequestSize(
-    deriveMatchRequestRect(
-      restChrome,
-      { width, height },
-      {
-        overlay: overlayGalaxyAt({ ime: false, keyboard: 0, keys: false }),
-      },
-    ),
+    mirrorPictureRect({
+      picture: deriveMatchRequestRect(
+        restChrome,
+        { width, height },
+        {
+          overlay: overlayGalaxyAt({ ime: false, keyboard: 0, keys: false }),
+        },
+      ),
+      windowHeight: height,
+      keyboardHeight: 0,
+      keyboardReservedHeight: 0,
+      hinge: pictureHinge,
+      posture: layout.posture,
+      fill: zoom.mode === "fill",
+      barsAway: insetHold.barsAway,
+    }),
   );
   // Any open dropdown owns the screen: the mirrored view must not see a touch
   // even if a platform draws a native surface above the dismiss layer.
   const dropdownOpen = pickerOpen || overflowOpen || helpOpen;
   // Menus and dialogs leave it hidden, so the bar never blinks over a live picture.
-  useMirrorImmersiveStatusBar(mountPicture && props.active && props.foreground);
+  useMirrorImmersiveStatusBar(barsHidden);
   const controlsColumn = railChrome.vertical;
   // The chip rides the picture slot's first free corner: the slot already
   // clears the rail, bars and key row, and the planner adds the deck and fold.

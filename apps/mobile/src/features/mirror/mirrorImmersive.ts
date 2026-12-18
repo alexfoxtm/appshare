@@ -6,7 +6,12 @@
  */
 
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
-import type { MirrorHinge } from "./mirrorLayout.ts";
+import {
+  MIRROR_HINGE_CLEARANCE,
+  type MirrorHinge,
+  type MirrorPosture,
+  type MirrorRect,
+} from "./mirrorLayout.ts";
 
 export type MirrorInsetEdges = {
   readonly top: number;
@@ -32,6 +37,12 @@ export type MirrorInsetHold = {
   readonly geometry: string;
   readonly edges: MirrorInsetEdges;
   readonly metrics: NativeLayoutMetrics | null;
+  /**
+   * The Mirror had the status bar hidden when this geometry was first seen.
+   * Kept through a geometry change: a notched iPhone keeps its top inset while
+   * the bar is hidden, so the held edges alone cannot prove the bar is away.
+   */
+  readonly barsHidden: boolean;
 };
 
 /** The status bar never sits at the bottom: the keyboard owns that edge. */
@@ -61,10 +72,18 @@ export function observeInsetHold(
     readonly geometry: string;
     readonly insets: MirrorInsetEdges;
     readonly metrics: NativeLayoutMetrics | null;
+    readonly barsHidden: boolean;
   },
 ): MirrorInsetHold {
   if (previous === null || previous.geometry !== input.geometry) {
-    return { geometry: input.geometry, edges: { ...input.insets }, metrics: input.metrics };
+    // A rotation can start from insets the hidden bar already gave up. The
+    // hidden fact comes along, so the fresh hold still names the bars away.
+    return {
+      geometry: input.geometry,
+      edges: { ...input.insets },
+      metrics: input.metrics,
+      barsHidden: input.barsHidden,
+    };
   }
   const edges = holdEdges(previous.edges, input.insets);
   const metrics =
@@ -77,8 +96,11 @@ export function observeInsetHold(
     edges.top === previous.edges.top &&
     edges.left === previous.edges.left &&
     edges.right === previous.edges.right &&
-    metrics === previous.metrics;
-  return unchanged ? previous : { geometry: input.geometry, edges, metrics };
+    metrics === previous.metrics &&
+    input.barsHidden === previous.barsHidden;
+  return unchanged
+    ? previous
+    : { geometry: input.geometry, edges, metrics, barsHidden: input.barsHidden };
 }
 
 /** The layout insets: the real ones, or the held room while the bar is away. */
@@ -87,6 +109,72 @@ export function heldMirrorInsets(
   current: MirrorInsetEdges,
 ): MirrorInsetEdges {
   return hold === null ? current : holdEdges(hold.edges, current);
+}
+
+/**
+ * Whether the bars are away: the Mirror hides them, or the hold keeps room the
+ * live safe area no longer has. The hidden fact is read first because a
+ * notched iPhone never shrinks its top inset for the status bar. Once the bar
+ * is back it reports its room again, so no edge is short of the held one.
+ */
+export function mirrorBarsAway(hold: MirrorInsetHold | null, current: MirrorInsetEdges): boolean {
+  if (hold === null) return false;
+  if (hold.barsHidden) return true;
+  return (
+    hold.edges.top > current.top ||
+    hold.edges.left > current.left ||
+    hold.edges.right > current.right
+  );
+}
+
+/**
+ * The picture's bottom edge while the bars are away: it reaches the glass,
+ * cleared only by the IME and a laptop hinge. The IME's room is the larger
+ * of its accepted height and the reserved slot, so a hide that zeroes the
+ * height at once stays capped until its didHide. The chrome keeps the bar's
+ * room; a bar the person swipes back in draws over the picture instead of
+ * shrinking it.
+ */
+export function mirrorPictureBottom(input: {
+  readonly windowHeight: number;
+  readonly keyboardHeight: number;
+  readonly keyboardReservedHeight: number;
+  readonly hingeTop: number | null;
+}): number {
+  const keyboard = Math.max(0, input.keyboardHeight, input.keyboardReservedHeight);
+  const glass = Math.max(0, input.windowHeight - keyboard);
+  return input.hingeTop === null ? glass : Math.max(0, Math.min(glass, input.hingeTop));
+}
+
+/**
+ * The picture slot with the glass extension applied: only Fill takes it, and
+ * only while the bars are away. Fit keeps its planned slot (its letterbox is
+ * the picture, not the frame), and a revealed bar or a stopped share returns
+ * the untouched rect. A horizontal laptop hinge caps the bottom; a book hinge
+ * (vertical) never does.
+ */
+export function mirrorPictureRect(input: {
+  readonly picture: MirrorRect;
+  readonly windowHeight: number;
+  readonly keyboardHeight: number;
+  readonly keyboardReservedHeight: number;
+  readonly hinge: MirrorHinge | null;
+  readonly posture: MirrorPosture;
+  readonly fill: boolean;
+  readonly barsAway: boolean;
+}): MirrorRect {
+  if (!input.barsAway || !input.fill) return input.picture;
+  const hingeTop =
+    input.hinge !== null && input.hinge.orientation === "horizontal" && input.posture === "laptop"
+      ? input.hinge.rect.y - MIRROR_HINGE_CLEARANCE
+      : null;
+  const bottom = mirrorPictureBottom({
+    windowHeight: input.windowHeight,
+    keyboardHeight: input.keyboardHeight,
+    keyboardReservedHeight: input.keyboardReservedHeight,
+    hingeTop,
+  });
+  return { ...input.picture, height: Math.max(0, bottom - input.picture.y) };
 }
 
 /** The native metrics to lay out with: the held report while the bar is away. */
