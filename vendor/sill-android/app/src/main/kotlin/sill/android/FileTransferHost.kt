@@ -43,7 +43,7 @@ internal class FileTransferHost(
     private val macName: () -> String,
     private val isForeground: () -> Boolean,
     private val isLocked: () -> Boolean,
-    private val tell: (String) -> Unit,
+    private val tell: (String) -> AlertDialog?,
     private val acceptsUpdate: (Session, FileTransfer.Offer) -> Boolean = { _, _ -> false },
     private val receivedUpdate: (Session, FileTransfer.Offer, File) -> Boolean = { _, _, _ -> false },
     private val updateOwns: (String) -> Boolean = { false },
@@ -82,6 +82,7 @@ internal class FileTransferHost(
     var progressBanner: GalaxyTransferBanner? = null
         private set
     private var savePromptDialog: AlertDialog? = null
+    private var saveFailureDialog: AlertDialog? = null
     private var savingDialog: AlertDialog? = null
     private var timeoutTick: Runnable? = null
 
@@ -115,7 +116,9 @@ internal class FileTransferHost(
     fun onResume() {
         val verified = state.phase as? FileReceiveSession.Phase.Verified ?: return
         if (updateOwns(verified.offer.id)) return
-        if (isForeground() && !activity.isFinishing && !activity.isDestroyed && savePromptDialog?.isShowing != true) {
+        if (isForeground() && !activity.isFinishing && !activity.isDestroyed &&
+            savePromptDialog?.isShowing != true && saveFailureDialog?.isShowing != true
+        ) {
             showSavePromptDialog(verified.offer)
         }
     }
@@ -251,9 +254,10 @@ internal class FileTransferHost(
                 }
                 if (outcome.keepsVerifiedFile && state.failSaving(offer.id)) {
                     // Back to File ready: Save… retries another location, Discard deletes the file.
+                    // The message is its own dialog, so File ready waits until it is dismissed.
                     if (!activity.isFinishing && !activity.isDestroyed) {
-                        failureMessage?.let(tell)
-                        if (isForeground()) showSavePromptDialog(offer)
+                        if (failureMessage != null) showSaveFailureThenPrompt(offer, failureMessage)
+                        else if (isForeground()) showSavePromptDialog(offer)
                     }
                     return@post
                 }
@@ -517,6 +521,7 @@ internal class FileTransferHost(
     private fun cancelActiveByUser() {
         dismissOfferDialog()
         dismissProgressBanner()
+        dismissSaveFailureDialog()
         dismissSavePromptDialog()
         dismissSavingDialog()
         saveGuard.cancelActiveCopy()?.let { deleteFailedDestinationAsync(it, destinationOpened = true) }
@@ -821,6 +826,25 @@ internal class FileTransferHost(
         onProgressChanged()
     }
 
+    private fun showSaveFailureThenPrompt(offer: FileTransfer.Offer, message: String) {
+        val dialog = tell(message) ?: run {
+            if (isForeground()) showSavePromptDialog(offer)
+            return
+        }
+        saveFailureDialog = dialog
+        dialog.setOnDismissListener {
+            if (saveFailureDialog === dialog) saveFailureDialog = null
+            if (isForeground() && !activity.isFinishing && !activity.isDestroyed) showSavePromptDialog(offer)
+        }
+    }
+
+    private fun dismissSaveFailureDialog() {
+        val d = saveFailureDialog
+        saveFailureDialog = null
+        d?.setOnDismissListener(null)
+        d?.dismiss()
+    }
+
     private fun dismissSavePromptDialog() {
         val d = savePromptDialog
         savePromptDialog = null
@@ -837,6 +861,7 @@ internal class FileTransferHost(
     private fun dismissAllDialogs() {
         dismissOfferDialog()
         dismissProgressBanner()
+        dismissSaveFailureDialog()
         dismissSavePromptDialog()
         dismissSavingDialog()
     }

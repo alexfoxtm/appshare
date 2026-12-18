@@ -333,7 +333,7 @@ class MainActivity : Activity() {
                 bound != null && !bound.isEnded && bound.target.pin != null && !bound.target.plain &&
                     inForeground && !stopped && listedSession === bound && windowList?.locked != true &&
                     windowList?.offConsole != true && getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true
-            }, tell = ::tell, discard = { id -> if (::fileTransfer.isInitialized) fileTransfer.cancelUpdate(id) },
+            }, tell = { message -> tell(message) }, discard = { id -> if (::fileTransfer.isInitialized) fileTransfer.cancelUpdate(id) },
             receiving = { id -> ::fileTransfer.isInitialized && fileTransfer.receiving(id) },
             dialogPane = ::dialogWorkspace, onProgressChanged = ::refreshTransferBanner)
         fileTransfer = FileTransferHost(
@@ -5594,9 +5594,8 @@ class MainActivity : Activity() {
         macDockWait = null
     }
 
-    private fun tell(message: String) {
+    private fun tell(message: String): AlertDialog =
         AlertDialog.Builder(this).setMessage(message).setPositiveButton("OK", null).showSheet()
-    }
 
     // ---------------------------------------------------------------- Helpers
 
