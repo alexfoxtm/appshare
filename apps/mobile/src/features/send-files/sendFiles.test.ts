@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 
-import type { HomeFilesEvent, SendItem } from "./sendFilesContract";
+import type { HomeFilesEvent, SendItem, SendStop } from "./sendFilesContract";
 import {
   applySendFilesTap,
   clearSendFilesAnnouncement,
@@ -155,6 +155,70 @@ describe("a stop keeps the list", () => {
     const shown = view(model);
     expect(shown.state).toBe("broken-off");
     expect(shown.rows.map((row) => row.id)).toEqual(["a"]);
+  });
+});
+
+describe("a stop is never shown as its code", () => {
+  // Every stop the contract names, plus every reason the Mac can put on the wire.
+  const STOPS: SendStop[] = [
+    "cancelled",
+    "stopped-on-mac",
+    "lost",
+    "locked",
+    "not-allowed",
+    "no-room",
+    "cant-save",
+    "busy",
+    "background",
+  ];
+  const MAC_CODES = [
+    "cantSave",
+    "noRoom",
+    "invalid",
+    "hashMismatch",
+    "cancelled",
+    "busy",
+    "timeout",
+    "storage",
+    "locked",
+    "background",
+    "unconsented",
+    "declined",
+    "failed",
+    "disconnected",
+    "rateLimited",
+  ];
+  // Spellings that are never a word in a sentence: a raw code shows like this.
+  const CODE_TOKENS = [
+    "cantSave",
+    "noRoom",
+    "hashMismatch",
+    "rateLimited",
+    "no-room",
+    "cant-save",
+    "stopped-on-mac",
+    "not-allowed",
+  ];
+
+  test("each named stop has its own sentence", () => {
+    for (const stop of STOPS) {
+      const sentence = view(receive(createSendFilesModel(OWNER), event({ stop }))).sentence;
+      expect(sentence, stop).toBeTruthy();
+      expect(sentence, stop).not.toBe("The transfer stopped.");
+      for (const code of MAC_CODES) expect(sentence, `${stop} showed ${code}`).not.toBe(code);
+      for (const code of CODE_TOKENS) {
+        expect(sentence, `${stop} showed ${code}`).not.toContain(code);
+      }
+    }
+  });
+
+  test("an unknown stop gets the plain fallback, not its code", () => {
+    const shown = view(
+      receive(createSendFilesModel(OWNER), event({ stop: "noRoom" as unknown as SendStop })),
+    );
+    expect(shown.state).toBe("stopped");
+    expect(shown.sentence).toBe("The transfer stopped.");
+    expect(shown.sentence).not.toContain("noRoom");
   });
 });
 

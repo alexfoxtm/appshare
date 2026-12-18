@@ -500,27 +500,24 @@ function sentenceFor(
   }
 }
 
+/** One sentence per stop; the record makes a new contract value a compile error. */
+const STOP_SENTENCES: Record<SendStop, (macName: string) => string> = {
+  cancelled: () => m(msg`Stopped.`),
+  "stopped-on-mac": (macName) => m(msg`Stopped on ${{ macName }}.`),
+  lost: () => m(msg`The connection was lost.`),
+  locked: (macName) => m(msg`${{ macName }} is locked. The transfer stopped.`),
+  "not-allowed": (macName) => m(msg`${{ macName }} isn't accepting files from this device.`),
+  "no-room": (macName) => m(msg`Not enough free space on ${{ macName }}.`),
+  "cant-save": (macName) => m(msg`${{ macName }} can't save to the chosen folder.`),
+  busy: (macName) => m(msg`${{ macName }} is receiving another file. Try again when it's done.`),
+  background: () => m(msg`Sending stopped when you left AppShare.`),
+};
+
 function stopSentence(stop: SendStop, macName: string): string {
-  switch (stop) {
-    case "cancelled":
-      return m(msg`Stopped.`);
-    case "stopped-on-mac":
-      return m(msg`Stopped on ${{ macName }}.`);
-    case "lost":
-      return m(msg`The connection was lost.`);
-    case "locked":
-      return m(msg`${{ macName }} is locked. The transfer stopped.`);
-    case "not-allowed":
-      return m(msg`${{ macName }} isn't accepting files from this device.`);
-    case "no-room":
-      return m(msg`Not enough free space on ${{ macName }}.`);
-    case "cant-save":
-      return m(msg`${{ macName }} can't save to the chosen folder.`);
-    case "busy":
-      return m(msg`${{ macName }} is receiving another file. Try again when it's done.`);
-    case "background":
-      return m(msg`Sending stopped when you left AppShare.`);
-  }
+  // A newer Mac can name a stop this build does not know: say what happened in
+  // plain words, never show its wire code.
+  const sentence: ((macName: string) => string) | undefined = STOP_SENTENCES[stop];
+  return sentence ? sentence(macName) : m(msg`The transfer stopped.`);
 }
 
 function rowFor(item: SendItem, macName: string): SendFilesRow {

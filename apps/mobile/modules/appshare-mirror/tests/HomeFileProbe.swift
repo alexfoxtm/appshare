@@ -253,6 +253,8 @@ private struct HomeFileProbe {
     }
     try wireRules()
     print("PASS wire rules: exact Hello, names, offers, chunks, receipts, sender window, link watch")
+    try macRefusalWords()
+    print("PASS Mac refusal reasons map to words the screen has, never their codes")
     try await exactHelloAndNoEarlySend()
     print("PASS exact Hello and nothing but transport control before the answer")
     try await olderMacWithoutAnswer()
@@ -418,6 +420,51 @@ private struct HomeFileProbe {
     let legacy = HomeFilesList(locked: false, hostFileReceive: 1)
     precondition(older.observe(legacy, at: 0, notAllowedHint: 2, supportDeadline: 3) == .waiting)
     precondition(older.observe(legacy, at: 3.5, notAllowedHint: 2, supportDeadline: 3) == .outdated)
+  }
+
+  // MARK: - Mac refusal words
+
+  /// Every reason the Mac can send for an upload has an outcome the screen has
+  /// words for; an unknown one lands on the plain fallback, never its code.
+  static func macRefusalWords() throws {
+    let expected: [(reason: String, effect: HomeFilesRefusal.Effect)] = [
+      ("rateLimited", .retryOffer),
+      ("busy", .stop(.busy)),
+      ("noRoom", .stop(.noRoom)),
+      ("cantSave", .stop(.cantSave)),
+      ("storage", .stop(.cantSave)),
+      ("locked", .stop(.locked)),
+      ("background", .stop(.background)),
+      ("unconsented", .stop(.notAllowed)),
+      ("cancelled", .stop(.stoppedOnMac)),
+      ("declined", .stop(.stoppedOnMac)),
+      ("hashMismatch", .item(.changed)),
+      ("invalid", .item(.refused)),
+      ("failed", .item(.refused)),
+      ("timeout", .stop(.lost)),
+      ("disconnected", .stop(.lost)),
+    ]
+    // The screen's vocabulary, from sendFilesContract.ts: an outcome outside it
+    // would leave the person with nothing to read.
+    let stops: Set<String> = [
+      "cancelled", "stopped-on-mac", "lost", "locked", "not-allowed", "no-room", "cant-save",
+      "busy", "background",
+    ]
+    let itemReasons: Set<String> = ["unreadable", "changed", "too-large", "refused", "no-answer"]
+    for (reason, effect) in expected {
+      let decided = HomeFilesRefusal.decide(reason)
+      try expect(decided == effect, "\(reason) decided \(decided)")
+      switch decided {
+      case .retryOffer: break
+      case .stop(let stop):
+        try expect(stops.contains(stop.rawValue), "\(stop.rawValue) has no words on the screen")
+      case .item(let why):
+        try expect(itemReasons.contains(why.rawValue), "\(why.rawValue) has no words on the screen")
+      }
+    }
+    for reason in ["someFutureReason", "", "NO ROOM", "noRoom (retry)"] {
+      try expect(HomeFilesRefusal.decide(reason) == .item(.refused), "\(reason) is not a plain fallback")
+    }
   }
 
   // MARK: - Scripted Mac cases
