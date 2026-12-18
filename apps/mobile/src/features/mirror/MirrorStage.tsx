@@ -157,7 +157,7 @@ import { deriveZoomChipRect } from "./mirrorZoomChipLayout.ts";
 import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
 import { useMirrorKeepAwake } from "./mirrorKeepAwake";
-import { mirrorGeometryKey } from "./mirrorImmersive.ts";
+import { mirrorGeometryKey, mirrorPictureBottom } from "./mirrorImmersive.ts";
 import { useMirrorImmersiveStatusBar, useMirrorInsetHold } from "./useMirrorImmersive";
 
 /** How long a claimed IME hide gets to move the observed geometry. */
@@ -1074,11 +1074,25 @@ export function MirrorStage(props: {
     keyboard: keyboardReservedHeight,
     keys: keysOpen,
   });
+  // While the bars are away the picture owns their bottom room: Fill reaches
+  // the glass, and only the IME or a tabletop hinge shortens it. The chrome
+  // keeps the held safe area, so a swipe that brings a bar back draws it over
+  // the picture instead of moving it.
+  const pictureGlassBottom = mirrorPictureBottom({
+    windowHeight: height,
+    keyboardHeight,
+    hingeTop:
+      pictureHinge !== null && pictureHinge.orientation === "horizontal"
+        ? pictureHinge.rect.y - MIRROR_HINGE_CLEARANCE
+        : null,
+  });
   const pageRect =
     mountPicture && MirrorView
       ? overlayGalaxy
         ? { x: 0, y: 0, width, height }
-        : pictureRect
+        : insetHold.barsAway
+          ? { ...pictureRect, height: Math.max(0, pictureGlassBottom - pictureRect.y) }
+          : pictureRect
       : inactiveSlot;
   // The Match request asks for the picture slot as it will rest: the IME, the
   // key row gone, and the Android overlay grammar read at rest too. Input keeps

@@ -89,6 +89,35 @@ export function heldMirrorInsets(
   return hold === null ? current : holdEdges(hold.edges, current);
 }
 
+/**
+ * Whether the hold is keeping room the live safe area no longer has: the system
+ * bars are away. Once a bar is back it reports its room again, so no edge is
+ * short of the held one.
+ */
+export function mirrorBarsAway(hold: MirrorInsetHold | null, current: MirrorInsetEdges): boolean {
+  if (hold === null) return false;
+  return (
+    hold.edges.top > current.top ||
+    hold.edges.left > current.left ||
+    hold.edges.right > current.right
+  );
+}
+
+/**
+ * The picture's bottom edge while the bars are away: it reaches the glass,
+ * cleared only by the IME and a tabletop hinge. The chrome keeps the bar's
+ * room; a bar the person swipes back in draws over the picture instead of
+ * shrinking it.
+ */
+export function mirrorPictureBottom(input: {
+  readonly windowHeight: number;
+  readonly keyboardHeight: number;
+  readonly hingeTop: number | null;
+}): number {
+  const glass = Math.max(0, input.windowHeight - Math.max(0, input.keyboardHeight));
+  return input.hingeTop === null ? glass : Math.max(0, Math.min(glass, input.hingeTop));
+}
+
 /** The native metrics to lay out with: the held report while the bar is away. */
 export function heldMirrorMetrics(
   hold: MirrorInsetHold | null,

@@ -11,7 +11,9 @@ import type { MirrorHinge } from "./mirrorLayout.ts";
 import {
   heldMirrorInsets,
   heldMirrorMetrics,
+  mirrorBarsAway,
   mirrorGeometryKey,
+  mirrorPictureBottom,
   observeInsetHold,
 } from "./mirrorImmersive.ts";
 
@@ -64,6 +66,23 @@ test("a new geometry starts over on the values the window really has", () => {
   const hold = observeInsetHold(null, { geometry: "390x844", insets: shown, metrics: null });
   const rotated = observeInsetHold(hold, { geometry: "844x390", insets: hidden, metrics: null });
   expect(heldMirrorInsets(rotated, hidden)).toEqual(hidden);
+});
+
+test("the picture reaches the glass under an away bar", () => {
+  expect(mirrorPictureBottom({ windowHeight: 844, keyboardHeight: 0, hingeTop: null })).toBe(844);
+});
+
+test("the IME and a tabletop hinge still shorten the picture", () => {
+  expect(mirrorPictureBottom({ windowHeight: 844, keyboardHeight: 300, hingeTop: null })).toBe(544);
+  expect(mirrorPictureBottom({ windowHeight: 844, keyboardHeight: 0, hingeTop: 500 })).toBe(500);
+  expect(mirrorPictureBottom({ windowHeight: 844, keyboardHeight: 400, hingeTop: 500 })).toBe(444);
+});
+
+test("the hold names the bar away only while it keeps room the window lost", () => {
+  const hold = observeInsetHold(null, { geometry: "390x844", insets: shown, metrics: null });
+  expect(mirrorBarsAway(hold, shown)).toBe(false);
+  expect(mirrorBarsAway(hold, hidden)).toBe(true);
+  expect(mirrorBarsAway(null, hidden)).toBe(false);
 });
 
 function metrics(safeArea: NativeLayoutMetrics["safeArea"]): NativeLayoutMetrics {

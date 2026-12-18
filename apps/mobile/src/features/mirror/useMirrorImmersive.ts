@@ -11,6 +11,7 @@ import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import {
   heldMirrorInsets,
   heldMirrorMetrics,
+  mirrorBarsAway,
   observeInsetHold,
   type MirrorInsetEdges,
   type MirrorInsetHold,
@@ -44,6 +45,8 @@ export function useMirrorInsetHold(input: {
 }): {
   readonly insets: MirrorInsetEdges;
   readonly metrics: NativeLayoutMetrics | null;
+  /** The bars are actually away, so the picture may use their bottom room. */
+  readonly barsAway: boolean;
 } {
   const [hold, setHold] = useState<MirrorInsetHold | null>(null);
   /* oxlint-disable react/set-state-in-effect -- the hold is the native layout's value, applied before paint */
@@ -59,5 +62,6 @@ export function useMirrorInsetHold(input: {
   return {
     insets: heldMirrorInsets(current, input.insets),
     metrics: heldMirrorMetrics(current, input.metrics),
+    barsAway: mirrorBarsAway(current, input.insets),
   };
 }
