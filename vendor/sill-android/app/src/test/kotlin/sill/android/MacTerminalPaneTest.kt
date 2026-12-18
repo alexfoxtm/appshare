@@ -3,12 +3,14 @@ package sill.android
 import android.app.Activity
 import android.graphics.Insets
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.TextView
 import androidx.window.layout.FoldingFeature
 import com.termux.terminal.TerminalEmulator
 import org.junit.Assert.assertEquals
@@ -170,17 +172,117 @@ class MacTerminalPaneTest {
         }
     }
 
-    private fun layout(view: View) {
-        view.forceLayout()
-        view.measure(
-            View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(660, View.MeasureSpec.EXACTLY),
-        )
-        view.layout(0, 0, 960, 660)
+    @Test fun terminalChromeFitsUnfoldedAndCoverScreens() {
+        for ((name, width, height) in listOf(Triple("cover", 720, 1600), Triple("unfolded", 1450, 1900))) {
+            val controller = Robolectric.buildActivity(Activity::class.java).setup()
+            val activity = controller.get().apply { setTheme(android.R.style.Theme_Material_NoActionBar) }
+            val stream = StreamView(activity, send = {}, onWindows = {}, onDisconnect = {}, onMenus = {}, onPaste = {})
+            val root = FrameLayout(activity)
+            activity.setContentView(root)
+            root.addView(stream, FrameLayout.LayoutParams(width, height))
+            layout(stream, width, height)
+            val writes = LinkedBlockingQueue<ByteArray>()
+            lateinit var pane: MacTerminalPane
+            // Wire only the in-memory output and synthetic advertisement. The Session never dials.
+            val session = Session(Target("127.0.0.1", 1, ByteArray(32)), DeviceIdentity.generate(),
+                "Synthetic viewer", "0.6.2", "0", object : SessionListener {
+                    override fun onMacTerminal(event: MacTerminal.Event) { pane.receive(event) }
+                }, macTerminalSupported = true)
+            Session::class.java.getDeclaredField("windowList").apply { isAccessible = true }.set(session,
+                WindowList("Synthetic Mac", emptyList(), Source.Desktop, null, null, null, null, null,
+                    macTerminal = MacTerminal.GENERATION, macTerminalResume = MacTerminal.RESUME_GENERATION))
+            Session::class.java.getDeclaredField("out").apply { isAccessible = true }.set(session, object : OutputStream() {
+                override fun write(byte: Int) = error("expected framed write")
+                override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                    writes.add(bytes.copyOfRange(offset, offset + length))
+                }
+            })
+            val receive = Session::class.java.getDeclaredMethod("receiveMacTerminal", ByteArray::class.java)
+                .apply { isAccessible = true }
+            fun nextCommand(op: Int): ByteArray {
+                val frame = requireNotNull(writes.poll(3, TimeUnit.SECONDS)) { "$name: missing Terminal command $op" }
+                val message = requireNotNull(MessageReader(frame.inputStream()).next())
+                assertEquals(Kind.MAC_TERMINAL, message.kind)
+                assertEquals(op, message.payload[0].toInt())
+                return message.payload
+            }
+            fun expectedGrid(command: ByteArray): MacTerminal.Size = ByteBuffer.wrap(command, TERMINAL_HEADER_BYTES, 4).let {
+                MacTerminal.Size(it.short.toInt(), it.short.toInt())
+            }
+            val main = shadowOf(Looper.getMainLooper())
+            pane = MacTerminalPane(activity, session, null, {}, onFinished = { _, _ -> })
+            try {
+                stream.setMacTerminalPane(pane)
+                layout(stream, width, height)
+                main.idle()
+                val opening = nextCommand(1)
+                val id = opening.copyOfRange(1, TERMINAL_HEADER_BYTES)
+                receive.invoke(session, byteArrayOf(2) + id)
+                main.idle()
+
+                val views = viewTree(pane).toList()
+                val display = views.single { it.contentDescription == "Terminal" }
+                val back = views.single { it.contentDescription == "Hide Terminal and keep it running on the Mac" }
+                val clear = views.single { it.contentDescription == "Clear Terminal" }
+                val more = views.single { it.contentDescription == "Terminal actions" }
+                val keyboard = views.single { it.contentDescription == "Toggle Terminal keyboard" }
+                val header = back.parent as ViewGroup
+                assertSame("$name: back sits in the header", header, clear.parent)
+                assertSame("$name: overflow sits in the header", header, more.parent)
+                assertEquals("$name title", "Terminal",
+                    views.filterIsInstance<TextView>().single { it.text == "Terminal" }.text)
+                assertEquals("$name Mac name", "Synthetic Mac",
+                    views.filterIsInstance<TextView>().single { it.text == "Synthetic Mac" }.text)
+                val bar = keyboard.parent as ViewGroup
+                assertSame("$name: keyboard toggle is the bar's last child", keyboard, bar.getChildAt(bar.childCount - 1))
+                assertTrue("$name: pill rail shares the bar", viewTree(bar).any { it is HorizontalScrollView })
+                assertTrue("$name: viewport clips its rounded outline", display.clipToOutline)
+                assertTrue("$name: viewport is rounded", (display.background as GradientDrawable).cornerRadius > 0f)
+                focusWindow(display)
+                val engineField = display.javaClass.getDeclaredField("engine").apply { isAccessible = true }
+                val engine = engineField.get(display) as TerminalEmulator
+                // Fill the scrollback first so clear has to keep the same emulator and empty it.
+                receive.invoke(session, byteArrayOf(4) + id +
+                    "synthetic chrome transcript\r\n".repeat(engine.mRows + 5).toByteArray())
+                main.idleFor(20, TimeUnit.MILLISECONDS)
+                assertTrue("$name: transcript before clear", engine.screen.activeTranscriptRows > 0)
+
+                clear.performClick()
+                main.idle()
+                val input = nextCommand(3)
+                assertEquals("$name: clear sends Ctrl-L", 0x0c, input[TERMINAL_HEADER_BYTES].toInt())
+                assertSame("$name: clear keeps the live emulator", engine, engineField.get(display))
+                assertEquals("$name transcript rows after clear", 0, engine.screen.activeTranscriptRows)
+
+                pane.setFontSize(16)
+                main.idle()
+                val resized = expectedGrid(nextCommand(5))
+                assertTrue("$name: larger font needs fewer columns ($resized)",
+                    resized.columns < expectedGrid(opening).columns)
+            } finally {
+                pane.retire()
+                session.close()
+                controller.pause().stop().destroy()
+            }
+        }
     }
 
-    private fun viewTree(view: View): Sequence<View> = sequence {
-        yield(view)
+    private fun layout(view: View, width: Int = 960, height: Int = 660) {
+        view.forceLayout()
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+        )
+        view.layout(0, 0, width, height)
+    }
+
+    /** Robolectric attaches views without window focus; Terminal input requires it. */
+    private fun focusWindow(view: View) {
+        val attachInfo = View::class.java.getDeclaredField("mAttachInfo").apply { isAccessible = true }.get(view)
+        attachInfo.javaClass.getDeclaredField("mHasWindowFocus").apply { isAccessible = true }.setBoolean(attachInfo, true)
+    }
+
+    private fun viewTree(view: View): Sequence<View> = sequence {        yield(view)
         if (view is ViewGroup) {
             for (index in 0 until view.childCount) yieldAll(viewTree(view.getChildAt(index)))
         }

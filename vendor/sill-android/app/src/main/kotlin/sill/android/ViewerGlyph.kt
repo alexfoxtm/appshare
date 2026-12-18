@@ -10,7 +10,7 @@ import sill.protocol.DesignTokens
 import kotlin.math.min
 
 /** Glyphs for the shared session actions. Their buttons supply the accessible names and hit bounds. */
-internal enum class ViewerGlyph { WINDOW, MIRROR, VIEWS, APP_MENU, TERMINAL, KEYBOARD, POINTER, MORE, FIT, FILL, ZOOM_IN, ZOOM_OUT, TRACKPAD, SPEAKER, SETTINGS, DOWNLOAD, CLOSE, POWER, DISCONNECT, FRAME_RATE, NEXT }
+internal enum class ViewerGlyph { WINDOW, MIRROR, VIEWS, APP_MENU, TERMINAL, KEYBOARD, POINTER, MORE, FIT, FILL, ZOOM_IN, ZOOM_OUT, TRACKPAD, SPEAKER, SETTINGS, DOWNLOAD, CLOSE, POWER, DISCONNECT, FRAME_RATE, NEXT, BACK, TRASH }
 
 internal class ViewerIcon(private val glyph: ViewerGlyph, private val pixels: Int, private val ink: Int = DesignTokens.Neutral.TEXT) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -151,6 +151,18 @@ internal class ViewerIcon(private val glyph: ViewerGlyph, private val pixels: In
             }
             ViewerGlyph.NEXT -> { line(9f, 5f, 16f, 12f); line(16f, 12f, 9f, 19f) }
             ViewerGlyph.DISCONNECT -> { ring(12f, 12f, 8.6f); cross() }
+            ViewerGlyph.BACK -> { line(15f, 5f, 8f, 12f); line(8f, 12f, 15f, 19f) }
+            ViewerGlyph.TRASH -> {
+                line(4f, 6.5f, 20f, 6.5f)
+                line(9.5f, 6.5f, 9.5f, 4f)
+                line(9.5f, 4f, 14.5f, 4f)
+                line(14.5f, 4f, 14.5f, 6.5f)
+                line(6.5f, 6.5f, 7.5f, 20f)
+                line(7.5f, 20f, 16.5f, 20f)
+                line(16.5f, 20f, 17.5f, 6.5f)
+                line(10.2f, 10f, 10.5f, 17f)
+                line(13.8f, 10f, 13.5f, 17f)
+            }
         }
         canvas.restore()
     }
