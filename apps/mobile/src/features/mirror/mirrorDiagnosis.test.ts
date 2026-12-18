@@ -91,6 +91,14 @@ describe("one vector per failure class", () => {
     expect(result.action).toBe("retry");
   });
 
+  test("Mac busy: the refusal is named, not a network failure", () => {
+    const result = problem({ connection: closed("busy") });
+    expect(result.kind).toBe("macBusy");
+    expect(result.title).toBe("The Mac is busy.");
+    expect(result.detail).toBe("Try again in a little while.");
+    expect(result.action).toBe("retry");
+  });
+
   test("Mac unreachable: no route still says it, under `refused`", () => {
     // `refused` is what a missing Home route, a blocked route retry and an
     // offer timeout publish: the Mac has no reachable route.
@@ -335,6 +343,7 @@ describe("the action always names an affordance that can exist", () => {
   const fixtures: ReadonlyArray<readonly [MirrorProblemKind, Partial<MirrorProblemInput>]> = [
     ["permissionDenied", { permissions: { localNetwork: "denied" } }],
     ["macOutdated", { macVersion: "0.6.2", clientVersion: "0.7.0", share: { phase: "none" } }],
+    ["macBusy", { connection: closed("busy") }],
     ["macUnreachable", { connection: closed("timeout") }],
     ["windowNotOffered", { share: { phase: "ended", reason: "windowClosed" } }],
     ["controlNotGranted", { control: "pending" }],
@@ -348,6 +357,7 @@ describe("the action always names an affordance that can exist", () => {
     expect(actions).toEqual({
       permissionDenied: "openPermissions",
       macOutdated: "retry",
+      macBusy: "retry",
       macUnreachable: "retry",
       windowNotOffered: "openDisplay",
       controlNotGranted: null,

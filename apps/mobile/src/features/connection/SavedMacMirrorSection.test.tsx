@@ -5,6 +5,7 @@ import { AsyncResult } from "effect/reactivity";
 import * as Cause from "effect/Cause";
 
 import { SavedMacMirrorSection } from "./SavedMacMirrorSection";
+import { clearMacBusy, markMacBusy } from "../mirror/macBusy";
 import { deviceFavoriteKey } from "./savedMacs";
 import { home } from "../../connection/homePairing";
 import { confirm } from "../../components/ui/Dialog";
@@ -145,7 +146,7 @@ vi.mock("react-native", async () => {
     Pressable: (props: {
       readonly children?: React.ReactNode;
       readonly accessibilityLabel?: string;
-      readonly accessibilityState?: { readonly selected?: boolean };
+      readonly accessibilityState?: { readonly selected?: boolean; readonly busy?: boolean };
       readonly onPressIn?: () => void;
       readonly onPress?: (event?: PressEvent) => void;
       readonly onLongPress?: () => void;
@@ -191,6 +192,7 @@ vi.mock("react-native", async () => {
           "button",
           {
             "aria-label": props.accessibilityLabel,
+            "aria-busy": props.accessibilityState?.busy,
             "aria-pressed": props.accessibilityState?.selected,
             onClick: release,
             // The press lifecycle starts before the release, as on device.
@@ -447,6 +449,8 @@ async function setup(
 }
 
 afterEach(() => {
+  clearMacBusy(studio.macId);
+  clearMacBusy(mini.macId);
   harness.rows = [];
   harness.snapshot = null;
   harness.reads = 0;
@@ -832,11 +836,29 @@ it("shows Online now only for the row's own peer and clears when the read says o
   }
 });
 
+it("shows In use on the card and its window button while the Mac is busy", async () => {
+  harness.rows = [studio];
+  markMacBusy(studio.macId);
+  using section = await setup();
+
+  expect(section.text()).toContain("In use");
+  const busyButton = section.labelled("In use · Mac Studio");
+  expect(busyButton).not.toBeNull();
+  expect(busyButton!.getAttribute("aria-busy")).toBe("true");
+  // The busy card no longer claims the ordinary picker label.
+  expect(section.labelled("Choose a window · Mac Studio")).toBeNull();
+
+  // The Mac freed up: the card and the button go back to their own names.
+  await act(async () => clearMacBusy(studio.macId));
+  expect(section.text()).not.toContain("In use");
+  expect(section.labelled("Choose a window · Mac Studio")).not.toBeNull();
+});
+
 it("reads status only while the list has a peer row, and stops on blur", async () => {
   vi.useFakeTimers();
   try {
     harness.rows = [{ ...studio, source: "network" }];
-    using noPeer = await setup();
+    using _noPeer = await setup();
     expect(harness.peerReads).toBe(0);
     await act(async () => {
       vi.advanceTimersByTime(30_000);
@@ -844,7 +866,7 @@ it("reads status only while the list has a peer row, and stops on blur", async (
     expect(harness.peerReads).toBe(0);
 
     harness.rows = [{ ...studio, source: "network", peer: "peer-one" }];
-    using withPeer = await setup();
+    using _withPeer = await setup();
     expect(harness.peerReads).toBe(1);
     await act(async () => {
       vi.advanceTimersByTime(15_000);
