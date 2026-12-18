@@ -8,12 +8,16 @@ struct ApprovalSheet: View {
     let comparison: String
     let onApprove: () -> Void
     let onDecline: () -> Void
+    /// VoiceOver starts on the heading, as PairingOverlay's title does.
+    @AccessibilityFocusState private var titleFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppShareDesign.Space.lg) {
             Text("Approve sudo")
                 .font(.title2.weight(.semibold))
                 .foregroundStyle(Color(hex: AppShareDesign.Neutral.text))
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityFocused($titleFocused)
             Text(comparison)
                 .font(.system(size: 32, weight: .regular, design: .monospaced))
                 .foregroundStyle(Color(hex: AppShareDesign.Neutral.text))
@@ -30,6 +34,32 @@ struct ApprovalSheet: View {
         }
         .padding(AppShareDesign.Space.xl)
         .background(Color(hex: AppShareDesign.Neutral.canvas))
+        .onAppear { titleFocused = true }
+    }
+}
+
+/// Keeps the approval comparison and both choices together on one page clear of the Duo's active
+/// fold (`DuoPosture.overlayPage`). The closed cover has no fold, so the page is its whole window
+/// and the sheet stays one card.
+private struct ApprovalPageModifier: ViewModifier {
+    @Environment(\.duoEnvironment) private var duoEnvironment
+
+    func body(content: Content) -> some View {
+        GeometryReader { geometry in
+            let page = DuoPosture.read(geometry, duoEnvironment).overlayPage(in: geometry.size)
+            if !page.isEmpty {
+                content
+                    .frame(width: page.width, height: page.height)
+                    .clipped()
+                    .position(x: page.midX, y: page.midY)
+            }
+        }
+    }
+}
+
+extension View {
+    func approvalPage() -> some View {
+        modifier(ApprovalPageModifier())
     }
 }
 
