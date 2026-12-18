@@ -1104,6 +1104,7 @@ export function MirrorStage(props: {
         ? { x: 0, y: 0, width, height }
         : mirrorPictureRect({
             picture: pictureRect,
+            windowWidth: width,
             windowHeight: height,
             keyboardHeight,
             keyboardReservedHeight,
@@ -1111,6 +1112,7 @@ export function MirrorStage(props: {
             posture: layout.posture,
             fill: zoom.mode === "fill",
             barsAway: insetHold.barsAway,
+            topStrip: !railChrome.vertical,
           })
       : inactiveSlot;
   // The window chooser may use the free lower page under a laptop fold, which
@@ -1134,6 +1136,7 @@ export function MirrorStage(props: {
           overlay: overlayGalaxyAt({ ime: false, keyboard: 0, keys: false }),
         },
       ),
+      windowWidth: width,
       windowHeight: height,
       keyboardHeight: 0,
       keyboardReservedHeight: 0,
@@ -1141,6 +1144,7 @@ export function MirrorStage(props: {
       posture: layout.posture,
       fill: zoom.mode === "fill",
       barsAway: insetHold.barsAway,
+      topStrip: !railChrome.vertical,
     }),
   );
   // Any open dropdown owns the screen: the mirrored view must not see a touch
