@@ -330,7 +330,7 @@ function makeApi() {
   return api;
 }
 
-function setup(options: { posture?: boolean } = {}) {
+function setup(options: { posture?: boolean; resume?: boolean } = {}) {
   const api = makeApi();
   let useMirrorSession!: UseMirrorSession;
   const document = { nodeType: 9, addEventListener() {}, removeEventListener() {} };
@@ -358,10 +358,12 @@ function setup(options: { posture?: boolean } = {}) {
       api.subscribeToRouteInactive,
       false,
       undefined,
-      undefined,
+      options.resume ? "window" : undefined,
       // Undefined keeps the hook's own default (foreground follows active).
       api.flags.foreground,
       { maxFrameRate: 0, maxStreamLongEdge: 0 },
+      undefined,
+      options.resume === true,
     );
   function PlainProbe() {
     latest = open();
@@ -2243,7 +2245,10 @@ it("releases every listener, subscription, focus and attempt across twenty sessi
       // A retired session's events reach nothing: its listeners are gone.
       const calls = [...harness.api.calls];
       harness.api.emit("onConnectionStateChanged", connectedA);
-      harness.api.emit("onShareStateChanged", { phase: "starting", target: "screen" } as ShareState);
+      harness.api.emit("onShareStateChanged", {
+        phase: "starting",
+        target: "screen",
+      } as ShareState);
       expect(harness.api.calls).toEqual(calls);
     }
   } finally {
@@ -2798,6 +2803,46 @@ const readyWindowOffer: WindowOffer = {
   page: 0,
   pageCount: 1,
 };
+
+it("reattaches the window a returning press shared instead of opening the chooser", async () => {
+  const harness = setup({ resume: true });
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "w1", app: "Notes", title: "Note" });
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+  expect(harness.api.windowRequests).toHaveLength(1);
+
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer));
+    await Promise.resolve();
+  });
+  expect(harness.api.choiceCalls).toEqual([{ offerId: "offer-1", choiceId: "w1" }]);
+  expect(harness.latest().windowResuming).toBe(false);
+  expect(harness.latest().windowResumeNote).toBeNull();
+  await harness.dispose();
+});
+
+it("says the share ended when a returning press no longer has its window", async () => {
+  const harness = setup({ resume: true });
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "gone", app: "Safari", title: "Apple" });
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer));
+    await Promise.resolve();
+  });
+  expect(harness.api.choiceCalls).toEqual([]);
+  expect(harness.latest().windowResumeNote).toBe("The share ended. Choose a window.");
+  await harness.dispose();
+});
 
 it("keeps the accepted window start when a choice is rejected and retries", async () => {
   const harness = setup();

@@ -290,6 +290,8 @@ export function MirrorStage(props: {
   readonly revision: string;
   /** The saved-Mac press asked for this target; absent opens manual selection. */
   readonly intent?: ViewIntent | undefined;
+  /** This press was already admitted once and is returning from a background. */
+  readonly resuming?: boolean;
   /** The app and route are in front; a session connects only then. */
   readonly active: boolean;
   /**
@@ -399,6 +401,7 @@ export function MirrorStage(props: {
     !preferencesReady && preferencesLoadState?.status === "failed"
       ? { retry: preferencesLoadState.canRetry ? retryPreferencesLoad : undefined }
       : undefined,
+    props.resuming === true,
   );
   const actionable =
     session.connection !== null &&
@@ -2588,6 +2591,7 @@ export function MirrorStage(props: {
       </MirrorRegion>
 
       {(waitingForWindow || windowRestart !== null) &&
+      !session.windowResuming &&
       (showPictureInForeground || windowRestart !== null) ? (
         <View
           collapsable={false}
@@ -2604,6 +2608,7 @@ export function MirrorStage(props: {
             <MirrorWindowChooser
               state={chooserState}
               label={waitingLabel}
+              note={session.windowResumeNote}
               choosing={session.choosing}
               choices={choices}
               artworkOfferId={

@@ -537,6 +537,14 @@ it("lists the Mac’s windows and narrows them by app and search", async () => {
   expect(ui.button("Safari, Pull request #294")).not.toBeNull();
 });
 
+it("says the share ended over the chooser when its window is gone", async () => {
+  current = session({ windowResumeNote: "The share ended. Choose a window." });
+  await using ui = await renderStage();
+  expect(ui.text()).toContain("The share ended. Choose a window.");
+  // The chooser still lists the Mac's windows: the line is not a dead end.
+  expect(ui.button("Safari, Pull request #294")).not.toBeNull();
+});
+
 it("draws every window filter chip at the 44 pt target and keeps the pick marked", async () => {
   await using ui = await renderStage();
   for (const label of ["All, 4", "Safari, 2", "Xcode, 2"]) {

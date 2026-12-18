@@ -143,6 +143,8 @@ export function MirrorWindowChooser(props: {
   readonly state: WindowListState;
   /** The fixed title row's line: the wait, a refusal, an error or the list. */
   readonly label: string;
+  /** What the return from a background has to say, e.g. that the share ended. */
+  readonly note?: string | null;
   readonly choosing: boolean;
   /** Ready windows, or null while the Mac prepares them. */
   readonly choices: readonly WindowChoice[] | null;
@@ -400,6 +402,14 @@ export function MirrorWindowChooser(props: {
         keyboardDismissMode="interactive"
         refreshControl={refreshControl}
       >
+        {props.note ? (
+          <AppText
+            accessibilityLiveRegion="polite"
+            className="rounded-xl bg-secondary px-3 py-2 text-sm text-secondary-foreground"
+          >
+            {props.note}
+          </AppText>
+        ) : null}
         {choices.length > 0 ? (
           <View className="flex-row items-center gap-2">
             <AppTextInput
