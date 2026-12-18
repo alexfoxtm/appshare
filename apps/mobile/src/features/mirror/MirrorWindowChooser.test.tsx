@@ -545,6 +545,16 @@ it("says the share ended over the chooser when its window is gone", async () => 
   expect(ui.button("Safari, Pull request #294")).not.toBeNull();
 });
 
+it("keeps the chooser hidden only while a returning window is being resolved", async () => {
+  current = session({ windowResuming: true });
+  await using ui = await renderStage();
+  expect(ui.text()).not.toContain("Choose a window");
+
+  current = session({ windowResuming: false });
+  await ui.rerender();
+  expect(ui.text()).toContain("Choose a window");
+});
+
 it("draws every window filter chip at the 44 pt target and keeps the pick marked", async () => {
   await using ui = await renderStage();
   for (const label of ["All, 4", "Safari, 2", "Xcode, 2"]) {

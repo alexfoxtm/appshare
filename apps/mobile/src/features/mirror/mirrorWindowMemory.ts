@@ -48,17 +48,15 @@ export type WindowResumeMatch =
   | { readonly kind: "ambiguous" };
 
 /**
- * Resolve the remembered window in a fresh offer. The Mac's choice id is the
- * exact identity when it repeats; otherwise one unique app-and-title row is
- * the same window. Two rows with that name are never guessed between.
+ * Resolve the remembered window in a fresh offer by app and title: a choice
+ * id is valid only inside its own offer, so it is kept but never the identity.
+ * One matching row is the same window; two are ambiguous, never guessed.
  */
 export function matchWindow(
   rememberedWindow: RememberedWindow,
   choices: readonly WindowChoice[],
 ): WindowResumeMatch {
   const windows = choices.filter((choice) => choice.kind === "window");
-  const byId = windows.find((choice) => choice.id === rememberedWindow.choiceId);
-  if (byId !== undefined) return { kind: "found", choice: byId };
   const sameName = windows.filter(
     (choice) =>
       clean(choice.app) === rememberedWindow.app &&

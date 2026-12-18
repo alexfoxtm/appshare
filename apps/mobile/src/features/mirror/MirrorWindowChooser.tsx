@@ -276,6 +276,7 @@ export function MirrorWindowChooser(props: {
     props.state === "choices" ||
     props.state === "failed" ||
     props.state === "empty" ||
+    props.state === "denied" ||
     props.state === "closed";
   const refreshControl =
     canRefresh || props.restarting ? (
@@ -367,7 +368,10 @@ export function MirrorWindowChooser(props: {
               {resolve(msg("Refresh"))}
             </AppText>
           </Pressable>
-        ) : props.state === "failed" || props.state === "empty" || props.state === "closed" ? (
+        ) : props.state === "failed" ||
+          props.state === "empty" ||
+          props.state === "denied" ||
+          props.state === "closed" ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={resolve(msg("Try again"))}

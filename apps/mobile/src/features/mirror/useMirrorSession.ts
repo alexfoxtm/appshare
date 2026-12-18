@@ -743,10 +743,11 @@ export function useMirrorSession(
   const resumeWindowRef = useRef<RememberedWindow | null>(
     resuming && directStart === "window" ? recallWindow(macId) : null,
   );
-  const [windowResume, setWindowResume] = useState<"pending" | "ended" | null>(
+  const [windowResume, setWindowResume] = useState<"pending" | "ended" | "ambiguous" | null>(
     resumeWindowRef.current === null ? null : "pending",
   );
   const windowResumeSeenRef = useRef(false);
+  const windowResumeOfferSeenRef = useRef(false);
   const controlOpSeq = useRef(0);
   /** Fences keyboard settlements: only the newest operation may change state. */
   const keyboardOpRef = useRef(0);
@@ -2237,6 +2238,7 @@ export function useMirrorSession(
     const op = ++windowRestartOp.current;
     const current = () => windowRestartOp.current === op && mayAct();
     commitWindowRestart({ phase: "running" });
+    setWindowResume(null);
     setDirectError(null);
     setChoosing(false);
     setActing(false);
@@ -2366,6 +2368,8 @@ export function useMirrorSession(
         !isActionCurrent(token)
       )
         return;
+      // A new ask owns the chooser again: the old resume line is spent.
+      setWindowResume(null);
       const choice: WindowChoiceAttempt = {
         token,
         offerId: pendingOffer.offerId,
@@ -2401,9 +2405,10 @@ export function useMirrorSession(
   );
 
   // A returning press attaches its own window again. The fresh offer is the
-  // existence check: the exact choice id, or one unique app-and-title row.
-  // Nothing matches means the share ended, said over the chooser instead of
-  // opening it silently.
+  // existence check: one unique app-and-title row, with the choice id only as
+  // a tie-break. A denied or withdrawn offer ends the wait so the chooser can
+  // show its reason and retry; it is hidden only while the offer may still
+  // become ready.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the Mac's fresh window offer, which arrives outside React
   useEffect(() => {
     if (windowResume !== "pending") return;
@@ -2415,15 +2420,31 @@ export function useMirrorSession(
       return;
     }
     const token = snapshot.pendingWindow;
-    const offer = snapshot.sources?.window.offer;
+    const publication = snapshot.sources;
+    const offer = publication?.window.offer;
     if (token === null) {
       if (windowResumeSeenRef.current || snapshot.connection?.phase === "closed")
         setWindowResume("ended");
       return;
     }
     windowResumeSeenRef.current = true;
+    if (offer !== undefined) windowResumeOfferSeenRef.current = true;
+    if (offer === undefined) {
+      // A live request may still publish its list. One that took the list
+      // away, or one that no longer offers a picker, is the end.
+      if (
+        windowResumeOfferSeenRef.current ||
+        (publication !== null && !hasWindowPicker(publication))
+      )
+        setWindowResume("ended");
+      return;
+    }
+    if (offer.phase === "denied") {
+      setWindowResume("ended");
+      return;
+    }
+    if (offer.phase !== "ready") return;
     if (
-      offer?.phase !== "ready" ||
       macWindowRef.current !== token ||
       !shareRef.current?.dispatched ||
       choiceRef.current !== null ||
@@ -2434,8 +2455,12 @@ export function useMirrorSession(
       return;
     const match = matchWindow(remembered, offer.choices);
     resumeWindowRef.current = null;
-    if (match.kind !== "found") {
+    if (match.kind === "missing") {
       setWindowResume("ended");
+      return;
+    }
+    if (match.kind === "ambiguous") {
+      setWindowResume("ambiguous");
       return;
     }
     setWindowResume(null);
@@ -2451,7 +2476,11 @@ export function useMirrorSession(
   ]);
 
   const windowResumeNote =
-    windowResume === "ended" ? m(msg("The share ended. Choose a window.")) : null;
+    windowResume === "ended"
+      ? m(msg("The share ended. Choose a window."))
+      : windowResume === "ambiguous"
+        ? m(msg("More than one window has that name. Choose a window."))
+        : null;
 
   const stopAndDisconnect = useCallback(
     (token = captureToken()): Promise<string | null> => {

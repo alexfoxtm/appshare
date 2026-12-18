@@ -2841,6 +2841,91 @@ it("says the share ended when a returning press no longer has its window", async
   });
   expect(harness.api.choiceCalls).toEqual([]);
   expect(harness.latest().windowResumeNote).toBe("The share ended. Choose a window.");
+  // A fresh pick clears the spent resume line.
+  await act(async () => {
+    await harness.latest().chooseWindow("w1");
+  });
+  expect(harness.latest().windowResumeNote).toBeNull();
+  await harness.dispose();
+});
+
+it("says two same-named windows are ambiguous instead of ended", async () => {
+  const harness = setup({ resume: true });
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "s1", app: "Safari", title: "Apple" });
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+
+  await act(async () => {
+    harness.api.emit(
+      "onSourcesChanged",
+      windowOfferSources({
+        ...readyWindowOffer,
+        choices: [
+          { id: "s1", app: "Safari", title: "Apple", kind: "window" },
+          { id: "s2", app: "Safari", title: "Apple", kind: "window" },
+        ],
+      }),
+    );
+    await Promise.resolve();
+  });
+  expect(harness.api.choiceCalls).toEqual([]);
+  expect(harness.latest().windowResuming).toBe(false);
+  expect(harness.latest().windowResumeNote).toBe(
+    "More than one window has that name. Choose a window.",
+  );
+  await harness.dispose();
+});
+
+it("ends a pending resume when the Mac denies the window list", async () => {
+  const harness = setup({ resume: true });
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "w1", app: "Notes", title: "Note" });
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+
+  await act(async () => {
+    harness.api.emit(
+      "onSourcesChanged",
+      windowOfferSources({ ...readyWindowOffer, phase: "denied", choices: [] }),
+    );
+    await Promise.resolve();
+  });
+  expect(harness.latest().windowResuming).toBe(false);
+  expect(harness.latest().windowResumeNote).toBe("The share ended. Choose a window.");
+  await harness.dispose();
+});
+
+it("ends a pending resume when the window list goes away", async () => {
+  const harness = setup({ resume: true });
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "w1", app: "Notes", title: "Note" });
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+
+  await act(async () => {
+    harness.api.emit(
+      "onSourcesChanged",
+      windowOfferSources({ ...readyWindowOffer, phase: "pending" }),
+    );
+    await Promise.resolve();
+  });
+  expect(harness.latest().windowResuming).toBe(true);
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", windowPickerSources);
+    await Promise.resolve();
+  });
+  expect(harness.latest().windowResuming).toBe(false);
+  expect(harness.latest().windowResumeNote).toBe("The share ended. Choose a window.");
   await harness.dispose();
 });
 

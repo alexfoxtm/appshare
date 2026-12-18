@@ -25,11 +25,19 @@ it("refuses an empty Mac or choice instead of remembering nothing useful", () =>
   expect(recallWindow("mac-a")).toBeNull();
 });
 
-it("attaches the exact choice id first", () => {
+it("matches by app and title, not by an id repeated under another name", () => {
   const remembered = rememberWindow("mac-a", choice("w2", "Safari", "Apple"))!;
   expect(
     matchWindow(remembered, [choice("w1", "Safari", "Apple"), choice("w2", "Safari", "Other")]),
-  ).toEqual({ kind: "found", choice: choice("w2", "Safari", "Other") });
+  ).toEqual({ kind: "found", choice: choice("w1", "Safari", "Apple") });
+  expect(matchWindow(remembered, [choice("w2", "Safari", "Other")])).toEqual({ kind: "missing" });
+});
+
+it("never lets a repeated id settle two same-named rows", () => {
+  const remembered = rememberWindow("mac-a", choice("w2", "Safari", "Apple"))!;
+  expect(
+    matchWindow(remembered, [choice("w1", "Safari", "Apple"), choice("w2", "Safari", "Apple")]),
+  ).toEqual({ kind: "ambiguous" });
 });
 
 it("falls back to one unique app and title, never two same-titled windows", () => {
