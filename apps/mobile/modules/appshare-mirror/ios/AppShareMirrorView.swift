@@ -623,13 +623,16 @@ final class AppShareMirrorView: ExpoView {
     // The command answers with the state it resolved, even while the picture
     // is still travelling there.
     let viewport = currentViewport()
-    if animated, !UIAccessibility.isReduceMotionEnabled, start != target {
+    if let animation = MirrorZoomAnimation.plan(
+      animated: animated, reduceMotion: UIAccessibility.isReduceMotionEnabled,
+      start: start, target: target,
+      anchor: MirrorGeometry.Point(x: pane.width / 2, y: pane.height / 2),
+      pane: pane, fitted: MirrorGeometry.fittedSize(pane: pane, picture: picture),
+      ceiling: ceilingZoom)
+    {
       zoom = start.zoom
       pan = start.pan
-      startZoomAnimation(
-        from: start, to: target,
-        anchor: MirrorGeometry.Point(x: pane.width / 2, y: pane.height / 2),
-        fitted: MirrorGeometry.fittedSize(pane: pane, picture: picture), ceiling: ceilingZoom)
+      startZoomAnimation(animation)
     } else {
       sendViewportChange()
     }
@@ -664,10 +667,13 @@ final class AppShareMirrorView: ExpoView {
     // The command answers with the state it resolved, even while the picture
     // is still travelling there.
     let viewport = currentViewport()
-    if animated, !UIAccessibility.isReduceMotionEnabled, start != target {
+    if let animation = MirrorZoomAnimation.plan(
+      animated: animated, reduceMotion: UIAccessibility.isReduceMotionEnabled,
+      start: start, target: target, anchor: at, pane: pane, fitted: fitted, ceiling: ceiling)
+    {
       self.zoom = start.zoom
       pan = start.pan
-      startZoomAnimation(from: start, to: target, anchor: at, fitted: fitted, ceiling: ceiling)
+      startZoomAnimation(animation)
     } else {
       sendViewportChange()
     }
@@ -710,13 +716,9 @@ final class AppShareMirrorView: ExpoView {
   /// Drives one command animation on display frames. Every frame is a fresh
   /// pinch step from the start, so the anchor holds and the last frame lands
   /// exactly on the target the command resolved.
-  private func startZoomAnimation(
-    from start: MirrorZoomAnimation.Frame, to target: MirrorZoomAnimation.Frame,
-    anchor: MirrorGeometry.Point, fitted: MirrorGeometry.Size, ceiling: Double
-  ) {
+  private func startZoomAnimation(_ animation: MirrorZoomAnimation) {
     cancelZoomAnimation()
-    zoomAnimation = MirrorZoomAnimation(
-      start: start, target: target, anchor: anchor, pane: pane, fitted: fitted, ceiling: ceiling)
+    zoomAnimation = animation
     zoomAnimationStart = CACurrentMediaTime()
     let link = CADisplayLink(target: self, selector: #selector(zoomAnimationFrame(_:)))
     zoomAnimationLink = link
