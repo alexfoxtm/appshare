@@ -29,6 +29,12 @@ export function mirrorPresence(
   };
 }
 
+/**
+ * Why a Mirror route stopped being in front. Only a navigation blur ends the
+ * press; a background or an Android Activity stop keeps it for the return.
+ */
+export type MirrorRouteInactive = "blur" | "background" | "stopped";
+
 /** Whether this app-state change still ends the route (the deliberate path). */
 export function retiresMirrorOnAppState(
   appState: string | null | undefined,
