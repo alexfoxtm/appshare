@@ -1,6 +1,6 @@
 /**
  * One leading column for a grouped list: the section heading, the row's text and readout, and
- * the footnote under it all start at the row inset, on both platforms.
+ * the footnote under it all start at the same rail, with or without an icon in the row.
  */
 
 import { act } from "react";
@@ -18,17 +18,37 @@ vi.mock("react-native", async () => {
       },
       isPad: false,
     },
-    useWindowDimensions: () => ({ fontScale: 1, scale: 2, width: 1024, height: 1366 }),
-    View: (props: { readonly children?: React.ReactNode; readonly className?: string }) =>
-      React.createElement("div", { "data-class": props.className }, props.children),
+    View: (props: {
+      readonly children?: React.ReactNode;
+      readonly className?: string;
+      readonly style?: React.CSSProperties;
+      readonly testID?: string;
+    }) =>
+      React.createElement(
+        "div",
+        {
+          "data-class": props.className,
+          "data-testid": props.testID,
+          style: props.style,
+        },
+        props.children,
+      ),
   };
 });
 
 vi.mock("./AppText", async () => {
   const React = await import("react");
   return {
-    AppText: (props: { readonly children?: React.ReactNode; readonly className?: string }) =>
-      React.createElement("span", { "data-class": props.className }, props.children),
+    AppText: (props: {
+      readonly children?: React.ReactNode;
+      readonly className?: string;
+      readonly style?: React.CSSProperties;
+    }) =>
+      React.createElement(
+        "span",
+        { "data-class": props.className, style: props.style },
+        props.children,
+      ),
   };
 });
 
@@ -57,26 +77,43 @@ function setup(element: React.ReactElement) {
   };
 }
 
-it("starts the heading, row text, readout and footnote on the row's text column", () => {
-  const column = MOBILE_LIST_TEXT_COLUMN.className;
+const rail = `${MOBILE_LIST_TEXT_COLUMN.rail}px`;
+
+it.each([
+  ["an iconless row", undefined],
+  ["a row with an icon", "wifi" as const],
+])("starts the heading, row text, readout and footnote on one rail for %s", (_name, icon) => {
   for (const platform of ["ios", "android"] as const) {
     env.platform = platform;
     using state = setup(
       <ListSection title="Connection" footer="Connected locally.">
-        <ListRowLayout label="Interface" detail="en0" />
+        <ListRowLayout icon={icon} label="Interface" detail="en0" />
       </ListSection>,
     );
 
     const heading = state.text("Connection")!;
-    expect(heading.parentElement!.getAttribute("data-class")).toContain(column);
+    expect((heading.parentElement as HTMLElement).style.paddingLeft).toBe(rail);
 
-    const row = state.container.querySelector('[data-class*="min-h-14"]')!;
-    expect(row.getAttribute("data-class")).toContain(column);
+    const column = state.container.querySelector('[data-testid="list-row-text-column"]');
+    expect(column).not.toBeNull();
+    expect((column as HTMLElement).style.paddingLeft).toBe(rail);
+
+    const label = state.text("Interface")!;
+    expect(label.closest('[data-testid="list-row-text-column"]')).toBe(column);
 
     const readout = state.text("en0")!;
-    expect(readout.closest(`[data-class*="${column}"]`)).toBe(row);
+    expect(readout.closest('[data-testid="list-row-text-column"]')).toBe(column);
+    expect(readout.getAttribute("data-class")).not.toContain("text-right");
+
+    const mark = state.container.querySelector("i[data-icon]");
+    if (icon) {
+      expect(mark).not.toBeNull();
+      expect(mark!.closest('[data-testid="list-row-text-column"]')).toBeNull();
+    } else {
+      expect(mark).toBeNull();
+    }
 
     const footnote = state.text("Connected locally.")!;
-    expect(footnote.getAttribute("data-class")).toContain(column);
+    expect((footnote as HTMLElement).style.paddingLeft).toBe(rail);
   }
 });

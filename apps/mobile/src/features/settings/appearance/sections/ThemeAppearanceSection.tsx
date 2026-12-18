@@ -117,10 +117,8 @@ function SectionLabel({ children }: { readonly children: string }) {
   return (
     <Text
       accessibilityRole="header"
-      className={cn(
-        MOBILE_LIST_TEXT_COLUMN.className,
-        "text-sm font-t3-medium text-foreground-muted",
-      )}
+      className="text-sm font-t3-medium text-foreground-muted"
+      style={MOBILE_LIST_TEXT_COLUMN.style}
     >
       {children}
     </Text>

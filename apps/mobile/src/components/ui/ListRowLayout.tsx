@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Platform, useWindowDimensions, View } from "react-native";
+import { Platform, View } from "react-native";
 
 import { cn } from "../../lib/cn";
 import { MOBILE_LIST_TEXT_COLUMN } from "../../lib/designTokens";
@@ -34,19 +34,19 @@ export function ListRowLayout({
   accessory,
   tone = "default",
 }: ListRowContentProps & { readonly accessory?: ReactNode; readonly tone?: "default" | "danger" }) {
-  const { fontScale } = useWindowDimensions();
-  const stackDetail = fontScale >= 1.5;
   return (
     <View
       className={cn(
-        "min-h-14 flex-row items-center gap-3 py-3",
-        MOBILE_LIST_TEXT_COLUMN.className,
+        "min-h-14 flex-row items-center gap-3 py-3 pr-4",
         description && "min-h-18",
         disabled && "opacity-45",
       )}
     >
       {icon ? (
-        <View className="size-6 items-center justify-center">
+        <View
+          className="absolute top-0 bottom-0 size-6 items-center justify-center"
+          style={{ left: MOBILE_LIST_TEXT_COLUMN.inset }}
+        >
           <SymbolView
             name={icon}
             size={Platform.OS === "android" ? 24 : 22}
@@ -56,9 +56,18 @@ export function ListRowLayout({
           />
         </View>
       ) : leading ? (
-        <View className="size-6 items-center justify-center">{leading}</View>
+        <View
+          className="absolute top-0 bottom-0 size-6 items-center justify-center"
+          style={{ left: MOBILE_LIST_TEXT_COLUMN.inset }}
+        >
+          {leading}
+        </View>
       ) : null}
-      <View className="min-w-0 flex-1 gap-1">
+      <View
+        testID="list-row-text-column"
+        className="min-w-0 flex-1 gap-1"
+        style={{ paddingLeft: MOBILE_LIST_TEXT_COLUMN.rail }}
+      >
         <AppText
           accessibilityRole={labelAccessibilityRole}
           accessibilityLiveRegion={labelAccessibilityLiveRegion}
@@ -73,22 +82,17 @@ export function ListRowLayout({
           </AppText>
         ) : null}
         {meta}
-        {detail && stackDetail ? (
-          <AppText textRole="footnote" className="text-foreground-muted">
+        {detail ? (
+          <AppText
+            textRole="footnote"
+            className="text-foreground-muted"
+            numberOfLines={1}
+            ellipsizeMode="middle"
+          >
             {detail}
           </AppText>
         ) : null}
       </View>
-      {detail && !stackDetail ? (
-        <AppText
-          textRole="footnote"
-          className="max-w-[40%] shrink text-right text-foreground-muted"
-          numberOfLines={1}
-          ellipsizeMode="middle"
-        >
-          {detail}
-        </AppText>
-      ) : null}
       {accessory}
     </View>
   );
