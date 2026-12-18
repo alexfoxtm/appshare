@@ -1044,7 +1044,7 @@ it("explains an empty Favorites or search even when no Mac is saved", async () =
   expect(devices.button("Add Mac")).not.toBeNull();
 });
 
-it("forgets the display and quality through the reactive preferences command", async () => {
+it("forgets the display, quality and Fit/Fill through the reactive preferences command", async () => {
   harness.rows = [studio];
   vi.mocked(home.forgetHomeMac).mockResolvedValueOnce({ status: "forgotten" });
   vi.mocked(confirm).mockImplementationOnce(({ onConfirm }) => {
@@ -1062,16 +1062,19 @@ it("forgets the display and quality through the reactive preferences command", a
     readonly transform: (current: {
       readonly mirrorLastDisplayByMac?: Readonly<Record<string, string>>;
       readonly mirrorQualityByMac?: Readonly<Record<string, Readonly<Record<string, number>>>>;
+      readonly mirrorZoomModeByMac?: Readonly<Record<string, "fit" | "fill">>;
     }) => Record<string, unknown>;
   };
   expect(
     input.transform({
       mirrorLastDisplayByMac: { [studio.macId]: "d1", other: "d9" },
       mirrorQualityByMac: { [studio.macId]: { maxFPS: 120 }, other: { maxFPS: 60 } },
+      mirrorZoomModeByMac: { [studio.macId]: "fill", other: "fit" },
     }),
   ).toEqual({
     mirrorLastDisplayByMac: { other: "d9" },
     mirrorQualityByMac: { other: { maxFPS: 60 } },
+    mirrorZoomModeByMac: { other: "fit" },
   });
   expect(section.text()).toContain("Forgotten on this device.");
   // iOS ignores the live region, so the same line is announced once there;

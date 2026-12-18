@@ -340,6 +340,14 @@ export function MirrorStage(props: {
     value: number | null,
   ) => void;
   /**
+   * This Mac's remembered Fit or Fill, applied once when the share's first
+   * settled viewport arrives. Only the mode is restored: the native command
+   * makes Fill the live cover, never a stored scale.
+   */
+  readonly rememberedZoomMode?: MirrorZoomMode;
+  /** Keep a Fit or Fill the person chose for this Mac. */
+  readonly onRememberZoomMode?: (macId: string, mode: MirrorZoomMode) => void;
+  /**
    * The gesture lane's trackpad deck, once its producer exists. The controls
    * rail and the Display card both plan around it; absent means no deck.
    */
@@ -669,6 +677,8 @@ export function MirrorStage(props: {
     isRouteActive: props.isRouteActive,
     subscribeToRouteInactive: props.subscribeToRouteInactive,
     setNotice,
+    rememberedMode: props.rememberedZoomMode,
+    onRememberMode: (mode) => props.onRememberZoomMode?.(props.macId, mode),
   });
   const showFit = showPicture && zoom.fitAvailable;
   const waitingForWindow = !!session.pendingWindow;
@@ -677,6 +687,7 @@ export function MirrorStage(props: {
   // local-keyboard claim so the Mac key row comes back for the next screen.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the chooser is an external owner of this claim
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- the chooser's field unmounts without a blur; this drops its local claim
     if (!chooserShowing) setChooserSearching(false);
   }, [chooserShowing]);
   const MirrorView = useMemo(getOptionalAppShareMirrorView, []);

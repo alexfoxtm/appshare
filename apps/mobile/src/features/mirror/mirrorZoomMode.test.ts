@@ -5,6 +5,7 @@ import {
   chooseZoomSwitchMode,
   initialZoomSwitchState,
   readZoomSwitch,
+  rememberedZoomCommand,
   type ZoomSwitchReading,
   type ZoomSwitchState,
 } from "./mirrorZoomMode.ts";
@@ -123,6 +124,22 @@ test("between gestures the native base reading decides", () => {
 test("an unchanged viewport returns the same state", () => {
   const state = run([reading({ zoom: 2, isFit: false, isCover: true })]);
   expect(readZoomSwitch(state, reading({ zoom: 2, isFit: false, isCover: true }))).toBe(state);
+});
+
+test("a remembered mode commands only the base it is not in", () => {
+  // Nothing remembered: the native start stands.
+  expect(rememberedZoomCommand(undefined, reading(), false)).toBeNull();
+  // A remembered Fill is the live cover, even from a pinch's 1.4x reading.
+  expect(rememberedZoomCommand("fill", reading({ zoom: 1.4 }), false)).toBe("fill");
+  expect(rememberedZoomCommand("fill", reading({ isFit: false, isCover: true }), false)).toBeNull();
+  // A remembered Fit returns from an auto-started cover.
+  expect(rememberedZoomCommand("fit", reading({ isFit: false, isCover: true }), false)).toBe("fit");
+  expect(rememberedZoomCommand("fit", reading(), false)).toBeNull();
+  // A window share always fits: a remembered Fill never crops one.
+  expect(rememberedZoomCommand("fill", reading({ isFit: false, isCover: false }), true)).toBe(
+    "fit",
+  );
+  expect(rememberedZoomCommand("fill", reading(), true)).toBeNull();
 });
 
 test("a large cover crop starts at Fit, a sliver at Fill", () => {
