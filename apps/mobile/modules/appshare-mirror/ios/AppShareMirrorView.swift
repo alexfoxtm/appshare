@@ -863,7 +863,14 @@ final class AppShareMirrorView: ExpoView {
     pane: MirrorGeometry.Size, picture: MirrorGeometry.Size,
     oldCover: Double?, oldPane: MirrorGeometry.Size
   ) {
-    // A resize or a new picture invalidates the frames the animation planned.
+    // A resize or a new picture supersedes the frames the animation planned,
+    // not the command: land on its target so Fit stays at 1 and Fill retargets
+    // the new cover. Stopping at the last frame would stick a Fit from Fill at
+    // an intermediate zoom such as 1.4x.
+    if let animation = zoomAnimation {
+      zoom = animation.target.zoom
+      pan = animation.target.pan
+    }
     cancelZoomAnimation()
     let resolved = resolveGeometry(
       zoom: zoom, pan: pan, pane: pane, picture: picture, oldCover: oldCover, oldPane: oldPane)
