@@ -8,12 +8,16 @@ struct ApprovalSheet: View {
     let comparison: String
     let onApprove: () -> Void
     let onDecline: () -> Void
+    /// VoiceOver starts on the heading, as PairingOverlay's title does.
+    @AccessibilityFocusState private var titleFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppShareDesign.Space.lg) {
             Text("Approve sudo")
                 .font(.title2.weight(.semibold))
                 .foregroundStyle(Color(hex: AppShareDesign.Neutral.text))
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityFocused($titleFocused)
             Text(comparison)
                 .font(.system(size: 32, weight: .regular, design: .monospaced))
                 .foregroundStyle(Color(hex: AppShareDesign.Neutral.text))
@@ -30,6 +34,7 @@ struct ApprovalSheet: View {
         }
         .padding(AppShareDesign.Space.xl)
         .background(Color(hex: AppShareDesign.Neutral.canvas))
+        .onAppear { titleFocused = true }
     }
 }
 
