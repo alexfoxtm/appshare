@@ -40,6 +40,10 @@ One anchored panel, never a centered dialog. Every row shows its current value; 
 
 On a folding iPhone where the system puts its bars on the side, the controls live in that system bar instead of a top bar, and the picture takes the rest of the screen. **×** (Disconnect) sits at the top; below it come the **display**, the **keyboard**, the **input mode** toggle, the **microphone** where offered, **?** and **⋯**. When the bar runs short, the system moves the items that don't fit, help first, into its own overflow at the bottom. There are no corner buttons here: the keyboard lives in the bar.
 
+## Status notices
+
+A control notice, such as **Another device is using this Mac**, is a compact banner at the top of the stream, inside the safe area. After a few seconds it settles into a small status chip against the bar, so it stops covering the picture. It never reaches the bottom third of the stream.
+
 ## Key strip
 
 **Keys** in the overflow menu adds a scrollable key row that docks above the keyboard: modifiers (Cmd, Ctrl, Option, Shift), Esc, Tab, arrows, Return, Home/End, Page Up/Down and Forward Delete. A latched modifier applies to the next key only. The strip's hide button stays pinned at the right, and it only appears when there is room for it.
