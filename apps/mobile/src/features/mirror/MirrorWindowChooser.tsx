@@ -303,8 +303,8 @@ export function MirrorWindowChooser(props: {
         onPress={() => setApp(selected ? null : (filter?.app ?? null))}
         className={
           selected
-            ? "min-h-9 flex-row items-center justify-center rounded-full bg-primary px-3 py-1.5"
-            : "min-h-9 flex-row items-center justify-center rounded-full bg-secondary px-3 py-1.5"
+            ? "min-h-[44px] android:min-h-[48px] flex-row items-center justify-center rounded-full bg-primary px-3 py-1.5"
+            : "min-h-[44px] android:min-h-[48px] flex-row items-center justify-center rounded-full bg-secondary px-3 py-1.5"
         }
       >
         <AppText

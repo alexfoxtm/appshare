@@ -130,7 +130,10 @@ test("one right band: R = max(56, safe right), targets on its axis, capsule clea
   const barRight = resolve({
     metrics: { rightBarInsets: { top: 60, right: 84, bottom: 0, left: 0 } },
   });
-  expect(barRight.panel).toEqual({ x: 811, y: 0, width: 56, height: 669 });
+  // The controls sit against the bar's limit, but the panel paints on to the
+  // owner's right edge: no strip of content between it and the hardware.
+  expect(barRight.panel).toEqual({ x: 811, y: 0, width: 140, height: 669 });
+  expect(barRight.panel.x + barRight.panel.width).toBe(951);
   expect(barRight.axisX).toBe(839);
   expect(barRight.contentReservation).toBe(140);
   expect(barRight.first).toEqual({ x: 817, y: 62, width: 44, height: 44 });
@@ -229,8 +232,8 @@ test("a full-height exclusion never leaves a tap inside the band", () => {
     },
   });
   expect(layout.fallback).toBe(true);
-  // The system keeps the band; the one 56 pt panel sits against the usable edge.
-  expect(layout.panel.x + layout.panel.width).toBeLessThanOrEqual(867);
+  // An occlusion never keeps the panel off the hardware edge: it reaches 951.
+  expect(layout.panel.x + layout.panel.width).toBe(951);
   expect(layout.contentReservation).toBe(140);
   for (const target of [layout.first, layout.footer!]) {
     expect(target.x + target.width + 2).toBeLessThanOrEqual(867);
@@ -244,7 +247,7 @@ test("a full-height exclusion never leaves a tap inside the band", () => {
     },
   });
   expect(wide.fallback).toBe(true);
-  expect(wide.panel).toEqual({ x: 744, y: 0, width: 56, height: 669 });
+  expect(wide.panel).toEqual({ x: 744, y: 0, width: 207, height: 669 });
   expect(wide.contentReservation).toBe(207);
   expect(wide.first.x).toBe(750);
   expect(wide.footer!.x).toBe(750);
@@ -293,7 +296,7 @@ test("a fallback never selects the band it could not confirm", () => {
     },
   });
   expect(kept.fallback).toBe(true);
-  expect(kept.panel).toEqual({ x: 839, y: 0, width: 56, height: 669 });
+  expect(kept.panel).toEqual({ x: 839, y: 0, width: 140, height: 669 });
 });
 
 test("an unconfirmed band keeps one flush surface and clears the photographed capsule", () => {
@@ -396,4 +399,43 @@ test("the drawn lane sits on the resolved target, on every owner width", () => {
       expect(layout.first.x + layout.first.width / 2).toBe(layout.centerX);
     }
   }
+});
+
+test("a fallback panel reaches the owner edge unless a reserved frame is in the way", () => {
+  const bar = { top: 60, right: 84, bottom: 0, left: 0 };
+  const flush = resolve({ metrics: { rightBarInsets: bar } });
+  expect(flush.fallback).toBe(true);
+  expect(flush.panel.x + flush.panel.width).toBe(951);
+  expect(flush.contentRight).toBe(flush.panel.x);
+  // The controls stay inside the legal hit limit, so the grown panel never
+  // pulls them under the system band.
+  expect(flush.first.x + flush.first.width + 2).toBeLessThanOrEqual(951 - 84);
+  const lane = duoRailLanePadding(flush);
+  expect(lane.paddingLeft + lane.paddingRight).toBeGreaterThan(0);
+  expect(duoRailPanelStyle(flush).width).toBe(flush.panel.width);
+
+  // A division inside the span the panel would cover keeps it where it was.
+  const blocked = resolve({
+    metrics: {
+      rightBarInsets: bar,
+      reservedRegions: [{ kind: "division", x: 870, y: 0, width: 10, height: 669 }],
+    },
+  });
+  expect(blocked.panel.x + blocked.panel.width).toBeLessThan(951);
+
+  // A band that fits stays exactly the flush band.
+  const band = resolve({});
+  expect(band.fallback).toBe(false);
+  expect(band.panel.x + band.panel.width).toBe(951);
+
+  // On the left edge the panel grows to x = 0.
+  const left = resolve({
+    edge: "left",
+    metrics: {
+      safeArea: { top: 0, right: 0, bottom: 34, left: 84 },
+      rightBarInsets: { top: 60, right: 0, bottom: 0, left: 84 },
+    },
+  });
+  expect(left.panel.x).toBe(0);
+  expect(left.contentLeft).toBe(left.panel.x + left.panel.width);
 });

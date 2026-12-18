@@ -33,7 +33,12 @@ export function ListRowLayout({
   disabled,
   accessory,
   tone = "default",
-}: ListRowContentProps & { readonly accessory?: ReactNode; readonly tone?: "default" | "danger" }) {
+}: ListRowContentProps & {
+  readonly accessory?: ReactNode;
+  readonly tone?: "default" | "danger" | "onDark";
+}) {
+  const onDark = tone === "onDark";
+  const secondaryText = onDark ? "text-white/60" : "text-foreground-muted";
   return (
     <View
       className={cn(
@@ -50,7 +55,13 @@ export function ListRowLayout({
           <SymbolView
             name={icon}
             size={Platform.OS === "android" ? 24 : 22}
-            tintColorClassName={tone === "danger" ? "accent-danger-foreground" : "accent-icon"}
+            tintColorClassName={
+              onDark
+                ? "accent-white/75"
+                : tone === "danger"
+                  ? "accent-danger-foreground"
+                  : "accent-icon"
+            }
             type="monochrome"
             weight="regular"
           />
@@ -72,12 +83,14 @@ export function ListRowLayout({
           accessibilityRole={labelAccessibilityRole}
           accessibilityLiveRegion={labelAccessibilityLiveRegion}
           textRole="body"
-          className={tone === "danger" ? "text-danger-foreground" : "text-foreground"}
+          className={
+            onDark ? "text-white" : tone === "danger" ? "text-danger-foreground" : "text-foreground"
+          }
         >
           {label}
         </AppText>
         {description ? (
-          <AppText textRole="footnote" className="text-foreground-muted">
+          <AppText textRole="footnote" className={secondaryText}>
             {description}
           </AppText>
         ) : null}
@@ -85,7 +98,7 @@ export function ListRowLayout({
         {detail ? (
           <AppText
             textRole="footnote"
-            className="text-foreground-muted"
+            className={secondaryText}
             numberOfLines={1}
             ellipsizeMode="middle"
           >

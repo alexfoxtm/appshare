@@ -2,10 +2,12 @@
  * The one pre-background warning for a live Mirror share.
  *
  * Verified on this build before writing the copy:
- * - a real background ends the Mirror session: the native module's admission
- *   ends on the background notification (iOS `OnAppEntersBackground`,
- *   Android `OnActivityEntersBackground`), and the route retires the session
- *   on the `background` app state (`mirrorPresence.ts`);
+ * - iOS: a real background ends the Mirror session: the route retires it on
+ *   the `background` app state (`mirrorPresence.ts`), matching the native
+ *   `OnAppEntersBackground`;
+ * - Android: `background` is a pause (split screen, pop-up, the shade) and
+ *   keeps the session; the Activity stop is the real leave, reported by the
+ *   native `onActivityStopped` listener in the route;
  * - `inactive` alone is a foreground interruption (panel, Control Centre,
  *   app-switcher preview): the session stays mounted, so the note warns
  *   about continuing to the background instead of claiming sharing already
@@ -28,8 +30,8 @@ export type MirrorBackgroundFacts = {
 /** The warning to draw while the app is about to leave, or null. */
 export function mirrorBackgroundNote(facts: MirrorBackgroundFacts): string | null {
   if (!facts.sharing) return null;
-  // Only the pre-background state: `background` is already gone (the route
-  // retires the share) and `active` needs no warning.
+  // Only the pre-background state: `background` needs no warning (iOS retires
+  // the share there, Android keeps the pause) and `active` is still here.
   if (facts.appState !== "inactive") return null;
   return m(msg("Sharing stops when AppShare goes to the background."));
 }
