@@ -899,7 +899,7 @@ describe("Duo right band (one width, native bar limits)", () => {
           hasHinge: true,
           horizontalSizeClass: "regular",
           verticalBarEdge: "right",
-          ...(metrics ?? {}),
+          ...metrics,
         },
       }),
     );
@@ -1024,8 +1024,8 @@ describe("Duo right band (one width, native bar limits)", () => {
     });
     const layout = layoutOf(chrome);
     expect(layout.fallback).toBe(true);
-    // The system keeps the band; the one 56 pt panel sits against the usable edge.
-    expect(chrome.duoRail!.x + chrome.duoRail!.width).toBeLessThanOrEqual(867);
+    // The system keeps the band; the 140 pt panel reaches the hardware edge.
+    expect(chrome.duoRail!.x + chrome.duoRail!.width).toBe(951);
     expect(layout.contentReservation).toBe(140);
     for (const target of [layout.first, layout.footer!]) {
       expect(target.x + target.width + 2).toBeLessThanOrEqual(867);

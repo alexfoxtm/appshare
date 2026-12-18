@@ -4847,9 +4847,9 @@ duoOnly("951x669 with an 84 pt bar: the Display card stays clear of a relocated 
     });
     await startSharedControl(ui);
     const rail = chromeRect(ui.controls()!);
-    // The obstructed band is not the rail: one 56 pt column ends at its edge.
+    // The obstructed band is not the rail: the 140 pt panel reaches the hardware edge.
     expect(rail.x).toBe(811);
-    expect(rail.x + rail.width).toBe(867);
+    expect(rail.x + rail.width).toBe(951);
     await ui.press("Open display options");
     const card = anchoredRect(ui.card()!);
     expect(card.x + card.width, "Display card over the rail").toBeLessThanOrEqual(rail.x);
