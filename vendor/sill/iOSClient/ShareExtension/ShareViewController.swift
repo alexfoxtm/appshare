@@ -511,8 +511,12 @@ final class ShareViewController: UIViewController {
                     self.cleanupStaging()
                     self.extensionContext?.completeRequest(returningItems: nil)
                 }
-            case .rejected:
+            case .rejected(.busy):
+                self.fail(message: "AppShare is still receiving another share. Wait for it to finish, then share again.")
+            case .rejected(.notAccepted):
                 self.fail(message: "Connect AppShare to your paired Mac. In AppShare Settings on the Mac, open Devices and allow this device to send files. Update older Macs first.")
+            case .rejected(.tooLarge):
+                self.fail(message: "These file names are too long to send together. Share fewer files at a time.")
             case .unreachable:
                 self.fail(message: "Open AppShare first (or keep AppShare in Split View or Picture in Picture), then share again.")
             }
