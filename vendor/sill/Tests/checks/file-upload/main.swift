@@ -611,6 +611,39 @@ func run() async throws {
         let fatSaved = try Data(contentsOf: URL(fileURLWithPath: fat.path).appendingPathComponent(fatName))
         require(fatName == "fat.txt" && fatSaved == fatPayload, "a real volume with a changing inode did not save")
         print("PASS a real FAT volume's sentinel inode becomes its cluster id and the save still lands under its name")
+        // A file that took the name after the empty-name check is never replaced, and the file
+        // moved aside is recovered in the folder instead of being stranded in staging.
+        let fatFolder = URL(fileURLWithPath: fat.path)
+        let staged = fatFolder.appendingPathComponent(HostFileStore.staging)
+        let raceOffer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "raced.txt", size: 4, sha256: digest(Data([1, 2, 3, 4])))
+        let raceStore = try HostFileStore(folder: fat.path, offer: raceOffer)
+        let aside = UUID().uuidString.lowercased() + ".remove"
+        let movedBytes = Data("moved aside".utf8), incumbent = Data("took the name".utf8)
+        try movedBytes.write(to: staged.appendingPathComponent(aside))
+        let raced = fatFolder.appendingPathComponent("raced.txt")
+        try incumbent.write(to: raced)
+        raceStore.restore(aside, to: "raced.txt")
+        let racedBytes = try Data(contentsOf: raced)
+        let recovered = try fm.contentsOfDirectory(atPath: fat.path).filter { $0.hasPrefix("raced.txt (recovered") }
+        let recoveredBytes = recovered.count == 1 ? try Data(contentsOf: fatFolder.appendingPathComponent(recovered[0])) : Data()
+        require(racedBytes == incumbent, "restore replaced the file that took the name")
+        require(!fm.fileExists(atPath: staged.appendingPathComponent(aside).path), "restore left the moved file in staging")
+        require(recovered.count == 1 && recoveredBytes == movedBytes, "restore did not recover the moved file in the folder")
+        print("PASS a real FAT volume never replaces a name taken during restore and recovers the moved file into the folder")
+        // Renaming an empty file on this volume changes its inode too: a cancelled save that wrote
+        // no bytes must still remove its own empty file instead of restoring it at the cleaned name.
+        let emptyOffer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "empty-cancel.bin", size: 0, sha256: FileTransfer.emptySHA256)
+        let emptyStore = try HostFileStore(folder: fat.path, offer: emptyOffer)
+        var emptyCancelled = false
+        do {
+            _ = try emptyStore.commit { placement, operation in
+                if placement == .claim { _ = operation(); return nil }
+                return operation()
+            }
+        } catch { emptyCancelled = true }
+        require(emptyCancelled, "a cancelled empty claim reported a save")
+        let emptyLeftovers = try fm.contentsOfDirectory(atPath: fat.path).filter { $0.hasPrefix("empty-cancel.bin") }
+        require(emptyLeftovers.isEmpty, "a cancelled empty claim left its empty file: \(emptyLeftovers)")
     } else {
         print("SKIP a real FAT volume could not be mounted here")
     }

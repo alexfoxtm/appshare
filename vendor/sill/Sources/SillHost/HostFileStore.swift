@@ -193,23 +193,33 @@ final class HostFileStore {
     /// atomic rename first, so a file created after any check can never be unlinked: whatever the
     /// name held at that instant is what gets verified, and one that is not ours is put back.
     private func removeIfOurs(_ name: String, _ fd: Int32) {
-        var mine = stat(), current = stat()
-        guard fstat(fd, &mine) == 0 else { return }
         let aside = UUID().uuidString.lowercased() + ".remove"
         guard renameat(directory.fileDescriptor, name, staging.fileDescriptor, aside) == 0 else { return }
-        guard fstatat(staging.fileDescriptor, aside, &current, AT_SYMLINK_NOFOLLOW) == 0,
+        var mine = stat(), current = stat()
+        guard fstat(fd, &mine) == 0,
+              fstatat(staging.fileDescriptor, aside, &current, AT_SYMLINK_NOFOLLOW) == 0,
               current.st_dev == mine.st_dev, current.st_ino == mine.st_ino else {
-            if renameatx_np(staging.fileDescriptor, aside, directory.fileDescriptor, name, UInt32(RENAME_EXCL)) != 0 {
-                let reason = errno
-                var exists = stat()
-                if reason == ENOTSUP || reason == EOPNOTSUPP,
-                   fstatat(directory.fileDescriptor, name, &exists, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT {
-                    _ = renameat(staging.fileDescriptor, aside, directory.fileDescriptor, name)
-                }
-            }
+            restore(aside, to: name)
             return
         }
         unlinkat(staging.fileDescriptor, aside, 0)
+    }
+
+    /// Puts a file taken from `name` back without ever replacing what now holds that name. Where
+    /// the volume has an exclusive rename, it goes back under its own name; otherwise (exFAT,
+    /// FAT32) or when the name was taken again, it gets a unique recovered name in the folder, so
+    /// it is neither lost nor left behind in staging.
+    func restore(_ aside: String, to name: String) {
+        if renameatx_np(staging.fileDescriptor, aside, directory.fileDescriptor, name, UInt32(RENAME_EXCL)) == 0 { return }
+        let suffix = " (recovered " + UUID().uuidString.lowercased() + ")"
+        var head = "", used = 0
+        for character in name {
+            let bytes = String(character).utf8.count
+            if used + bytes + suffix.utf8.count > UploadNames.maxBytes { break }
+            head.append(character); used += bytes
+        }
+        let recovered = UploadNames.clean(head + suffix)
+        _ = renameat(staging.fileDescriptor, aside, directory.fileDescriptor, recovered)
     }
 
     /// Called only by the current consent/connection owner, after verification. Never replaces a name.
