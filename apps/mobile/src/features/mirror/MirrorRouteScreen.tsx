@@ -53,6 +53,8 @@ export function MirrorRouteScreen(props: {
   const interrupted = Platform.OS === "ios" && !leaving && appState !== "active";
   const selection = props.route.params?.selection;
   const claimed = useRef<HomeSelection | null>(null);
+  /** The admitted press came back from a background; a new press clears it. */
+  const [resumed, setResumed] = useState(false);
   const [admitted, admit] = useState<HomeSelection | null | undefined>(undefined);
   const isRouteActive = useCallback(
     () => mirrorPresence(AppState.currentState, navigation.isFocused(), Platform.OS).interactive,
@@ -90,6 +92,7 @@ export function MirrorRouteScreen(props: {
     if (!selection || !isFocused) {
       // A route that is not in front, or has no press, forgets it.
       claimed.current = null;
+      setResumed(false);
       admit(null);
       return;
     }
@@ -107,6 +110,7 @@ export function MirrorRouteScreen(props: {
     // background retired the stage, and coming back resumes the same press
     // instead of asking for another one.
     const resuming = claimed.current === selection;
+    setResumed(resuming);
     if (resuming) {
       admit(selection);
     } else {
@@ -124,6 +128,7 @@ export function MirrorRouteScreen(props: {
         admit(undefined);
       } else {
         claimed.current = null;
+        setResumed(false);
         admit(null);
       }
     });
@@ -188,6 +193,7 @@ export function MirrorRouteScreen(props: {
       macId={selection.macId}
       revision={selection.revision}
       intent={selection.intent}
+      resuming={resumed}
       rememberedDisplayId={props.rememberedDisplayId}
       onRememberDisplay={props.onRememberDisplay}
       rememberedQuality={props.rememberedQuality}

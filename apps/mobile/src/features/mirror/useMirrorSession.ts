@@ -43,6 +43,13 @@ import {
 } from "./mirrorCommandKeys.ts";
 import { mirrorKeyRowState } from "./mirrorKeys.ts";
 import {
+  forgetWindow,
+  matchWindow,
+  recallWindow,
+  rememberWindow,
+  type RememberedWindow,
+} from "./mirrorWindowMemory.ts";
+import {
   INITIAL_INPUT_MODE_STATE,
   beginInputModeChange,
   failInputModeChange,
@@ -576,6 +583,8 @@ export function useMirrorSession(
   foreground: boolean = active,
   streamPreferences?: MirrorStreamPreferences,
   loadFailure?: { retry: (() => void) | undefined },
+  /** The admitted press is returning from a background, not a new opening. */
+  resuming = false,
 ) {
   const preferencesRef = useRef({ streamPreferences, loadFailure });
   const preferencesError = useCallback(() => {
@@ -727,6 +736,19 @@ export function useMirrorSession(
   /** A window start that ended without a pick: its dead end keeps Try again. */
   const [windowFailure, setWindowFailure] = useState<string | null>(null);
   const windowFailureRef = useRef<string | null>(null);
+  /**
+   * The window this press shared before a background. On the return the stage
+   * mounts again and attaches that window instead of opening a silent chooser;
+   * `ended` says the Mac no longer offers it.
+   */
+  const resumeWindowRef = useRef<RememberedWindow | null>(
+    resuming && directStart === "window" ? recallWindow(macId) : null,
+  );
+  const [windowResume, setWindowResume] = useState<"pending" | "ended" | "ambiguous" | null>(
+    resumeWindowRef.current === null ? null : "pending",
+  );
+  const windowResumeSeenRef = useRef(false);
+  const windowResumeOfferSeenRef = useRef(false);
   const controlOpSeq = useRef(0);
   /** Fences keyboard settlements: only the newest operation may change state. */
   const keyboardOpRef = useRef(0);
@@ -1459,6 +1481,9 @@ export function useMirrorSession(
         }
         const previousShare = shareStateRef.current;
         shareStateRef.current = share;
+        // A window that ended in front of the person is not a window to
+        // return to. A background retirement keeps it for the resume.
+        if (share.phase === "ended" && foregroundRef.current) forgetWindow(macId);
         const sharingScreen = share.phase === "sharing" && share.target === "screen";
         const replacedPresentation =
           previousShare?.phase === "sharing" &&
@@ -2146,6 +2171,9 @@ export function useMirrorSession(
   ]);
 
   const cancelWindow = useCallback(() => {
+    // A person leaving the window owns no return: the next opening is a new
+    // press, not a resume of this one.
+    forgetWindow(macId);
     if (windowFailureRef.current !== null) {
       windowFailureRef.current = null;
       setWindowFailure(null);
@@ -2192,7 +2220,14 @@ export function useMirrorSession(
       shareStateRef.current = null;
       setSnapshot((prev) => ({ ...prev, pendingWindow: null, share: null, sources: null }));
     }
-  }, [snapshot.pendingWindow, isActionCurrent, retireDirect, retireShare, commitWindowRestart]);
+  }, [
+    macId,
+    snapshot.pendingWindow,
+    isActionCurrent,
+    retireDirect,
+    retireShare,
+    commitWindowRestart,
+  ]);
 
   /**
    * One manual window retry, for Refresh and Try again. It owns the teardown:
@@ -2212,6 +2247,7 @@ export function useMirrorSession(
     const op = ++windowRestartOp.current;
     const current = () => windowRestartOp.current === op && mayAct();
     commitWindowRestart({ phase: "running" });
+    setWindowResume(null);
     setDirectError(null);
     setChoosing(false);
     setActing(false);
@@ -2319,54 +2355,141 @@ export function useMirrorSession(
   }, [commitWindowRestart, snapshot.pendingWindow]);
 
   const pendingOffer = snapshot.pendingWindow ? snapshot.sources?.window.offer : undefined;
-  const chooseWindow = async (choiceId: string) => {
+  const chooseWindow = useCallback(
+    async (choiceId: string) => {
+      const token = snapshot.pendingWindow;
+      const focus = routeFocusRef.current;
+      if (
+        !token?.owner ||
+        !focus ||
+        !pendingOffer ||
+        pendingOffer.phase !== "ready" ||
+        !pendingOffer.choices.some(
+          (choice) => choice.kind === "window" && choice.id === choiceId,
+        ) ||
+        sourcesRef.current?.window.offer !== pendingOffer ||
+        // One choice at a time: a second press is refused, not queued.
+        choiceRef.current ||
+        windowChoice.current ||
+        macWindowRef.current !== token ||
+        !shareRef.current?.dispatched ||
+        teardownRef.current ||
+        !isActionCurrent(token)
+      )
+        return;
+      // A new ask owns the chooser again: the old resume line is spent.
+      setWindowResume(null);
+      const choice: WindowChoiceAttempt = {
+        token,
+        offerId: pendingOffer.offerId,
+        choiceId,
+      };
+      choiceRef.current = choice;
+      setChoosing(true);
+      try {
+        await getAppShareMirror().shareRoute(token.owner, focus, {
+          target: "windowChoice",
+          offerId: choice.offerId,
+          choiceId,
+        });
+        if (choiceRef.current !== choice) return;
+        choiceRef.current = null;
+        // The accepted start is only marked once the choice really landed:
+        // a rejection leaves the pending offer retryable.
+        if (macWindowRef.current !== token || !isActionCurrent(token)) return;
+        windowChoice.current = token;
+        const picked = pendingOffer.choices.find((entry) => entry.id === choiceId);
+        if (picked !== undefined) rememberWindow(macId, picked);
+        setDirectError(null);
+      } catch (error) {
+        if (choiceRef.current !== choice) return;
+        choiceRef.current = null;
+        setChoosing(false);
+        // Never cancel: the Mac may have accepted the start already, and a
+        // failed choice must leave the pending window alive for a retry.
+        setDirectError(toMessage(error));
+      }
+    },
+    [isActionCurrent, macId, pendingOffer, snapshot.pendingWindow],
+  );
+
+  // A returning press attaches its own window again. The fresh offer is the
+  // existence check: one unique app-and-title row, with the choice id only as
+  // a tie-break. A denied or withdrawn offer ends the wait so the chooser can
+  // show its reason and retry; it is hidden only while the offer may still
+  // become ready.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the Mac's fresh window offer, which arrives outside React
+  useEffect(() => {
+    if (windowResume !== "pending") return;
+    const remembered = resumeWindowRef.current;
+    if (remembered === null) return;
+    if (snapshot.share?.phase === "sharing" && snapshot.share.target === "window") {
+      resumeWindowRef.current = null;
+      setWindowResume(null);
+      return;
+    }
     const token = snapshot.pendingWindow;
-    const focus = routeFocusRef.current;
+    const publication = snapshot.sources;
+    const offer = publication?.window.offer;
+    if (token === null) {
+      if (windowResumeSeenRef.current || snapshot.connection?.phase === "closed")
+        setWindowResume("ended");
+      return;
+    }
+    windowResumeSeenRef.current = true;
+    if (offer !== undefined) windowResumeOfferSeenRef.current = true;
+    if (offer === undefined) {
+      // A live request may still publish its list. One that took the list
+      // away, or one that no longer offers a picker, is the end.
+      if (
+        windowResumeOfferSeenRef.current ||
+        (publication !== null && !hasWindowPicker(publication))
+      )
+        setWindowResume("ended");
+      return;
+    }
+    if (offer.phase === "denied") {
+      setWindowResume("ended");
+      return;
+    }
+    if (offer.phase !== "ready") return;
     if (
-      !token?.owner ||
-      !focus ||
-      !pendingOffer ||
-      pendingOffer.phase !== "ready" ||
-      !pendingOffer.choices.some((choice) => choice.kind === "window" && choice.id === choiceId) ||
-      sourcesRef.current?.window.offer !== pendingOffer ||
-      // One choice at a time: a second press is refused, not queued.
-      choiceRef.current ||
-      windowChoice.current ||
       macWindowRef.current !== token ||
       !shareRef.current?.dispatched ||
-      teardownRef.current ||
+      choiceRef.current !== null ||
+      windowChoice.current !== null ||
+      teardownRef.current !== null ||
       !isActionCurrent(token)
     )
       return;
-    const choice: WindowChoiceAttempt = {
-      token,
-      offerId: pendingOffer.offerId,
-      choiceId,
-    };
-    choiceRef.current = choice;
-    setChoosing(true);
-    try {
-      await getAppShareMirror().shareRoute(token.owner, focus, {
-        target: "windowChoice",
-        offerId: choice.offerId,
-        choiceId,
-      });
-      if (choiceRef.current !== choice) return;
-      choiceRef.current = null;
-      // The accepted start is only marked once the choice really landed:
-      // a rejection leaves the pending offer retryable.
-      if (macWindowRef.current !== token || !isActionCurrent(token)) return;
-      windowChoice.current = token;
-      setDirectError(null);
-    } catch (error) {
-      if (choiceRef.current !== choice) return;
-      choiceRef.current = null;
-      setChoosing(false);
-      // Never cancel: the Mac may have accepted the start already, and a
-      // failed choice must leave the pending window alive for a retry.
-      setDirectError(toMessage(error));
+    const match = matchWindow(remembered, offer.choices);
+    resumeWindowRef.current = null;
+    if (match.kind === "missing") {
+      setWindowResume("ended");
+      return;
     }
-  };
+    if (match.kind === "ambiguous") {
+      setWindowResume("ambiguous");
+      return;
+    }
+    setWindowResume(null);
+    void chooseWindow(match.choice.id);
+  }, [
+    chooseWindow,
+    isActionCurrent,
+    snapshot.connection,
+    snapshot.pendingWindow,
+    snapshot.share,
+    snapshot.sources,
+    windowResume,
+  ]);
+
+  const windowResumeNote =
+    windowResume === "ended"
+      ? m(msg("The share ended. Choose a window."))
+      : windowResume === "ambiguous"
+        ? m(msg("More than one window has that name. Choose a window."))
+        : null;
 
   const stopAndDisconnect = useCallback(
     (token = captureToken()): Promise<string | null> => {
@@ -3364,6 +3487,10 @@ export function useMirrorSession(
     pendingOffer,
     chooseWindow,
     choosing,
+    /** The returning press is still looking for its window in the fresh offer. */
+    windowResuming: windowResume === "pending",
+    /** Said over the chooser when the remembered window is no longer offered. */
+    windowResumeNote,
     switchingTo: shownScreen ? switchingTo : null,
     openingTo,
     isCurrentShareResult,
