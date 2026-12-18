@@ -14,7 +14,9 @@ import os
 /// - The person's own choice wins: if the default input changes away from AppShare Microphone during the
 ///   share, the route yields and leaves that choice alone at the end.
 /// - Restored on every exit (`end`) and at launch (`recover`): to the input in use before, or, when that is gone,
-///   to the fallback (the built-in input), and the driver is made non-routable again either way.
+///   to the fallback (the built-in input), and the driver is made non-routable again either way. A restore that
+///   fails or finds no target keeps the journal and is retried in this launch: on the next default-input change,
+///   on the coordinator's retry, and at the next `begin`.
 /// - The session mic button (`arm`/`disarm`) wins over the share route while it is on: the default stays
 ///   AppShare Microphone even when the older route ends, and the older route's rules apply again once it
 ///   goes off. `disarm` also covers the session ending, a disconnect and an unpair.
@@ -184,6 +186,13 @@ final class MicrophoneRoute {
             _ = system.setRoutable(false)
             return .unavailable
         }
+        if system.defaultInputUID() == system.appShareUID, let record = journal.load(),
+           record.previousUID != system.appShareUID {
+            // An earlier restore failed and left its journal: adopt it, as arm does. The switch is already made.
+            state = .routed(previousUID: record.previousUID)
+            onChange?(state)
+            return .routed
+        }
         guard let previous = system.defaultInputUID(), previous != system.appShareUID else {
             // AppShare Microphone already default with no journal is a state this code never makes; leave it.
             _ = system.setRoutable(false)
@@ -306,6 +315,11 @@ final class MicrophoneRoute {
             guard let current = system.defaultInputUID(), current != system.appShareUID else { return }
             _ = system.setRoutable(true)
             _ = system.setDefaultInput(system.appShareUID)
+            return
+        }
+        if !isRouted, let record = journal.load() {
+            // A restore that failed or found no target: the default changed or a device came back.
+            _ = restore(previous: record.previousUID)
             return
         }
         guard isRouted, let current = system.defaultInputUID(), current != system.appShareUID else { return }
