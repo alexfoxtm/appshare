@@ -46,7 +46,7 @@ struct PickerCardGrid: View {
             note(picker)
         }
         .onChange(of: scenePhase) { _, phase in
-            guard inline, phase != .active else { return }
+            guard inline, phase == .background else { return }
             client.closeWindowPicker()
         }
         .onDisappear {
