@@ -5082,6 +5082,46 @@ const anchoredRect = (element: HTMLElement): MirrorRect => ({
 // The Duo's right rail is the iOS grammar; Android always draws the Galaxy bar.
 const duoOnly = it.skipIf(isAndroid);
 
+duoOnly("tucks the Duo rail on idle and brings it back from the reveal handle", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  const window = { width: 951, height: 669 };
+  const insets = { top: 0, bottom: 34, left: 0, right: 84 };
+  try {
+    await using ui = await openPopover({
+      isPad: false,
+      openDisplay: false,
+      window,
+      insets,
+      metrics: {
+        ...window,
+        hasHinge: true,
+        horizontalSizeClass: "compact",
+        verticalBarEdge: "right",
+        safeArea: insets,
+        reservedRegions: [],
+      },
+    });
+    await showPicture(ui);
+    expect(ui.button("More options")).not.toBeNull();
+    // Idle: the rail leaves, so the Mac picture's right edge is free.
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("More options")).toBeNull();
+    expect(ui.button("Open display options")).toBeNull();
+    // The handle stands at the rail's edge and one press brings it back.
+    const handle = ui.button("Show controls");
+    expect(handle).not.toBeNull();
+    expect(handle!.style.right).toBe("8px");
+    await ui.press("Show controls");
+    expect(ui.button("More options")).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
 duoOnly("keeps the system bar from the first show, never a floating toolbar", async () => {
   const window = { width: 951, height: 669 };
   const insets = { top: 0, bottom: 34, left: 0, right: 84 };

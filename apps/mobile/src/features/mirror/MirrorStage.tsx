@@ -627,10 +627,11 @@ export function MirrorStage(props: {
   const reservedChrome = deriveMirrorChrome(chromeInput);
   const foldPosture = reservedChrome.fold?.posture ?? null;
   const foldOpacity = useFoldTransition(foldPosture);
-  // Full screen in the horizontal grammar: the tuck policy has hidden the
-  // chrome, so nothing is reserved and the picture takes the window. A Duo
-  // rail never tucks away: its column is the only way back to the controls.
-  const chromeTucked = showChrome && mountPicture && !chrome.visible && !reservedChrome.vertical;
+  // Full screen in every grammar: the tuck policy has hidden the chrome, so
+  // nothing is reserved and the picture takes the window. The Duo rail floats
+  // over the picture, so it tucks like the top strip; its reveal handle is the
+  // way back.
+  const chromeTucked = showChrome && mountPicture && !chrome.visible;
   // What the picture slot is with the temporary bands gone: the size a Match
   // request asks for, never the IME-reduced one. Input keeps the live chrome.
   const restChrome = deriveMirrorChrome(restingChromeInput(chromeInput));
@@ -2249,12 +2250,27 @@ export function MirrorStage(props: {
               onPress={interact}
               style={{
                 position: "absolute",
-                left: insets.left + 8,
-                top: insets.top + 8,
+                // The handle appears where the controls left: the top bar's
+                // corner, or the Duo rail's own edge.
+                ...(reservedChrome.vertical
+                  ? railSide === "left"
+                    ? { left: 8, top: insets.top + 8 }
+                    : { right: 8, top: insets.top + 8 }
+                  : { left: insets.left + 8, top: insets.top + 8 }),
               }}
               className="size-11 items-center justify-center rounded-full bg-black/60 active:opacity-70 focus:border-2 focus:border-[#0A84FF] android:size-12"
             >
-              <SymbolView name="chevron.down" size={16} tintColorClassName="accent-[#F5F5F5]" />
+              <SymbolView
+                name={
+                  reservedChrome.vertical
+                    ? railSide === "left"
+                      ? "sidebar.left"
+                      : "sidebar.right"
+                    : "chevron.down"
+                }
+                size={16}
+                tintColorClassName="accent-[#F5F5F5]"
+              />
             </Pressable>
           ) : null}
 
