@@ -19,6 +19,18 @@ enum ScopedWheelScroll {
     static let popupLayer: Int = 101
     /// Default warp suppression is 0.25 s and swallows the wheel posted straight after the warp.
     static let warpSuppression: Double = 0
+
+    /// Cursor placement with the warp's 250 ms local-event suppression cleared: a warp otherwise
+    /// drops the next HID click and turns a mouseMoved into a zero-delta no-op.
+    @discardableResult
+    static func warp(to point: CGPoint, source: CGEventSource?) -> Bool {
+        guard point.x.isFinite, point.y.isFinite else { return false }
+        source?.localEventsSuppressionInterval = warpSuppression
+        let warped = CGWarpMouseCursorPosition(point)
+        CGAssociateMouseAndMouseCursorPosition(1)
+        source?.localEventsSuppressionInterval = warpSuppression
+        return warped == .success
+    }
     static let probeBudget: TimeInterval = 0.05
     static let clickSlack: TimeInterval = 0.005
 

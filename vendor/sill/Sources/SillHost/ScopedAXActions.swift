@@ -1300,7 +1300,7 @@ final class ScopedAXActions {
                                                  canPress: {
             pointerRefusal(target, at: point, access: ScopedAXAccess(), exactLeaf: exactLeaf,
                            allowsAction: allowsAction, noteFreshPath: noteFreshPath) == nil
-        }, activate: {
+        }, buttonsDown: ScopedWheelHit.buttonsDown, activate: {
             // A native click is the window's own event: it must be key and its app frontmost, or
             // the app drops it. Web tracking already runs after the same raise.
             guard let process = NSRunningApplication(processIdentifier: pid) else { return }
