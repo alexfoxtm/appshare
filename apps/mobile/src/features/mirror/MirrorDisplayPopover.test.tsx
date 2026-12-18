@@ -767,6 +767,7 @@ const available: Sources = {
 };
 type PopoverEnvironment = {
   directScreen?: boolean;
+  directWindow?: boolean;
   loading?: boolean;
   window?: { width: number; height: number };
   insets?: { top: number; bottom: number; left: number; right: number };
@@ -918,7 +919,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   const stage = () => (
     <MirrorStage
       macId="fixture-mac"
-      intent={options.directScreen ? "screen" : undefined}
+      intent={options.directScreen ? "screen" : options.directWindow ? "window" : undefined}
       revision="fixture-revision"
       active={environment.active}
       foreground={environment.foreground}
@@ -1196,6 +1197,20 @@ it("reports a failed preference load and never replays the failed press", async 
   expect(retryLoad).toHaveBeenCalledOnce();
   loadState = "ready";
   await ui.rerender();
+  expect(native.shareRoute).not.toHaveBeenCalled();
+});
+
+it("answers a Windows press in window terms when the Mac offers no window picker", async () => {
+  await using ui = await openPopover({ openDisplay: false, directWindow: true });
+  await act(async () =>
+    ui.emit({
+      screen: { offered: true, canControl: false, displays: [] },
+      window: { offered: false },
+    }),
+  );
+  expect(ui.container.textContent).toContain("The Mac isn’t offering a window right now.");
+  // The screen list stays reachable as the named fallback, never as the only answer.
+  expect(ui.button("Display")).not.toBeNull();
   expect(native.shareRoute).not.toHaveBeenCalled();
 });
 

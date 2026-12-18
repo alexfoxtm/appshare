@@ -424,6 +424,38 @@ describe("the window list names its own state", () => {
   });
 });
 
+describe("a Windows press is answered in window terms", () => {
+  const pressed: Partial<MirrorProblemInput> = {
+    share: { phase: "none" },
+    windowIntent: true,
+    sources: {
+      screen: { offered: true, displays: [], canControl: false },
+      window: { offered: false },
+    },
+  };
+
+  test("a Mac publishing no window picker gets the window line, not the screen list", () => {
+    const result = problem(pressed);
+    expect(result.kind).toBe("windowNotOffered");
+    expect(result.title).toBe("No window to share");
+    expect(result.detail).toBe("The Mac isn’t offering a window right now.");
+    expect(result.action).toBe("openDisplay");
+  });
+
+  test("an acknowledged window picker is a wait, not a problem", () => {
+    expect(
+      classify({
+        ...pressed,
+        sources: { ...pressed.sources!, window: { offered: false, devicePicker: true } },
+      }),
+    ).toBeNull();
+  });
+
+  test("without the Windows press, the same publication is not a window problem", () => {
+    expect(classify({ ...pressed, windowIntent: undefined })).toBeNull();
+  });
+});
+
 describe("steps stay compact and honest", () => {
   test("three denied permissions are exactly three steps", () => {
     const result = problem({

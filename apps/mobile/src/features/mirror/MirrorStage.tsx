@@ -676,6 +676,7 @@ export function MirrorStage(props: {
   // local-keyboard claim so the Mac key row comes back for the next screen.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the chooser is an external owner of this claim
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- the chooser closing is the event that ends its keyboard claim
     if (!chooserShowing) setChooserSearching(false);
   }, [chooserShowing]);
   const MirrorView = useMemo(getOptionalAppShareMirrorView, []);
@@ -1446,7 +1447,9 @@ export function MirrorStage(props: {
       ? null
       : classifyMirrorProblem({
           connection: session.connection,
-          sources: session.sources,
+          // No held publication is no reason: the substituted empty catalog
+          // would read as a Mac offering nothing.
+          sources: waitingSources,
           share: session.share,
           control: session.control.phase,
           savedMac: null,
@@ -1454,6 +1457,7 @@ export function MirrorStage(props: {
           permissions: { localNetwork: localNetworkAccess },
           macVersion: session.sources.hostVersion ?? null,
           clientVersion: Constants.expoConfig?.version ?? null,
+          windowIntent: props.intent === "window",
         });
 
   // Latest session for the removal guard below (the guard must not go stale).

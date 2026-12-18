@@ -54,6 +54,12 @@ export type MirrorProblemInput = {
   readonly macVersion: string | null;
   /** This app's own version, for the same comparison; null when unreadable. */
   readonly clientVersion: string | null;
+  /**
+   * The route was opened from the Windows tab, so the person asked for one
+   * window. A press that has not started a share is still answered in window
+   * terms, never with the screen list alone.
+   */
+  readonly windowIntent?: boolean;
 };
 
 export type MirrorProblemStep = {
@@ -352,8 +358,17 @@ function windowListProblemState(input: MirrorProblemInput): WindowListState | nu
   const shareEnded = input.share?.phase === "ended" ? input.share.reason : null;
   const closed = shareEnded === "windowClosed";
   const target = input.share !== null && "target" in input.share && input.share.target === "window";
-  if (!target && !closed) return null;
-  const state = windowListState(input.sources?.window.offer, { closed });
+  // A Windows press that has not started a share yet is still a window
+  // request. A Mac publishing neither a picker nor a window offer has nothing
+  // for it, so the screen list must not be the only answer.
+  const pressed =
+    input.windowIntent === true &&
+    (input.share === null || input.share.phase === "none") &&
+    input.sources !== null &&
+    input.sources.window.devicePicker !== true &&
+    input.sources.window.offer === undefined;
+  if (!target && !closed && !pressed) return null;
+  const state = windowListState(input.sources?.window.offer, { closed: closed || pressed });
   return state === "pending" || state === "choices" ? null : state;
 }
 
