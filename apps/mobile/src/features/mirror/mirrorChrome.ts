@@ -6,6 +6,7 @@
  */
 
 import { MIRROR_DOCKED_TOP_PAD } from "./mirrorCapsuleMetrics.ts";
+import { resolvedKeyboardTop } from "./mirrorInsets.ts";
 import { bookControlsSide, type MirrorHinge, type MirrorRect } from "./mirrorLayout.ts";
 import { deriveWindowSizeClass } from "../../lib/window-size-class";
 import type { DuoRailRegion } from "../../lib/duoRail.ts";
@@ -395,7 +396,11 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const android = input.platform === "android";
   const sizeClass = deriveWindowSizeClass({ width: w, height: h });
   const keyboard = clampNonNegative(input.keyboardReservedHeight);
-  const keyboardTop = h - Math.max(keyboard, safe.bottom);
+  const keyboardTop = resolvedKeyboardTop({
+    windowHeight: h,
+    safeArea: safe,
+    keyboardHeight: keyboard,
+  });
   const verticalBarEdge = input.metrics?.verticalBarEdge ?? "none";
 
   if (!android && mirrorBarPlacement({ verticalBarEdge }) === "verticalBar") {
@@ -440,7 +445,14 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     const keyStripHeight = android ? 48 : 44;
     const stripWidth = Math.max(0, contentRight - contentLeft);
     let keysStrip: MirrorRect | null = null;
-    let contentBottom = Math.min(h - bottom, h - keyboard, hingeTop ?? Number.POSITIVE_INFINITY);
+    let contentBottom = Math.min(
+      resolvedKeyboardTop({
+        windowHeight: h,
+        safeArea: { top: 0, right: 0, bottom, left: 0 },
+        keyboardHeight: keyboard,
+      }),
+      hingeTop ?? Number.POSITIVE_INFINITY,
+    );
     if (keyboard > 0) {
       const stripY = h - Math.max(keyboard, bottom) - keyStripHeight;
       if (stripY >= top) {
@@ -683,7 +695,7 @@ function deriveGalaxyFoldChrome(
   const safe = input.safeArea;
   const keyboard = clampNonNegative(input.keyboardReservedHeight);
   const right = w - safe.right;
-  const floor = Math.min(h - safe.bottom, h - keyboard);
+  const floor = resolvedKeyboardTop({ windowHeight: h, safeArea: safe, keyboardHeight: keyboard });
   if (hinge.orientation === "horizontal") {
     const creaseTop = hinge.rect.y - HINGE_CLEARANCE;
     const creaseBottom = hinge.rect.y + hinge.rect.height + HINGE_CLEARANCE;
