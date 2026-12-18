@@ -97,12 +97,14 @@ function metrics(safeArea: MirrorInsetEdges): NativeLayoutMetrics {
 const records: Array<{
   insets: MirrorInsetEdges;
   metrics: NativeLayoutMetrics | null;
+  barsAway: boolean;
 }> = [];
 
 function HoldProbe(props: {
   geometry: string;
   insets: MirrorInsetEdges;
   metrics: NativeLayoutMetrics | null;
+  barsHidden: boolean;
 }) {
   const held = useMirrorInsetHold(props);
   records.push(held);
@@ -116,25 +118,51 @@ beforeEach(() => {
 test("the hold keeps the bar's room across a hide and the keyboard's edge passes", async () => {
   const harness = setup();
   const withBar = metrics(shown);
-  await harness.render(<HoldProbe geometry="390x844" insets={shown} metrics={withBar} />);
-  await harness.render(<HoldProbe geometry="390x844" insets={hidden} metrics={metrics(hidden)} />);
+  await harness.render(
+    <HoldProbe geometry="390x844" insets={shown} metrics={withBar} barsHidden={false} />,
+  );
+  await harness.render(
+    <HoldProbe geometry="390x844" insets={hidden} metrics={metrics(hidden)} barsHidden />,
+  );
   expect(records.at(-1)?.insets).toEqual({ top: 59, bottom: 34, left: 0, right: 84 });
   expect(records.at(-1)?.metrics).toBe(withBar);
+  expect(records.at(-1)?.barsAway).toBe(true);
   await harness.render(
-    <HoldProbe geometry="390x844" insets={{ ...hidden, bottom: 300 }} metrics={metrics(hidden)} />,
+    <HoldProbe
+      geometry="390x844"
+      insets={{ ...hidden, bottom: 300 }}
+      metrics={metrics(hidden)}
+      barsHidden
+    />,
   );
   expect(records.at(-1)?.insets).toEqual({ top: 59, bottom: 300, left: 0, right: 84 });
   await harness.dispose();
 });
 
+test("a rotation while the bar stays hidden keeps it away", async () => {
+  const harness = setup();
+  await harness.render(
+    <HoldProbe geometry="390x844" insets={shown} metrics={null} barsHidden={false} />,
+  );
+  await harness.render(<HoldProbe geometry="390x844" insets={hidden} metrics={null} barsHidden />);
+  expect(records.at(-1)?.barsAway).toBe(true);
+  // The rotated window reports insets the hidden bar already gave up.
+  await harness.render(<HoldProbe geometry="844x390" insets={hidden} metrics={null} barsHidden />);
+  expect(records.at(-1)?.barsAway).toBe(true);
+  await harness.dispose();
+});
+
 test("a new geometry drops the hold", async () => {
   const harness = setup();
-  await harness.render(<HoldProbe geometry="390x844" insets={shown} metrics={null} />);
+  await harness.render(
+    <HoldProbe geometry="390x844" insets={shown} metrics={null} barsHidden={false} />,
+  );
   await harness.render(
     <HoldProbe
       geometry="844x390"
       insets={{ top: 0, bottom: 21, left: 59, right: 59 }}
       metrics={null}
+      barsHidden={false}
     />,
   );
   expect(records.at(-1)?.insets).toEqual({ top: 0, bottom: 21, left: 59, right: 59 });

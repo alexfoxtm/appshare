@@ -978,6 +978,8 @@ export function useMirrorSession(
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- React can batch a blur and refocus, so also retire at the event
   useLayoutEffect(() => {
+    // `foreground` is false only on a real leave: an Android pause stays
+    // foreground and retires through the native stop event instead.
     if (!foreground) retire();
   }, [foreground, retire]);
 
@@ -1271,7 +1273,8 @@ export function useMirrorSession(
     reconcilePictureRef.current = reconcilePicture;
     // Observation outlives interactivity: a notification panel or app-switcher
     // preview must not lose a host goodbye, a revoke or a source change. A
-    // blur or a real background still retires the route (activeRef).
+    // blur or a real leave still retires the route (activeRef); an Android
+    // pause (split screen, pop-up view, the shade) keeps it in the foreground.
     const mayObserve = () => activeRef.current && foregroundRef.current;
     const listeners = [
       api.addListener("onConnectionStateChanged", (connection) => {

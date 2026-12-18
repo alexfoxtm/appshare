@@ -468,7 +468,7 @@ export function MirrorTopBar(
       testID="mirror-chrome"
       pointerEvents={scroll ? "auto" : "box-none"}
       accessibilityRole="toolbar"
-      accessibilityLabel={gt`Mirror controls`}
+      accessibilityLabel={gt`Toolbar`}
       style={{
         position: "absolute",
         left: props.rect.x,
@@ -552,7 +552,7 @@ function FloatingDuoToolbar(props: {
     <AnimatedToolbar
       testID="mirror-chrome"
       accessibilityRole="toolbar"
-      accessibilityLabel={gt`Mirror controls`}
+      accessibilityLabel={gt`Toolbar`}
       collapsable={false}
       style={{
         position: "absolute",
@@ -735,7 +735,7 @@ export function MirrorDuoRail(
     <DuoRailSurface
       layout={props.layout}
       testID="mirror-chrome"
-      accessibilityLabel={gt`Mirror controls`}
+      accessibilityLabel={gt`Toolbar`}
       bottom={keyboardButton}
       bottomTestID="mirror-rail-bottom"
       {...(onScrollOffset ? { onScrollOffset } : {})}
