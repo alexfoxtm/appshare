@@ -83,7 +83,7 @@ struct AppShareStatusPanel: View {
             case .checking: self = .checking
             case .denied: self = .denied
             case .unavailable(let reason): self = .unverified(reason)
-            case .ready(0): self = .noWindows
+            case .ready(.some(0)): self = .noWindows
             case .ready: self = .ready
             }
         }

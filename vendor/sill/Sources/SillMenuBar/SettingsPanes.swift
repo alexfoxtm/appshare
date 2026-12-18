@@ -943,7 +943,7 @@ struct PermissionsPane: View {
                 Text("2. Screen Recording · Access verified")
             } else {
                 Text("2. Screen Recording · \(readiness.title)")
-                if case .ready(0) = readiness {
+                if case .ready(.some(0)) = readiness {
                     Text("Access verified. Open a window to share and check again.")
                 } else if let detail = (preview == nil ? permissions.screenSetupDetail : nil) ?? readiness.detail {
                     Text(detail)

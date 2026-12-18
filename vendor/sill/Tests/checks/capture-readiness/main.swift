@@ -98,7 +98,25 @@ g.setEligible(5, token: t)
 expect(g.verdict == .unchecked, "a late eligible count changes nothing")
 let fresh = g.beginProbe(explicit: true); g.finishProbe(.content(windows: 2), token: fresh, explicit: true, now: 3)
 g.setEligible(5, token: t)
-expect(g.verdict == .ready(eligibleWindows: 0), "an old probe's count never lands on a newer ready")
+expect(g.verdict == .ready(eligibleWindows: nil), "an old probe's count never lands on a newer ready")
+
+// A probe that has not counted eligible windows: the grant, a device's pick and the background
+// reverify only ask macOS (requalifyCapture, scopedCaptureStillAllowed). The count is unknown, not
+// zero, so the panel must say Ready to Share, never No Shareable Window.
+g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
+g.finishProbe(.content(windows: 9), token: t, explicit: true, now: 0)
+expect(g.verdict == .ready(eligibleWindows: nil), "a probe without a count is ready, count unknown")
+expect(g.verdict.accessGranted && g.verdict.title == "Access granted", "an unknown count reads as access granted")
+expect(g.verdict.detail == nil, "an unknown count has nothing to explain")
+expect(g.admit(preflight: false, now: 1) == .allowed, "an unknown count still admits")
+g.setEligible(0, token: t)
+expect(g.verdict == .ready(eligibleWindows: 0) && g.verdict.title == "No windows to share",
+       "only a counted zero says no windows")
+// A later probe without a count replaces the old zero: the windows may have changed.
+g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
+g.finishProbe(.content(windows: 3), token: t, explicit: true, now: 0); g.setEligible(0, token: t)
+t = g.beginProbe(explicit: false); g.finishProbe(.content(windows: 4), token: t, explicit: false, now: 1)
+expect(g.verdict == .ready(eligibleWindows: nil), "a new probe's unknown count replaces an old zero")
 
 // A stream that stopped with userDeclined.
 g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
