@@ -527,6 +527,14 @@ struct ContentView: View {
     /// be covered, its controls hidden and their touches taken.
     private var mirrorBackgroundEdges: Edge.Set { mirrorBarPlacement == .verticalBar ? [] : .all }
 
+    /// The safe-area edges the picture itself takes, beyond its background: in Fill beside the top strip,
+    /// the bottom and the sides, so the pane `ZoomedStreamView` measures reaches the glass under the Mac's
+    /// Dock and Fill's cover crops only the sides; no edge in Fit, and none beside the vertical bar, whose
+    /// controls the picture must not cover.
+    private var mirrorPictureEdges: Edge.Set {
+        mirrorFraming == .fill && mirrorBarPlacement == .topStrip ? [.bottom, .horizontal] : []
+    }
+
     private var mirrorPicture: some View {
         Group {
             if client.lockShade != nil || client.lockWhy != nil {
@@ -556,6 +564,9 @@ struct ContentView: View {
                     .position(x: page.midX, y: page.midY)
 
                 }
+                // The picture's own container takes the bottom and the sides in Fill: its page, the pane
+                // the zoom measures and the input overlay all reach the same area.
+                .ignoresSafeArea(.container, edges: mirrorPictureEdges)
                 // The rest of the screen around the picture's page (the other page of a folded screen, the
                 // trackpad's margin): a tap there hides a shown Dock too.
                 .background { if mirrorGlassDock && mirrorDock.shown { DockOutsideCatcher(tappedOutside: mirrorTappedOutsideDock) } }
