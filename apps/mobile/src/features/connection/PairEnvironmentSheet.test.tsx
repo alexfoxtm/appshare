@@ -47,6 +47,8 @@ const harness = vi.hoisted(() => ({
   formSheet: null as null | { onDismiss?: () => void; onNativeDismiss?: () => void },
   focused: true,
   blurListeners: [] as Array<() => void>,
+  pageModal: false,
+  pageEscape: null as null | (() => void),
   window: { width: 390, height: 844 },
   regions: [] as Array<{
     kind: "division" | "occlusion";
@@ -172,10 +174,16 @@ vi.mock("react-native", async () => {
     View: (props: {
       readonly children?: ReactNode;
       readonly accessibilityLabel?: string;
+      readonly accessibilityViewIsModal?: boolean;
+      readonly onAccessibilityEscape?: () => void;
       readonly style?: object;
       readonly testID?: string;
-    }) =>
-      React.createElement(
+    }) => {
+      if (props.testID === "pair-environment-page") {
+        harness.pageModal = props.accessibilityViewIsModal === true;
+        harness.pageEscape = props.onAccessibilityEscape ?? null;
+      }
+      return React.createElement(
         "div",
         {
           "aria-label": props.accessibilityLabel,
@@ -183,7 +191,8 @@ vi.mock("react-native", async () => {
           style: props.style,
         },
         props.children,
-      ),
+      );
+    },
     ScrollView: (props: { readonly children?: ReactNode }) =>
       React.createElement("div", null, props.children),
     findNodeHandle: () => harness.anchorTag,
@@ -217,8 +226,16 @@ vi.mock("../../components/ui/Button", async () => {
 });
 
 vi.mock("./ConnectionScrollView", () => ({
-  ConnectionScrollView: ({ children }: { readonly children: ReactNode }) => (
-    <div data-scroll>{children}</div>
+  ConnectionScrollView: ({
+    children,
+    duoRailReserved,
+  }: {
+    readonly children: ReactNode;
+    readonly duoRailReserved?: boolean;
+  }) => (
+    <div data-scroll data-duo-rail-reserved={duoRailReserved ? "true" : undefined}>
+      {children}
+    </div>
   ),
 }));
 
@@ -411,6 +428,8 @@ afterEach(() => {
   harness.blurListeners.length = 0;
   harness.window = { width: 390, height: 844 };
   harness.regions = [];
+  harness.pageModal = false;
+  harness.pageEscape = null;
 });
 
 it("has no text ingress and shows neutral unavailable copy when the capability is absent", async () => {
@@ -505,10 +524,55 @@ it("on the Duo the pairing form is one page, never a sheet across the fold", asy
   expect(card.style.top).toBe("0px");
   expect(card.style.width).toBe("455.5px");
   expect(card.style.height).toBe("669px");
+  // The page is the modal, as the native sheet was.
+  expect(harness.pageModal).toBe(true);
+  // The page carries the rail reservation for its own bounds.
+  expect(
+    page.container.querySelector("[data-scroll]")?.getAttribute("data-duo-rail-reserved"),
+  ).toBe("true");
   // The form is live in the page, and Close retires the request.
   expect(page.text()).toContain("Pair over Wi-Fi");
   await page.press("Close");
   expect(closed).toBe(1);
+});
+
+it("the Duo page keeps the sheet's VoiceOver escape", async () => {
+  if (harness.platform === "android") return;
+  harness.hinge = true;
+  harness.window = { width: 951, height: 669 };
+  harness.regions = [{ kind: "division", x: 455.5, y: 0, width: 40, height: 669 }];
+  let closed = 0;
+  using page = setup(
+    () => {
+      closed += 1;
+    },
+    { inline: true },
+  );
+  expect(harness.pageModal).toBe(true);
+  expect(page.container.querySelector('[data-testid="pair-environment-card"]')).not.toBeNull();
+  await act(async () => harness.pageEscape?.());
+  expect(closed).toBe(1);
+});
+
+it("inline with no active fold keeps the sheet on open flat and the cover", async () => {
+  if (harness.platform === "android") return;
+  harness.hinge = true;
+  for (const window of [
+    { width: 951, height: 669 },
+    { width: 466, height: 678 },
+  ]) {
+    harness.window = window;
+    const hosts = harness.formSheetOpen.length;
+    const sheet = setup(undefined, { inline: true });
+    // A hinge with no division is not a fold: the sheet is already one page.
+    expect(harness.formSheetOpen).toHaveLength(hosts + 1);
+    expect(sheet.container.querySelector('[data-testid="pair-environment-card"]')).toBeNull();
+    // The sheet keeps its own right safe area: no rail reservation is claimed.
+    expect(
+      sheet.container.querySelector("[data-scroll]")?.getAttribute("data-duo-rail-reserved"),
+    ).toBeNull();
+    await act(async () => sheet[Symbol.dispose]());
+  }
 });
 
 it("in the laptop pose the pairing page stays in the half above the fold", async () => {

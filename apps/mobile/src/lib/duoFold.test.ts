@@ -26,7 +26,7 @@ test("the laptop pose keeps a card above the fold, where the keyboard is not", (
   });
 });
 
-test("a leading page too narrow for the card gives way to the trailing one", () => {
+test("a minimum keeps the card off a leading page too narrow to read", () => {
   const narrow: ReservedRegion = { kind: "division", x: 180, y: 0, width: 40, height: 669 };
   expect(duoFoldPage({ window: book, regions: [narrow], minimumLeadingExtent: 320 })).toEqual({
     x: 220,
@@ -34,7 +34,7 @@ test("a leading page too narrow for the card gives way to the trailing one", () 
     width: 731,
     height: 669,
   });
-  // Without the minimum the leading page still wins when it is the larger one.
+  // Without a minimum the leading page is accepted whatever its width.
   expect(duoFoldPage({ window: book, regions: [narrow] })).toEqual({
     x: 0,
     y: 0,

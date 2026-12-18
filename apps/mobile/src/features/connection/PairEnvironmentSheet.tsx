@@ -628,7 +628,7 @@ export function PairEnvironmentSheet(props: {
     <ConnectionScrollView
       ref={observeSurface}
       nestedScrollEnabled
-      duoRailReserved={props.inline === true}
+      duoRailReserved={pageMode}
       className="flex-1 bg-sheet-solid"
       contentContainerClassName="gap-5"
       contentContainerStyle={{ padding: 20 }}
@@ -735,8 +735,18 @@ export function PairEnvironmentSheet(props: {
     // The backdrop keeps the rest of the window inert; only this page is live.
     const reserveRail = railOverlap > 0 ? duoRailInset : 0;
     return (
-      <View testID="pair-environment-page" className="absolute inset-0">
-        <View testID="pair-environment-backdrop" className="absolute inset-0 bg-black/30" />
+      <View
+        testID="pair-environment-page"
+        className="absolute inset-0"
+        accessibilityViewIsModal
+        onAccessibilityEscape={requestInlineClose}
+      >
+        <View
+          testID="pair-environment-backdrop"
+          className="absolute inset-0 bg-black/30"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        />
         <View
           testID="pair-environment-card"
           className="absolute bg-sheet-solid"
