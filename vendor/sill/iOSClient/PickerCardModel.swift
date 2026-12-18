@@ -150,6 +150,23 @@ enum PickerCardBoard {
         return .compactRow
     }
 
+    /// The picture keys that name exactly one item. A key shared by two windows of
+    /// one app with one title must not carry either window's picture into the other.
+    static func uniqueImageKeys(_ items: [PickerCardItem]) -> Set<String> {
+        var counts: [String: Int] = [:]
+        for item in items { counts[item.imageKey, default: 0] += 1 }
+        return Set(counts.filter { $0.value == 1 }.keys)
+    }
+
+    /// The choice a retry opens after a reload. A picture key can name more than one
+    /// window, so the tapped rank among its equals is kept while that key is still
+    /// there; otherwise the first choice with the key.
+    static func retryIndex(_ items: [PickerCardItem], key: String, rank: Int?) -> Int? {
+        let same = items.indices.filter { items[$0].imageKey == key }
+        if let rank, same.indices.contains(rank) { return same[rank] }
+        return same.first
+    }
+
     static func marker(detail: String?) -> PickerCardMarker? {
         switch detail {
         case "Minimized": return .minimized
