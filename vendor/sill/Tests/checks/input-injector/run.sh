@@ -1,7 +1,15 @@
 #!/bin/bash
 # Check the production source wiring without posting events or changing the Mac's HID state.
+#   Tests/checks/input-injector/run.sh
+#   Tests/checks/input-injector/run.sh --mutants   one-behavior mutants; each must fail it
 set -euo pipefail
-root="$(cd "$(dirname "$0")/../../.." && pwd)"
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$here/../../.." && pwd)"
+if [ "${1:-}" = "--mutants" ]; then
+    source "$here/../common.sh"
+    run_mutants python3 "$here/mutants.py" "$root"
+    exit
+fi
 swift - "${1:-$root/Sources/SillHost/InputInjector.swift}" <<'SWIFT'
 import Foundation
 
