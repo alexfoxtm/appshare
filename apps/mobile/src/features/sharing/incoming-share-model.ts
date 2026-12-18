@@ -514,3 +514,27 @@ export async function buildIncomingShareDraft(input: {
 export function hasIncomingShareContent(draft: IncomingShareDraft): boolean {
   return draft.text.trim().length > 0 || draft.attachments.length > 0;
 }
+
+export type IncomingShareOutcome =
+  | { readonly status: "accepted"; readonly draft: IncomingShareDraft }
+  | {
+      readonly status: "refused";
+      readonly draft: IncomingShareDraft;
+      /** Why the share was refused, ready to show to the user. */
+      readonly reason: string;
+    };
+
+/**
+ * A share with no text and no usable attachment is refused. The reason is the per-item warnings
+ * (too large, unsupported, empty, unreadable), so the user sees why nothing arrived.
+ */
+export function classifyIncomingShare(draft: IncomingShareDraft): IncomingShareOutcome {
+  if (hasIncomingShareContent(draft)) {
+    return { status: "accepted", draft };
+  }
+  const reason =
+    draft.warnings.length > 0
+      ? draft.warnings.join("\n")
+      : m(msg("This share had nothing that can be added to a message."));
+  return { status: "refused", draft, reason };
+}
