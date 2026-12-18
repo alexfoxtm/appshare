@@ -5,7 +5,8 @@ WT = sys.argv[1]; HERE = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(WT, "Sources/SillHost/CaptureReadiness.swift")
 MUTANTS = [
     ("userDeclined not a refusal", "errorCode == userDeclinedCode { return .refused }", "errorCode == userDeclinedCode { return .failed(code: -3801) }"),
-    ("empty content granted", "count > 0 ? .ready(eligibleWindows: 0) : .unavailable(.emptyCatalog)", ".ready(eligibleWindows: 0)"),
+    ("empty content granted", "count > 0 ? .ready(eligibleWindows: nil) : .unavailable(.emptyCatalog)", ".ready(eligibleWindows: nil)"),
+    ("an uncounted ready reads as no windows", "case .ready(.some(0)): return \"No windows to share\"", "case .ready: return \"No windows to share\""),
     ("stale grant admits", "now - at <= Self.lifetime", "true"),
     ("a clock that went back is fresh", "now - at >= 0 && ", ""),
     ("refusal does not win over preflight", "if verdict == .denied && fresh(now) { return false }", ""),
