@@ -155,6 +155,16 @@ function clampNonNegative(value: number): number {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
 }
 
+/**
+ * The crease divides the picture, as deriveMirrorLayout decides it: a book fold only with a real
+ * bend (iOS reports none, so its null stays flat), a laptop fold whenever the stage passes it,
+ * which is only while it is bent or split.
+ */
+function creaseDivides(hinge: MirrorHinge | null): hinge is MirrorHinge {
+  if (hinge === null || hinge.bent === false) return false;
+  return hinge.orientation === "horizontal" || hinge.bent === true;
+}
+
 /** The spec's device classes: Android is always the Galaxy chrome. */
 export function mirrorChromeDevice(input: {
   readonly platform: "ios" | "android";
@@ -384,8 +394,8 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     let contentLeft = left;
     let contentRight = right;
     // A bent book fold divides the window: the picture keeps to the wider pane, clear of it.
-    // Flat open, one picture spans the crease.
-    if (hinge !== null && hinge.orientation === "vertical" && hinge.bent !== false) {
+    // Flat open, or a crease with no reported bend, one picture spans it.
+    if (creaseDivides(hinge) && hinge.orientation === "vertical") {
       const foldLeft = hinge.rect.x - HINGE_CLEARANCE;
       const foldRight = hinge.rect.x + hinge.rect.width + HINGE_CLEARANCE;
       if (foldRight > contentLeft && foldLeft < contentRight) {
@@ -648,7 +658,7 @@ export function deriveChooserPage(input: {
   readonly rail?: MirrorRect | null;
 }): MirrorRect {
   const { slot, hinge } = input;
-  if (hinge === null || hinge.bent === false) return slot;
+  if (!creaseDivides(hinge)) return slot;
   const slotRight = slot.x + slot.width;
   const slotBottom = slot.y + slot.height;
   const creaseLeft = hinge.rect.x - HINGE_CLEARANCE;
@@ -720,7 +730,7 @@ export function deriveChooserSlot(input: {
   readonly rail?: MirrorRect | null;
 }): MirrorRect {
   const { slot, hinge } = input;
-  if (hinge === null || hinge.bent === false || hinge.orientation !== "horizontal") return slot;
+  if (!creaseDivides(hinge) || hinge.orientation !== "horizontal") return slot;
   const creaseBottom = hinge.rect.y + hinge.rect.height + HINGE_CLEARANCE;
   if (slot.y + slot.height >= creaseBottom) return slot;
   const keyboardTop =

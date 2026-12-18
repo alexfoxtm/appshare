@@ -1146,7 +1146,7 @@ export function MirrorStage(props: {
   const chooserSlot = deriveChooserSlot({
     window: { width, height },
     slot: pageRect,
-    hinge,
+    hinge: pictureHinge,
     keyboardHeight,
   });
   // The Match request asks for the picture slot as it will rest: the IME, the
@@ -2603,7 +2603,7 @@ export function MirrorStage(props: {
                   layout.capsule.mode === "floating"
                     ? layout.capsule.bottom + MIRROR_CAPSULE_HEIGHT + 12
                     : 12,
-                hinge,
+                hinge: pictureHinge,
                 keyboardHeight,
               })}
               width={chooserSlot.width}

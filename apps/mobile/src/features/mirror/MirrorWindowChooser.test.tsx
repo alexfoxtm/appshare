@@ -157,10 +157,8 @@ vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
 vi.mock("./MirrorOverflowMenu", () => ({ MirrorOverflowMenu: () => null }));
 vi.mock("./MirrorDisplayPopover", () => ({ MirrorDisplayPopover: () => null }));
 vi.mock("./MirrorChromeSurface", () => ({
-  floatingDuoWidth: () => 0,
   MirrorCornerButtons: () => null,
   MirrorDismissLayer: () => null,
-  MirrorDuoRail: () => null,
   MirrorHelpPopover: () => null,
   MirrorKeyStrip: () => null,
   MirrorTopBar: () => null,

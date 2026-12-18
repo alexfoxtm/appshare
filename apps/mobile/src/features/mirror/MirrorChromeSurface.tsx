@@ -1,7 +1,8 @@
 /**
- * The Mirror chrome surfaces from the Neon rail spec §4: top bar, corner
- * buttons, the Duo's floating or edge controls and the help sheet. `deriveMirrorChrome`
- * decides placement; these components only draw the rects and report presses.
+ * The Mirror chrome surfaces from the Neon rail spec §4: top bar, corner buttons, menus, the key
+ * strip and the help sheet. Where UIKit stands its bars on an edge the system bar draws the
+ * session controls instead (MirrorSystemBar). `deriveMirrorChrome` decides placement; these
+ * components only draw the rects and report presses.
  */
 
 import { useGT } from "gt-react-native";

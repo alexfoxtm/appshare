@@ -1,8 +1,8 @@
 /**
- * Chrome geometry matrix from the Neon rail spec: one horizontal grammar for
- * Galaxy and iPad (top bar + bottom corner band), the right rail only for the
- * Duo, the banner and IME bands reserved before the picture, and the picture
- * slot never overlapping a control.
+ * Chrome geometry matrix from the Neon rail spec: the horizontal grammar (top
+ * bar + bottom corner band) on Galaxy, iPad and iPhone, the system's side bar
+ * wherever UIKit stands its bars on an edge, the banner and IME bands reserved
+ * before the picture, and the picture slot never overlapping a control.
  */
 
 import { describe, expect, test } from "vite-plus/test";
@@ -151,26 +151,29 @@ describe("reserved bands and picture slot", () => {
   test("Duo landscape: the system bar's column is its own safe inset, picture up to it", () => {
     const window = { width: 1350, height: 900 };
     const safeArea = { top: 32, bottom: 20, left: 0, right: 56 };
-    const chrome = deriveMirrorChrome(
-      base({
-        platform: "ios",
-        window,
-        safeArea,
-        hinge: { ...verticalHinge(671, 900), bent: false },
-        metrics: {
-          ...window,
+    // Flat open, and the crease iOS reports with no bend at all: neither divides the picture.
+    for (const bent of [false, null]) {
+      const chrome = deriveMirrorChrome(
+        base({
+          platform: "ios",
+          window,
           safeArea,
-          hasHinge: true,
-          horizontalSizeClass: "regular",
-          verticalBarEdge: "right",
-        },
-      }),
-    );
-    // Flat open, the picture spans the crease up to the bar.
-    expect(chrome.sideBar).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
-    expect(chrome.sideBarItems).toEqual({ x: 1294, y: 32, width: 56, height: 848 });
-    expect(chrome.content).toEqual({ x: 0, y: 32, width: 1294, height: 848 });
-    expect(overlap(chrome.content, chrome.sideBar!)).toBe(false);
+          hinge: { ...verticalHinge(671, 900), bent },
+          metrics: {
+            ...window,
+            safeArea,
+            hasHinge: true,
+            horizontalSizeClass: "regular",
+            verticalBarEdge: "right",
+          },
+        }),
+      );
+      // The picture spans the crease up to the bar.
+      expect(chrome.sideBar, `bent ${bent}`).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
+      expect(chrome.sideBarItems).toEqual({ x: 1294, y: 32, width: 56, height: 848 });
+      expect(chrome.content, `bent ${bent}`).toEqual({ x: 0, y: 32, width: 1294, height: 848 });
+      expect(overlap(chrome.content, chrome.sideBar!)).toBe(false);
+    }
   });
 
   test("Duo upright with a vertical crease: the strip until the system reports its bar", () => {
@@ -1147,19 +1150,22 @@ test("the window chooser stays on one page of an active Duo fold", () => {
     picture,
   );
 
-  // Open flat (an inactive band) and the closed cover keep the full width.
-  const flat = deriveChooserPadding({
-    window,
-    safeArea,
-    slot,
-    topBar: null,
-    rail: null,
-    bottom: 0,
-    hinge: { ...book, bent: false },
-  });
-  expect(flat).toEqual(
-    deriveChooserPadding({ window, safeArea, slot, topBar: null, rail: null, bottom: 0 }),
-  );
+  // Open flat (an inactive band), a crease iOS reports with no bend, and the
+  // closed cover keep the full width.
+  for (const bent of [false, null]) {
+    const flat = deriveChooserPadding({
+      window,
+      safeArea,
+      slot,
+      topBar: null,
+      rail: null,
+      bottom: 0,
+      hinge: { ...book, bent },
+    });
+    expect(flat, `bent ${bent}`).toEqual(
+      deriveChooserPadding({ window, safeArea, slot, topBar: null, rail: null, bottom: 0 }),
+    );
+  }
 });
 
 test("a tucked chrome reserves nothing: the picture takes the whole window", () => {

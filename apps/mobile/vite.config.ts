@@ -19,7 +19,6 @@ const reactTests = [
   "src/features/mirror/MirrorWindowChooser.test.tsx",
   "src/features/mirror/MirrorSpacesRow.test.tsx",
   "src/features/mirror/useMirrorPosture.test.tsx",
-  "src/features/mirror/MirrorDuoRail.test.tsx",
   "src/features/mirror/MirrorWindowList.test.tsx",
   "src/features/mirror/useMirrorKeyboard.mounted.test.tsx",
   "src/features/mirror/useMirrorKeyboard.test.tsx",

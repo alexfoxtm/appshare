@@ -30,6 +30,13 @@ object MirrorGeometry {
   /** Fractions this close to a frame edge are the edge, not the letterbox. */
   const val EDGE_TOLERANCE = 1e-9
 
+  /** `startAt: "auto"` fills while the cover is at most this (`MIRROR_AUTO_FILL_MAX_COVER`). */
+  const val AUTO_FILL_MAX_COVER = 1.12
+
+  /** A screen share starts at Fill for `cover`, and for `auto` only while the crop is small. */
+  fun startsFilled(startAt: String, cover: Double): Boolean =
+    startAt == "cover" || (startAt == "auto" && cover <= AUTO_FILL_MAX_COVER)
+
   data class Size(val width: Double, val height: Double) {
     companion object {
       val ZERO = Size(0.0, 0.0)
