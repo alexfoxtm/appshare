@@ -60,6 +60,15 @@ enum MacTerminalKeeperIPC {
 
     static var signedApp: Bool { ownRequirement != nil }
 
+    /// Whether this process is AppShare itself: its own code meets the same designated requirement
+    /// the keeper channel trusts. Sill's menu-bar build (`me.saffer.sill.mac`) does not, so it starts
+    /// no keeper of AppShare's.
+    static var runningAsAppShare: Bool {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess else { return false }
+        return valid(code)
+    }
+
     static func trusted(_ fd: Int32) -> Bool {
         var token = audit_token_t()
         let length = UInt32(MemoryLayout.size(ofValue: token))
