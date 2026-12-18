@@ -1688,7 +1688,9 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
       height: Number.parseFloat(style.height || "0"),
     };
   };
-  /** Every planned rectangle is real and clear of the chrome for this window. */
+  /** Every planned rectangle is real and stays in the window. The rail is a
+   * hard exclusion; a Fill picture may run under the top strip, which draws no
+   * background, but only when it reaches the glass edge. */
   const expectGeometry = (window: { width: number; height: number }) => {
     const rect = pictureRect();
     expect(rect.x).toBeGreaterThanOrEqual(0);
@@ -1697,7 +1699,9 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
     expect(rect.height).toBeGreaterThan(0);
     expect(rect.x + rect.width).toBeLessThanOrEqual(window.width);
     expect(rect.y + rect.height).toBeLessThanOrEqual(window.height);
-    expect(overlaps(rect, chromeRect(ui.controls()!))).toBe(false);
+    const chrome = chromeRect(ui.controls()!);
+    const rail = chrome.height > chrome.width;
+    if (rail || rect.y > 0) expect(overlaps(rect, chrome)).toBe(false);
     return rect;
   };
   /** Exactly one native picture is live: one attach more than detach, one img. */
@@ -2604,7 +2608,7 @@ it("fills the Duo inner display beside the right rail", async () => {
   await act(async () => ui.share(sharing));
   await act(async () => ui.emitViewport(viewport));
   const controls = ui.controls()!;
-  const picture = ui.container.querySelector('[role="img"]')!.parentElement!;
+  const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
   const controlsRect = chromeRect(controls);
   const pictureRect = {
     x: Number.parseFloat(picture.style.left || "0"),
@@ -2630,7 +2634,7 @@ it("fills the Duo inner display beside the right rail", async () => {
   expect(overlaps(pictureRect, controlsRect)).toBe(false);
 });
 
-it.skipIf(isAndroid)("fills a book-posture Duo to the glass around its top strip", async () => {
+it.skipIf(isAndroid)("fills a book-posture Duo to the glass under its top strip", async () => {
   const window = { width: 673, height: 841 };
   const insets = { top: 32, bottom: 20, left: 20, right: 20 };
   await using ui = await openPopover({
@@ -2653,14 +2657,15 @@ it.skipIf(isAndroid)("fills a book-posture Duo to the glass around its top strip
   });
   await showPicture(ui);
   const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
-  // Upright the Duo keeps the top strip, so its band stays; Fill takes the
-  // side safe area and the bottom band instead of letterboxing around them.
+  // Upright the Duo keeps the top strip, but it draws no background, so Fill
+  // reaches the status glass under it: the side safe area and the bottom band
+  // are picture too, instead of a letterbox around them.
   expect({
     x: Number.parseFloat(picture.style.left || "0"),
     y: Number.parseFloat(picture.style.top || "0"),
     width: Number.parseFloat(picture.style.width || "0"),
     height: Number.parseFloat(picture.style.height || "0"),
-  }).toEqual({ x: 0, y: 92, width: 673, height: 841 - 92 });
+  }).toEqual({ x: 0, y: 0, width: 673, height: 841 });
 });
 
 it("keeps the Display card on its side of a book fold", async () => {
@@ -4747,8 +4752,8 @@ duoOnly("draws the one Duo column on first show, never a floating toolbar", asyn
   });
   const fit = { ...viewport, zoom: 1, isFit: true, isCover: false, fitAvailable: false };
   await showPicture(ui, fit);
-  const picture = ui.container.querySelector<HTMLElement>('[role="img"]')!;
-  const frame = () => anchoredRect(picture.parentElement!);
+  const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
+  const frame = () => anchoredRect(picture);
   // The column is the one control set from the first frame: full height on
   // the reported edge, never replaced by the bottom floating toolbar.
   const rail = chromeRect(ui.controls()!);

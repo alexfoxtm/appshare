@@ -16,6 +16,11 @@ const harness = vi.hoisted(() => ({
   keyboardHeight: 0,
   restarts: 0,
   announce: vi.fn(),
+  send: {
+    begins: [] as unknown[],
+    dispatch: vi.fn(),
+    dialog: null as null | { onCancel?: () => void; onConfirm?: () => void },
+  },
   metrics: null as null | {
     width: number;
     height: number;
@@ -84,6 +89,7 @@ function session(overrides: Record<string, unknown> = {}) {
     shownScreen: null,
     sourcePublication: sources,
     sources,
+    stopAndDisconnect: vi.fn(async () => null),
     switchingTo: null,
     unavailableNotice: null,
     windowEpoch: 0,
@@ -108,7 +114,19 @@ vi.mock("./useMirrorDisconnectName", () => ({
   useMirrorDisconnectName: () => ({ name: "Studio", owner: "attempt-a", isCurrent: () => true }),
 }));
 vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
-vi.mock("./MirrorOverflowMenu", () => ({ MirrorOverflowMenu: () => null }));
+vi.mock("./MirrorOverflowMenu", () => ({
+  MirrorOverflowMenu: (props: { sendFiles?: { onPress: () => void } | null }) =>
+    props.sendFiles ? (
+      <button aria-label="Send File to Mac…" onClick={props.sendFiles.onPress} />
+    ) : null,
+}));
+vi.mock("../send-files/sendFilesNative", () => ({ isSendFilesAvailable: () => true }));
+vi.mock("../send-files/sendFilesSelection", () => ({
+  beginSend: (row: unknown) => {
+    harness.send.begins.push(row);
+    return { macId: "mac-1", revision: "r1", owner: 7, name: "Studio" };
+  },
+}));
 vi.mock("./MirrorWindowChooser", () => ({ MirrorWindowChooser: () => null }));
 
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
@@ -206,7 +224,14 @@ vi.mock("react-native-gesture-handler", () => ({
   GestureDetector: ({ children }: { children?: ReactNode }) => children,
 }));
 vi.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ addListener: () => () => {}, setOptions: () => {} }),
+  useNavigation: () => ({
+    addListener: () => () => {},
+    setOptions: () => {},
+    dispatch: harness.send.dispatch,
+  }),
+  StackActions: {
+    replace: (name: string, params: unknown) => ({ type: "replace", name, params }),
+  },
 }));
 vi.mock("expo", () => ({
   Platform: { OS: "ios" },
@@ -241,7 +266,11 @@ vi.mock("../../components/ui/Button", () => ({
     </button>
   ),
 }));
-vi.mock("../../components/ui/Dialog", () => ({ confirm: async () => true }));
+vi.mock("../../components/ui/Dialog", () => ({
+  confirm: (request: { onCancel?: () => void; onConfirm?: () => void }) => {
+    harness.send.dialog = request;
+  },
+}));
 vi.mock("../../components/ui/GlassSurface", () => ({
   GlassSurface: ({
     children,
@@ -311,6 +340,9 @@ beforeEach(() => {
   harness.restarts = 0;
   harness.metrics = null;
   harness.announce.mockClear();
+  harness.send.begins.length = 0;
+  harness.send.dispatch.mockClear();
+  harness.send.dialog = null;
   current = session();
 });
 
@@ -499,4 +531,34 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   };
   await ui.rerender();
   expect(ui.button("Microphone")).not.toBeNull();
+});
+
+it("confirms before leaving a live Mirror session to send files", async () => {
+  await using ui = await renderStage();
+  await ui.press("More options");
+  expect(ui.button("Send File to Mac…")).not.toBeNull();
+
+  // The first tap only asks: the menu stays and no send starts.
+  await ui.press("Send File to Mac…");
+  expect(harness.send.begins).toHaveLength(0);
+  expect(harness.send.dialog).not.toBeNull();
+
+  // Cancel leaves the menu as it was and starts nothing.
+  await act(async () => harness.send.dialog!.onCancel?.());
+  expect(harness.send.begins).toHaveLength(0);
+  expect(current.stopAndDisconnect).not.toHaveBeenCalled();
+  expect(ui.button("Send File to Mac…")).not.toBeNull();
+
+  // Confirm releases the Mirror route first, then opens Send Files.
+  await ui.press("Send File to Mac…");
+  await act(async () => {
+    harness.send.dialog!.onConfirm?.();
+  });
+  expect(current.stopAndDisconnect).toHaveBeenCalledOnce();
+  expect(harness.send.begins).toHaveLength(1);
+  expect(harness.send.dispatch).toHaveBeenCalledOnce();
+  expect(harness.send.dispatch.mock.calls[0]![0]).toMatchObject({
+    type: "replace",
+    name: "SendFiles",
+  });
 });

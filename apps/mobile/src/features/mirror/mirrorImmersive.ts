@@ -143,32 +143,31 @@ export function mirrorPictureBottom(input: {
 }
 
 /**
- * The glass Fill may reach on a Duo: the window less the rail column and a
- * top strip. A left rail keeps its right edge, a right rail its left edge.
+ * The glass Fill may reach on a Duo: the window less the rail column. A left
+ * rail keeps its right edge, a right rail its left edge. The top strip is not
+ * an exclusion: it draws no background, so the picture runs under it.
  */
 export function mirrorFillBounds(input: {
   readonly picture: MirrorRect;
   readonly window: { readonly width: number; readonly height: number };
-  readonly topBar: MirrorRect | null;
   readonly rail: MirrorRect | null;
 }): MirrorRect {
-  const { picture, window, topBar, rail } = input;
+  const { picture, window, rail } = input;
   const railOnLeft = rail !== null && rail.x + rail.width <= picture.x;
   const railOnRight = rail !== null && rail.x >= picture.x + picture.width;
   const left = railOnLeft ? Math.max(0, Math.min(window.width, rail.x + rail.width)) : 0;
   const right = railOnRight ? Math.max(left, Math.min(window.width, rail.x)) : window.width;
-  const top = topBar !== null ? Math.max(0, Math.min(window.height, picture.y)) : 0;
   return {
     x: left,
-    y: top,
+    y: 0,
     width: Math.max(0, right - left),
-    height: Math.max(0, window.height - top),
+    height: Math.max(0, window.height),
   };
 }
 
 /** Fill's glass extension: only Fill takes it, only while the bars are away, never past
- * the IME or a laptop hinge. `bounds` excludes chrome (the Duo rail and top strip);
- * without it only the bottom room is taken, as on an iPhone or iPad. */
+ * the IME or a laptop hinge. `bounds` excludes chrome (the Duo rail); without it only
+ * the bottom room is taken, as on an iPhone or iPad. */
 export function mirrorPictureRect(input: {
   readonly picture: MirrorRect;
   readonly windowHeight: number;

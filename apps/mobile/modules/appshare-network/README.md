@@ -195,29 +195,36 @@ the native app; a mismatch fails closed (`unavailable` group, no key found):
 - iOS bundle ID: `dev.appshare.ipad` (production variant;
   `apps/mobile/app.config.ts` `variant.iosBundleIdentifier`), or the
   Personal Team bundle ID when `T3CODE_IOS_PERSONAL_TEAM=1`.
-- Team ID: `5H4D7574Z4` (`appleTeamId` in `app.config.ts`).
-- Keychain access group entitlement: `$(AppIdentifierPrefix)<bundle ID>`
-  (`ios.entitlements["keychain-access-groups"]` in `app.config.ts`).
-- Info.plist `AppShareDefaultKeychainGroup`: the same
-  `$(AppIdentifierPrefix)<bundle ID>` value, read by `DeviceIdentity.keyGroup`
-  (`ios.infoPlist` in `app.config.ts`). The native AppShare app uses
-  `$(AppIdentifierPrefix)dev.appshare.ipad`
+- Team ID: `5H4D7574Z4` (`APPLE_TEAM_ID` in `app.config.ts`).
+- Keychain access group entitlement: `5H4D7574Z4.dev.appshare.ipad` for
+  production (`ios.entitlements["keychain-access-groups"]` in `app.config.ts`).
+- Info.plist `AppShareDefaultKeychainGroup`: the same concrete group, read by
+  `DeviceIdentity.keyGroup` (`ios.infoPlist` in `app.config.ts`). The native
+  AppShare app uses `$(AppIdentifierPrefix)dev.appshare.ipad`
   (`vendor/sill/iOSClient/Info.plist:6`).
 
 Applied in `apps/mobile/app.config.ts` (one group shared by the entitlement
 and Info.plist):
 
 ```ts
-const iosKeychainGroup = `$(AppIdentifierPrefix)${iosBundleIdentifier}`;
+const iosKeychainGroup =
+  APP_VARIANT === "production" && !isIosPersonalTeamBuild
+    ? `${APPLE_TEAM_ID}.${iosBundleIdentifier}`
+    : `$(AppIdentifierPrefix)${iosBundleIdentifier}`;
 // ios.entitlements:
 "keychain-access-groups": [iosKeychainGroup],
 // ios.infoPlist:
 AppShareDefaultKeychainGroup: iosKeychainGroup,
 ```
 
-Dev/preview variants (`dev.appshare.ipad.dev`, `.preview`) keep their own
-variant groups (isolated pairings); only production continuity matches the
-native AppShare install. The simulator's missing-entitlement retry applies to
+Production must be concrete: the unsigned home release
+(`CODE_SIGNING_ALLOWED=NO`) does not expand `$(AppIdentifierPrefix)`, and
+`HomePolicy.eligible` stays strict about the ten-character team prefix. A bare
+`dev.appshare.ipad` fails closed as `unavailable`. Dev/preview variants
+(`dev.appshare.ipad.dev`, `.preview`) keep their own variant groups (isolated
+pairings); only production continuity matches the native AppShare install. A
+Personal Team build keeps the placeholder because Xcode expands it for the
+signed personal bundle. The simulator's missing-entitlement retry applies to
 the query path only and never to creation: simulator success proves nothing
 about production continuity.
 

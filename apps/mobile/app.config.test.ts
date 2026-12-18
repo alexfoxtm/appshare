@@ -85,7 +85,7 @@ it.each([
   "uses the AppShare identifiers for APP_VARIANT=%j",
   async (value, iosIdentifier, androidIdentifier) => {
     const config = await loadConfig(value);
-    expect(config.version).toBe("0.7.3");
+    expect(config.version).toBe("0.7.4");
     expect(config.ios?.bundleIdentifier).toBe(iosIdentifier);
     expect(config.android?.package).toBe(androidIdentifier);
     // The fork's surviving screens are Connections and SettingsAppearance: no hosted
@@ -119,6 +119,34 @@ it.each([
     expect(personal.ios?.infoPlist?.AppShareMirrorLiveEnabled).toBeUndefined();
   },
 );
+
+it("ships the concrete production keychain group the Home store accepts", async () => {
+  const group = "5H4D7574Z4.dev.appshare.ipad";
+  const production = await loadConfig("production");
+  // The unsigned home release never expands $(AppIdentifierPrefix); a bare bundle
+  // ID fails HomePolicy.eligible and shows "Saved Macs aren't available".
+  expect(production.ios?.infoPlist?.AppShareDefaultKeychainGroup).toBe(group);
+  expect(production.ios?.entitlements?.["keychain-access-groups"]).toEqual([group]);
+
+  // Dev and preview keep their own variant groups (isolated pairings).
+  for (const [variant, suffix] of [
+    ["development", "dev"],
+    ["preview", "preview"],
+  ] as const) {
+    const scoped = await loadConfig(variant);
+    expect(scoped.ios?.infoPlist?.AppShareDefaultKeychainGroup).toBe(
+      `$(AppIdentifierPrefix)dev.appshare.ipad.${suffix}`,
+    );
+  }
+
+  // A Personal Team build cannot sign the fixed team's group; Xcode expands it.
+  vi.stubEnv("T3CODE_IOS_PERSONAL_TEAM", "1");
+  vi.stubEnv("T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID", "dev.example.personal");
+  const personal = await loadConfig("production");
+  expect(personal.ios?.infoPlist?.AppShareDefaultKeychainGroup).toBe(
+    "$(AppIdentifierPrefix)dev.example.personal",
+  );
+});
 
 it("generates separate Bonjour inputs for Debug and Release with the Expo dev launcher", async () => {
   const config = await loadConfig("production");
@@ -165,6 +193,8 @@ it("generates separate Bonjour inputs for Debug and Release with the Expo dev la
     const { Debug, Release } = Object.fromEntries(plists);
     expect(Debug.NSBonjourServices).toEqual(["_appshare._tcp", "_expo._tcp"]);
     expect(Release).toEqual({ ...Debug, NSBonjourServices: ["_appshare._tcp"] });
+    // The concrete group must reach the plist unexpanded in an unsigned release.
+    expect(Release.AppShareDefaultKeychainGroup).toBe("5H4D7574Z4.dev.appshare.ipad");
     expect(Release.AppSharePairingEnabled).toBe(true);
     expect(Release.AppShareMirrorLiveEnabled).toBe(true);
     expect(Release.NSCameraUsageDescription).toContain("scan pairing QR codes");

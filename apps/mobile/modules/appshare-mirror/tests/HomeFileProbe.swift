@@ -312,6 +312,7 @@ private struct HomeFileProbe {
     await keep("f27-queued-tap-while-locked-stops", queuedTapWhileLockedStops)
     await keep("f28-stop-during-prepare-ends-fast", stopDuringPrepareEndsFast)
     await keep("f29-background-after-link-end-kept", backgroundAfterLinkEndKept)
+    await keep("f30-rate-limited-ends-with-its-own-stop", rateLimitedEndsWithItsOwnStop)
     if !faults.isEmpty { throw ProbeError.unexpected }
   }
 
@@ -1202,6 +1203,35 @@ private struct HomeFileProbe {
     let state = recorder.last?.items.first?.state
     try expect(
       state != .sending, "a lost link in the retry wait must not leave it sending, got \(state?.rawValue ?? "none")")
+    session.close()
+  }
+
+  /// A Mac that keeps refusing with `rateLimited` ends with its own stop, so
+  /// the screen can say to wait and try again instead of a generic refusal.
+  static func rateLimitedEndsWithItsOwnStop() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let record = try adopt(store, try makeFile(root, "slow.bin", bytes: 100))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(recorder, store: store, mac: mac)
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    session.send([record.id])
+    for _ in 0..<3 {
+      guard let offer = try await mac.readUploadAsync(timeout: 3), let frame = UploadFrame(offer),
+        frame.op == .offer
+      else { throw ProbeError.unexpected }
+      try mac.sendUpload(
+        18, ["id": frame.json?["id"] as? String ?? "", "reason": "rateLimited"])
+    }
+    guard await waitFor(5, { recorder.last?.stop == .rateLimited }) else {
+      throw ProbeFault(description: "rateLimited must end with its own stop")
+    }
     session.close()
   }
 

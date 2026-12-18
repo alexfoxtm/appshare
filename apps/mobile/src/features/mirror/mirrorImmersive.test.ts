@@ -248,23 +248,15 @@ test("a laptop hinge caps the extended picture; a book hinge does not", () => {
   });
 });
 
-test("the Duo's Fill bounds keep the rail column and a top strip", () => {
+test("the Duo's Fill bounds keep only the rail column", () => {
   const picture = { x: 0, y: 92, width: 673, height: 673 };
   const window = { width: 673, height: 841 };
-  // No rail, no strip: the whole window is glass.
-  expect(mirrorFillBounds({ picture, window, topBar: null, rail: null })).toEqual({
+  // No rail: the whole window is glass, the top strip included.
+  expect(mirrorFillBounds({ picture, window, rail: null })).toEqual({
     x: 0,
     y: 0,
     width: 673,
     height: 841,
-  });
-  // A top strip owns the top edge; the picture already starts below it.
-  const topBar = { x: 0, y: 36, width: 673, height: 52 };
-  expect(mirrorFillBounds({ picture, window, topBar, rail: null })).toEqual({
-    x: 0,
-    y: 92,
-    width: 673,
-    height: 841 - 92,
   });
   // A right rail ends the glass at its left edge.
   const rightRail = { x: 617, y: 0, width: 56, height: 841 };
@@ -272,7 +264,6 @@ test("the Duo's Fill bounds keep the rail column and a top strip", () => {
     mirrorFillBounds({
       picture: { ...picture, width: 617 },
       window,
-      topBar: null,
       rail: rightRail,
     }),
   ).toEqual({
@@ -287,7 +278,6 @@ test("the Duo's Fill bounds keep the rail column and a top strip", () => {
     mirrorFillBounds({
       picture: { ...picture, x: 56, width: 617 },
       window,
-      topBar: null,
       rail: leftRail,
     }),
   ).toEqual({
@@ -312,7 +302,6 @@ test("Fill takes the Duo glass on every unowned edge of each posture", () => {
   const barBounds = mirrorFillBounds({
     picture: barPicture,
     window: { width: 673, height: windowHeight },
-    topBar: null,
     rail: { x: 617, y: 0, width: 56, height: windowHeight },
   });
   expect(
@@ -345,12 +334,12 @@ test("Fill takes the Duo glass on every unowned edge of each posture", () => {
       bounds: mirrorFillBounds({
         picture: hingePicture,
         window: { width: 673, height: windowHeight },
-        topBar: null,
         rail: null,
       }),
     }),
   ).toEqual({ x: 0, y: 0, width: 673, height: 420 - MIRROR_HINGE_CLEARANCE });
-  // Book posture upright keeps the top strip, and reaches the glass below and beside it.
+  // Book posture upright: the top strip draws over the picture, so Fill reaches
+  // the status glass too, and the vertical hinge does not cap the bottom.
   const bookPicture = { x: 20, y: 92, width: 633, height: 700 };
   expect(
     mirrorPictureRect({
@@ -365,11 +354,10 @@ test("Fill takes the Duo glass on every unowned edge of each posture", () => {
       bounds: mirrorFillBounds({
         picture: bookPicture,
         window: { width: 673, height: windowHeight },
-        topBar: { x: 0, y: 36, width: 673, height: 52 },
         rail: null,
       }),
     }),
-  ).toEqual({ x: 0, y: 92, width: 673, height: windowHeight - 92 });
+  ).toEqual({ x: 0, y: 0, width: 673, height: windowHeight });
 });
 
 test("the hold names the bar away only while it keeps room the window lost", () => {
