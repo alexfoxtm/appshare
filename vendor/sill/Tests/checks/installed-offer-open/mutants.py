@@ -21,6 +21,10 @@ M = [
      "        }\n"
      "        return reply(text)",
      "        return reply(InstalledChooser.boundedNote(note))"),
+    # The reply bound keeps the code-point cap while it shortens for bytes (#52).
+    ("the reply bound drops the code-point cap", CHOOSER,
+     "        var text = InstalledChooser.boundedNote(note)\n",
+     "        var text = note\n"),
     # The lock judged after the launch await is the pre-await one (#22, #41).
     ("the lock snapshot after the launch await is not read", COORDINATOR,
      "            let after = self.lockGate.snapshot\n",
