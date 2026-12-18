@@ -25,6 +25,9 @@ MUTANTS = [
     ("a failed lookup loses its OSStatus", STORE,
      "        default: throw KeychainAccessError(item, status)",
      "        default: throw KeychainAccessError(item, errSecInternalError)"),
+    ("a signing error loses its OSStatus", STORE,
+     "        let status = error.flatMap { OSStatus(exactly: CFErrorGetCode($0)) } ?? errSecInternalError",
+     "        let status = errSecInternalError"),
     # Blocked and failed lookups keep their meaning.
     ("a blocked lookup needs no approval", STORE,
      "    var needsApproval: Bool { status == errSecInteractionNotAllowed || status == errSecAuthFailed }",
@@ -41,6 +44,10 @@ MUTANTS = [
             if restored != errSecSuccess { print(KeychainAccessError("keychain interaction setting", restored)) }
         }
 """, ""),
+    # The recognition key startup loads must be a real one.
+    ("a 32-byte recognition key read as damaged", STARTUP,
+     '            guard recognition.count == 32 else { throw IdentityStoreError("the recognition key is damaged") }',
+     '            guard recognition.count != 32 else { throw IdentityStoreError("the recognition key is damaged") }'),
     # A stalled read releases the main actor; the retry loads off it.
     ("a blocked read reported as needing no approval", STARTUP,
      "        return (error as? KeychainAccessError)?.needsApproval == true",
@@ -70,6 +77,18 @@ MUTANTS = [
     ("the off record's signature read one character early", IDENTITY,
      "              let signature = Base64URL.decode(String(text.dropFirst(2))), !signature.isEmpty else { return true }",
      "              let signature = Base64URL.decode(String(text.dropFirst(1))), !signature.isEmpty else { return true }"),
+    ("the off record signs something else", IDENTITY,
+     "        guard let signature = sign(offMessage(macID: macID)), !signature.isEmpty else { return nil }",
+     "        guard let signature = sign(Data()), !signature.isEmpty else { return nil }"),
+    ("the off record written as on", IDENTITY,
+     '        return Data(("0." + Base64URL.encode(signature)).utf8)',
+     '        return Data(("1." + Base64URL.encode(signature)).utf8)'),
+    ("the off record checked against something else", IDENTITY,
+     "        return !verify(offMessage(macID: macID), signature)",
+     "        return !verify(Data(), signature)"),
+    ("an off record not recognized", IDENTITY,
+     '        guard let text = String(data: data, encoding: .utf8), text.hasPrefix("0."),',
+     '        guard let text = String(data: data, encoding: .utf8), text.hasPrefix("1."),'),
     ("no record signed, so off never saved", IDENTITY,
      "        SecKeyCreateSignature(remote.privateKey, .ecdsaSignatureMessageX962SHA256, data as CFData, nil) as Data?",
      "        return nil"),
