@@ -745,5 +745,11 @@ for rule in largerRules {
     check("Larger Picture grid (\(largerSizes) layouts): \(rule.name)" + (rule.firstFailure.map { " — first failure at \($0)" } ?? ""), rule.firstFailure == nil)
 }
 
+// MARK: - The regions' labels (issue #64)
+let regionLabels = L.Region.allCases.map(\.label)
+check("every region has a label", regionLabels.allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
+check("no two regions share a label", Set(regionLabels).count == regionLabels.count)
+check("the regions' labels as pinned", regionLabels == ["Picture", "Toolbar", "Windows", "Modifier keys", "Trackpad", "Apps"])
+
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)
