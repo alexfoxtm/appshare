@@ -594,6 +594,7 @@ export function ConnectionsRouteScreen({
       )}
       {focused && pairingOpen ? (
         <PairEnvironmentSheet
+          inline={duoRail}
           onSaved={() => {
             // The Mac is already saved: show it now, so it can be opened
             // without leaving the screen or waiting for the sheet to close.

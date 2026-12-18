@@ -47,6 +47,14 @@ const harness = vi.hoisted(() => ({
   formSheet: null as null | { onDismiss?: () => void; onNativeDismiss?: () => void },
   focused: true,
   blurListeners: [] as Array<() => void>,
+  window: { width: 390, height: 844 },
+  regions: [] as Array<{
+    kind: "division" | "occlusion";
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }>,
 }));
 
 vi.hoisted(() => {
@@ -123,7 +131,7 @@ vi.mock("react-native", async () => {
   const React = await import("react");
   return {
     Platform: { OS: harness.platform, Version: 34 },
-    useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
+    useWindowDimensions: () => ({ ...harness.window, fontScale: 1 }),
     AppState: {
       get currentState() {
         return harness.appState.current;
@@ -165,10 +173,15 @@ vi.mock("react-native", async () => {
       readonly children?: ReactNode;
       readonly accessibilityLabel?: string;
       readonly style?: object;
+      readonly testID?: string;
     }) =>
       React.createElement(
         "div",
-        { "aria-label": props.accessibilityLabel, style: props.style },
+        {
+          "aria-label": props.accessibilityLabel,
+          "data-testid": props.testID,
+          style: props.style,
+        },
         props.children,
       ),
     ScrollView: (props: { readonly children?: ReactNode }) =>
@@ -218,7 +231,15 @@ vi.mock("react-native-safe-area-context", () => ({
 vi.mock("../../native/StackHeader", () => ({ nativeHeaderScrollEdgeEffects: () => undefined }));
 // Not a Duo by default: the sheet keeps Close in its header (Sheet.test covers the Duo rail).
 vi.mock("../../native/native-layout-metrics", () => ({
-  useNativeLayoutMetrics: () => (harness.hinge ? { hasHinge: true } : null),
+  useNativeLayoutMetrics: () =>
+    harness.hinge
+      ? {
+          hasHinge: true,
+          width: harness.window.width,
+          height: harness.window.height,
+          reservedRegions: harness.regions,
+        }
+      : null,
 }));
 vi.mock("../../components/ui/GlassSurface", async () => {
   const React = await import("react");
@@ -318,7 +339,7 @@ vi.mock("../../state/use-atom-command", () => ({
 
 function setup(
   onClose: () => void = () => {},
-  props: { readonly onDevicesMayHaveChanged?: () => void } = {},
+  props: { readonly onDevicesMayHaveChanged?: () => void; readonly inline?: boolean } = {},
 ) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
@@ -328,6 +349,7 @@ function setup(
     act(() =>
       root.render(
         <PairEnvironmentSheet
+          inline={props.inline}
           onClose={onClose}
           onSaved={onSaved}
           onDevicesMayHaveChanged={props.onDevicesMayHaveChanged}
@@ -387,6 +409,8 @@ afterEach(() => {
   harness.formSheet = null;
   harness.focused = true;
   harness.blurListeners.length = 0;
+  harness.window = { width: 390, height: 844 };
+  harness.regions = [];
 });
 
 it("has no text ingress and shows neutral unavailable copy when the capability is absent", async () => {
@@ -457,6 +481,49 @@ it("on the Duo the pairing sheet has one native header Close and no sheet rail",
   await act(async () => harness.formSheet?.onNativeDismiss?.());
   await act(async () => harness.formSheet?.onDismiss?.());
   expect(closed).toBe(1);
+});
+
+it("on the Duo the pairing form is one page, never a sheet across the fold", async () => {
+  if (harness.platform === "android") return;
+  harness.hinge = true;
+  harness.window = { width: 951, height: 669 };
+  harness.regions = [{ kind: "division", x: 455.5, y: 0, width: 40, height: 669 }];
+  harness.local = true;
+  harness.available = true;
+  harness.anchorTag = 42;
+  let closed = 0;
+  using page = setup(
+    () => {
+      closed += 1;
+    },
+    { inline: true },
+  );
+  // No native sheet host at all: the form is a page of the window.
+  expect(harness.formSheetOpen).toHaveLength(0);
+  const card = page.container.querySelector<HTMLElement>('[data-testid="pair-environment-card"]')!;
+  expect(card.style.left).toBe("0px");
+  expect(card.style.top).toBe("0px");
+  expect(card.style.width).toBe("455.5px");
+  expect(card.style.height).toBe("669px");
+  // The form is live in the page, and Close retires the request.
+  expect(page.text()).toContain("Pair over Wi-Fi");
+  await page.press("Close");
+  expect(closed).toBe(1);
+});
+
+it("in the laptop pose the pairing page stays in the half above the fold", async () => {
+  if (harness.platform === "android") return;
+  harness.hinge = true;
+  harness.window = { width: 669, height: 951 };
+  harness.regions = [{ kind: "division", x: 0, y: 455.5, width: 669, height: 40 }];
+  harness.local = true;
+  harness.anchorTag = 42;
+  using page = setup(undefined, { inline: true });
+  const card = page.container.querySelector<HTMLElement>('[data-testid="pair-environment-card"]')!;
+  expect(card.style.top).toBe("0px");
+  expect(card.style.width).toBe("669px");
+  // The keyboard has the lower page; nothing here reaches it.
+  expect(card.style.height).toBe("455.5px");
 });
 
 it("starts only the native local chooser on Find and retires its exact request on dismissal", async () => {
