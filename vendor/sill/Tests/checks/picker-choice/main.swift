@@ -128,8 +128,23 @@ func busyCase() {
           "busy: a share that starts while the chooser is open disables it and then frees it")
 }
 
+// refresh: the warning tells the person to Refresh, so a Refresh clears it, and a later failed
+// Share sets it again.
+func refreshCase() {
+    let mac = (try? String(contentsOfFile: "Sources/SillMenuBar/ScopedShareWindow.swift", encoding: .utf8)) ?? ""
+    var body = ""
+    if let start = mac.range(of: "private func refresh() async {"),
+       let end = mac.range(of: "private func label(for", range: start.upperBound..<mac.endIndex) {
+        body = String(mac[start.upperBound..<end.lowerBound])
+    }
+    check(body.contains("failure = nil"), "refresh: Refresh clears the failure warning")
+    check(mac.contains("failure = ScopedShareAvailability.refusal("),
+          "refresh: a later failed Share sets the warning again")
+}
+
 mainCase()
 failureCase()
 busyCase()
+refreshCase()
 if failures > 0 { exit(1) }
 print("picker choice holds for the main path, the failure path and a share that starts while the chooser is open")
