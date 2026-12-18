@@ -1868,9 +1868,10 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
   environment.posture = crease;
   await ui.rerender();
   const innerRect = expectGeometry(inner);
-  // An upright inner display keeps the horizontal strip on iOS too, so the
-  // picture spans the window. The bent Galaxy keeps it on the page past the crease.
-  expect(innerRect.width).toBe(isAndroid ? inner.width - 388 : inner.width);
+  // An upright inner display keeps the horizontal strip on iOS too, but the
+  // picture keeps one page of the fold: past the crease on the bent Galaxy,
+  // the wider side on iOS. It never spans the crease.
+  expect(innerRect.width).toBe(isAndroid ? inner.width - 388 : crease.rect.x - 8);
   expectOneLiveView();
   expect(captured.viewAttaches).toBe(1);
   expect(connectCalls).toBe(1);
@@ -2957,13 +2958,16 @@ it.skipIf(isAndroid)("fills a book-posture Duo to the glass under its top strip"
   const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
   // Upright the Duo keeps the top strip, but it draws no background, so Fill
   // reaches the status glass under it: the side safe area and the bottom band
-  // are picture too, instead of a letterbox around them.
-  expect({
+  // are picture too, instead of a letterbox around them. The fold stays out:
+  // the picture keeps its page and ends before the band.
+  const filled = {
     x: Number.parseFloat(picture.style.left || "0"),
     y: Number.parseFloat(picture.style.top || "0"),
     width: Number.parseFloat(picture.style.width || "0"),
     height: Number.parseFloat(picture.style.height || "0"),
-  }).toEqual({ x: 0, y: 0, width: 673, height: 841 });
+  };
+  expect(filled).toEqual({ x: 0, y: 0, width: 328, height: 841 });
+  expect(filled.x + filled.width).toBeLessThanOrEqual(336);
 });
 
 it.skipIf(isAndroid)("fills the 13-inch iPad's glass under the top strip", async () => {
@@ -3018,9 +3022,9 @@ it("keeps the Display card on its side of a book fold", async () => {
   expect(controls).not.toBeNull();
   expect(card).not.toBeNull();
   const controlsRect = chromeRect(controls!);
-  // The top bar in both platform grammars: no right rail upright. The Galaxy's
-  // bar keeps to the controls' page of the fold.
-  expect(controlsRect.width).toBe(isAndroid ? 328 : 673);
+  // The top bar in both platform grammars: no right rail upright, and it keeps
+  // to one page of the fold.
+  expect(controlsRect.width).toBe(328);
   expect(controlsRect.x).toBe(0);
   // The card is the surface that still respects the fold: it stays inside the
   // layout's chosen side, so the crease is never crossed.
@@ -3385,15 +3389,14 @@ it("keeps one item set in the Duo's strip in book posture", async () => {
   });
   const rail = ui.controls()!;
   const labels = [...rail.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
-  // Upright, the Duo uses the same top strip as the Galaxy grammar: help is
-  // wide enough to stay and Keyboard is the bottom-corner button, not a bar
-  // item. The input mode switch follows Display, so Trackpad is one press.
-  // The Galaxy's bar keeps to one page of the fold, too narrow for Help.
+  // Upright, the Duo uses the same top strip as the Galaxy grammar and keeps
+  // to one page of the fold, too narrow for Help; Keyboard is the bottom-corner
+  // button, not a bar item. The input mode switch follows Display, so Trackpad
+  // is one press.
   expect(labels).toEqual([
     "Disconnect",
     "Open display options",
     "Switch to Trackpad",
-    ...(isAndroid ? [] : ["Gestures and help"]),
     "More options",
   ]);
   // The Fit/Fill switch is a Scaling menu row, never a rail chip.
@@ -3429,14 +3432,14 @@ it("draws one keyboard control and keeps it reachable while the IME is open", as
     expect(keyboardButtons(duo)).toHaveLength(1);
     expect(keyboardButtons(duo)[0]!.getAttribute("aria-label")).toBe("Hide keyboard");
     if (!isAndroid) {
-      // Upright, the Duo draws the horizontal strip: the key strip owns the one
-      // Hide action, and the bar has no second Keyboard item.
+      // Upright, the Duo draws the horizontal strip: the bar keeps the one
+      // Keyboard toggle, and the strip beside the fold holds keys only.
       const bar = duo.controls()!;
       const labels = [...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
       expect(labels).toContain("Switch to Trackpad");
-      expect(labels).not.toContain("Hide keyboard");
+      expect(labels).toContain("Hide keyboard");
       const strip = duo.container.querySelector('[aria-label="Key row"]')!;
-      expect(strip.querySelector('button[aria-label="Hide keyboard"]')).not.toBeNull();
+      expect(strip.querySelector('button[aria-label="Hide keyboard"]')).toBeNull();
     }
   } finally {
     keyboard.visible = false;
@@ -3786,8 +3789,8 @@ it("keeps one control surface through the Duo posture changes", async () => {
       const rect = chromeRect(controls);
       // Upright, every posture stays in the top strip: the vertical side bar is for a
       // sideways surface with the system's side bar, not for the fold alone.
-      // The Galaxy's bar keeps to the controls' page while the fold is bent.
-      const width = isAndroid && posture !== null ? 328 : 673;
+      // While the fold is in the way the bar keeps to one page.
+      const width = posture !== null ? 328 : 673;
       expect(rect).toEqual({ x: 0, y: rect.y, width, height: rect.height });
       expect(rect.y).toBeGreaterThanOrEqual(32);
       // The overflow menu opens from wherever More options now sits, inside
@@ -4841,13 +4844,10 @@ it("lays every quality row out on a book-fold pane, on one side of the crease", 
     const x = Number.parseFloat(menu.style.left || "0");
     const width = Number.parseFloat(menu.style.width || "0");
     expect(width).toBeGreaterThan(0);
-    if (isAndroid) {
-      // The Galaxy's More sits on the controls' page: the menu stays on it.
-      expect(x + width).toBeLessThanOrEqual(328);
-    } else {
-      // The Duo menu opens left of the rail, wholly on the right screen.
-      expect(x).toBeGreaterThanOrEqual(343);
-    }
+    // The bar keeps to one page, so its menu stays on that page too, clear of
+    // the crease at 328.
+    expect(x).toBeGreaterThanOrEqual(0);
+    expect(x + width).toBeLessThanOrEqual(328);
   } finally {
     environment.posture = null;
   }

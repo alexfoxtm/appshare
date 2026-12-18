@@ -319,8 +319,10 @@ function isHorizontalLaptop(input: MirrorLayoutInput): boolean {
 
 function isBook(input: MirrorLayoutInput): boolean {
   const { hinge } = input;
-  // Book needs a real bent signal; a null iOS crease stays flat.
-  return hinge !== null && hinge.orientation === "vertical" && hinge.bent === true;
+  // An active vertical division is a book fold even when iOS reports no angle
+  // (bent null): the region is only reported while it is in the way. Only a
+  // flat report (false) keeps one picture.
+  return hinge !== null && hinge.orientation === "vertical" && hinge.bent !== false;
 }
 
 /**
