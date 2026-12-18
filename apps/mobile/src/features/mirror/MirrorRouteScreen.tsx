@@ -48,6 +48,7 @@ export function MirrorRouteScreen(props: {
   const isFocused = useIsFocused();
   const appState = useSyncExternalStore(subscribeToAppState, readAppState);
   const presence = mirrorPresence(appState, isFocused, Platform.OS);
+  const leaving = retiresMirrorOnAppState(appState, Platform.OS);
   const selection = props.route.params?.selection;
   const claimed = useRef<HomeSelection | null>(null);
   const [admitted, admit] = useState<HomeSelection | null | undefined>(undefined);
@@ -81,22 +82,32 @@ export function MirrorRouteScreen(props: {
     else navigation.navigate("Connections");
   };
 
+  /* oxlint-disable react/set-state-in-effect -- admission follows the app and route lifecycle, which only this effect observes */
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consume a live press once and retire it even during the capability read
   useLayoutEffect(() => {
-    if (
-      !selection ||
-      (claimed.current !== selection && !consumeView(selection)) ||
-      !isRouteActive()
-    ) {
-      claimed.current = null;
+    if (!selection || leaving || !isRouteActive()) {
+      // An iOS background keeps the consumed press so the return to the same
+      // route can resume it; a route that is not in front forgets it.
+      if (!leaving) claimed.current = null;
       admit(null);
       return;
     }
-    claimed.current = selection;
+    // The press was already consumed by an earlier admission: an iOS
+    // background retired the stage, and coming back resumes the same press
+    // instead of asking for another one.
+    const resuming = claimed.current === selection;
+    if (!resuming) {
+      if (!consumeView(selection)) {
+        admit(null);
+        return;
+      }
+      claimed.current = selection;
+    }
     let alive = true;
     const unsubscribe = subscribeToRouteInactive(() => {
       alive = false;
-      claimed.current = null;
+      // A navigation blur forgets the press; an iOS background keeps it.
+      if (!retiresMirrorOnAppState(AppState.currentState, Platform.OS)) claimed.current = null;
       admit(null);
     });
     void isHomeMirrorAvailable().then((supported) => {
@@ -106,7 +117,8 @@ export function MirrorRouteScreen(props: {
       alive = false;
       unsubscribe();
     };
-  }, [selection, isRouteActive, subscribeToRouteInactive]);
+  }, [selection, leaving, isRouteActive, subscribeToRouteInactive]);
+  /* oxlint-enable react/set-state-in-effect */
 
   if (!selection || admitted !== selection) {
     return (
