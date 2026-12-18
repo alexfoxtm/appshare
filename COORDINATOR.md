@@ -78,6 +78,10 @@ Alex does not sit at a gate (2026-12-17, evening). The factory decides, and ever
 5. **Release.** When the milestone's `priority:P0` and `priority:P1` issues are closed, every lane is merged, and the build is clean, publish the GitHub prerelease in the existing shape and install it on the devices. Always a prerelease.
 6. **Money stays with Alex.** A paid route, a purchase, or anything that bills him is never decided here. Follow `~/.t3/MODEL_LEDGER.md`.
 
+**Local check gate.** Follow `~/.t3/LOCAL_CHECK_GATE.md`.
+
+**Factory speed.** Follow `~/.t3/FACTORY_SPEED.md`.
+
 After round two with a material finding still open, hand the lane to Sonnet. Three review rounds is the cap. The next material finding sets `status:needs-human` and stops.
 
 ## One issue
@@ -156,7 +160,7 @@ This is an autonomous factory. Fetch the open issues, plan them, fill a lane for
 
 Before a release, stop opening lanes. Merge every finished pull request. Remove each of those worktrees only after `git status` is clean and the pull request is on `main`. Follow `~/.t3/SAFE_WORKTREE_REMOVAL.md` one tree at a time. A dirty or unmerged lane blocks the release.
 
-After the release is published and the build is installed on the Mac, the iPhone Duo, the MJ iPad, and the Galaxy Fold, delete that sprint’s worktrees, its local branches that `git branch -d` accepts, and its scratch under `~/orca/tmp/appshare-evidence` and `~/orca/tmp`. The next sprint starts from `main` with no lane checkouts.
+After the release is published and the build is installed on the Mac, the iPhone Duo, the MJ iPad, and the Galaxy Fold, delete that sprint’s worktrees, its local branches that `git branch -d` accepts, and its scratch under `~/orca/tmp/appshare-evidence`, `~/orca/tmp/appshare-checks`, and `~/orca/tmp`. The next sprint starts from `main` with no lane checkouts.
 
 Keep the primary checkout, `~/.agent-device/apple-runner`, the DuoCheck runner, shared toolchains, and anything on a keep list. Never `--force`, `rm -rf`, or `git worktree prune`.
 
