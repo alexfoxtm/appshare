@@ -250,6 +250,9 @@ vi.mock("react-native", () => {
       height: harness.height,
       fontScale: harness.fontScale,
     }),
+    Dimensions: {
+      get: () => ({ width: harness.width, height: harness.height }),
+    },
     Animated: {
       createAnimatedComponent: <T,>(component: T) => component,
       Value: class {
@@ -402,9 +405,8 @@ async function renderStage() {
     placeholder: button(label)!.querySelector('[data-symbol="macwindow"]') !== null,
   });
   /** Every picture in one row's slot, in drawing order. */
-  const pictures = (label: string) => [
-    ...button(label)!.querySelectorAll("img"),
-  ].map((image) => image.getAttribute("src"));
+  const pictures = (label: string) =>
+    [...button(label)!.querySelectorAll("img")].map((image) => image.getAttribute("src"));
   const field = () =>
     container.querySelector<HTMLInputElement>('input[aria-label="Search windows"]');
   return {
@@ -840,14 +842,14 @@ it("draws a still aspect-fit in its own row and keeps the icon under it", async 
   expect(ui.slot("Xcode, MirrorStage.tsx · 2, Minimized").placeholder).toBe(true);
   // The still is drawn aspect-fit; the icon keeps filling the slot.
   expect(
-    harness.imageRenders.filter((render) => render.uri === "still-w1").every(
-      (render) => render.contentFit === "contain",
-    ),
+    harness.imageRenders
+      .filter((render) => render.uri === "still-w1")
+      .every((render) => render.contentFit === "contain"),
   ).toBe(true);
   expect(
-    harness.imageRenders.filter((render) => render.uri === "safari.png").every(
-      (render) => render.contentFit === undefined,
-    ),
+    harness.imageRenders
+      .filter((render) => render.uri === "safari.png")
+      .every((render) => render.contentFit === undefined),
   ).toBe(true);
 });
 
@@ -959,8 +961,5 @@ it("keeps the Open an app header when the catalog comes back empty", async () =>
   expect(ui.button("Open an app")).not.toBeNull();
   expect(ui.button("Open an app")?.hasAttribute("disabled")).toBe(false);
   await ui.press("Open an app");
-  expect(harness.installedAsks).toEqual([
-    { offerId: "offer-a" },
-    { offerId: "offer-a" },
-  ]);
+  expect(harness.installedAsks).toEqual([{ offerId: "offer-a" }, { offerId: "offer-a" }]);
 });

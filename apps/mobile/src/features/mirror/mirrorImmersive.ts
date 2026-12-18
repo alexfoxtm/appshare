@@ -128,12 +128,10 @@ export function mirrorBarsAway(hold: MirrorInsetHold | null, current: MirrorInse
 }
 
 /**
- * The picture's bottom edge while the bars are away: it reaches the glass,
- * cleared only by the IME and a laptop hinge. The IME's room is the larger
- * of its accepted height and the reserved slot, so a hide that zeroes the
- * height at once stays capped until its didHide. The chrome keeps the bar's
- * room; a bar the person swipes back in draws over the picture instead of
- * shrinking it.
+ * The picture's bottom edge while the bars are away: the glass, cleared only
+ * by the IME (accepted height or reserved slot, whichever is larger) and a
+ * laptop hinge. Chrome keeps the bar's room, so a revealed bar draws over the
+ * picture instead of shrinking it.
  */
 export function mirrorPictureBottom(input: {
   readonly windowHeight: number;
@@ -147,14 +145,14 @@ export function mirrorPictureBottom(input: {
 }
 
 /**
- * The picture slot with the glass extension applied: only Fill takes it, and
- * only while the bars are away. Fit keeps its planned slot (its letterbox is
- * the picture, not the frame), and a revealed bar or a stopped share returns
- * the untouched rect. A horizontal laptop hinge caps the bottom; a book hinge
- * (vertical) never does.
+ * The Fill picture slot under away bars: bottom to the glass (capped by the
+ * IME or a laptop hinge), and the side glass too beside the top strip. A
+ * vertical bar keeps its rail column. Fit, a revealed bar or a stopped share
+ * returns the untouched rect.
  */
 export function mirrorPictureRect(input: {
   readonly picture: MirrorRect;
+  readonly windowWidth: number;
   readonly windowHeight: number;
   readonly keyboardHeight: number;
   readonly keyboardReservedHeight: number;
@@ -162,6 +160,8 @@ export function mirrorPictureRect(input: {
   readonly posture: MirrorPosture;
   readonly fill: boolean;
   readonly barsAway: boolean;
+  /** The controls are in the horizontal strip, so no rail reserves a side. */
+  readonly topStrip: boolean;
 }): MirrorRect {
   if (!input.barsAway || !input.fill) return input.picture;
   const hingeTop =
@@ -174,7 +174,16 @@ export function mirrorPictureRect(input: {
     keyboardReservedHeight: input.keyboardReservedHeight,
     hingeTop,
   });
-  return { ...input.picture, height: Math.max(0, bottom - input.picture.y) };
+  const height = Math.max(0, bottom - input.picture.y);
+  if (!input.topStrip) return { ...input.picture, height };
+  // The strip is the only chrome above the picture: nothing reserves a side
+  // column, so Fill reaches the side glass under the bar's own inset.
+  return {
+    x: 0,
+    y: input.picture.y,
+    width: Math.max(0, input.windowWidth),
+    height,
+  };
 }
 
 /** The native metrics to lay out with: the held report while the bar is away. */

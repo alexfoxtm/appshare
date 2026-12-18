@@ -522,6 +522,9 @@ vi.mock("react-native", () => {
       ...environment.window,
       fontScale: environment.fontScale,
     }),
+    Dimensions: {
+      get: () => ({ ...environment.window }),
+    },
     Pressable: ({
       accessibilityActions,
       accessibilityHint,
@@ -2808,6 +2811,39 @@ it("fills the Duo inner display beside the right rail", async () => {
     expect(pictureRect.x + pictureRect.width).toBeLessThanOrEqual(controlsRect.x);
   }
   expect(overlaps(pictureRect, controlsRect)).toBe(false);
+});
+
+it.skipIf(isAndroid)("fills the 13-inch iPad's glass under the top strip", async () => {
+  // Issue 81's acceptance: landscape iPad, Fill on, the strip showing. The
+  // picture runs from the strip's bottom to the bottom edge of the glass,
+  // so the Mac's Dock touches it and the menu bar shows under the strip.
+  const window = { width: 1366, height: 1024 };
+  const insets = { top: 24, bottom: 20, left: 0, right: 0 };
+  await using ui = await openPopover({ window, insets, isPad: true });
+  await showPicture(ui);
+  const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
+  expect({
+    x: Number.parseFloat(picture.style.left || "0"),
+    y: Number.parseFloat(picture.style.top || "0"),
+    width: Number.parseFloat(picture.style.width || "0"),
+    height: Number.parseFloat(picture.style.height || "0"),
+  }).toEqual({ x: 0, y: 84, width: 1366, height: 1024 - 84 });
+});
+
+it.skipIf(isAndroid)("fills the side glass beside the top strip", async () => {
+  // A landscape iPhone has horizontal safe insets. Fill beside the horizontal
+  // strip takes them too, so no black column sits beside the Mac picture.
+  const window = { width: 844, height: 390 };
+  const insets = { top: 0, bottom: 21, left: 47, right: 47 };
+  await using ui = await openPopover({ window, insets, isPad: false });
+  await showPicture(ui);
+  const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
+  expect({
+    x: Number.parseFloat(picture.style.left || "0"),
+    y: Number.parseFloat(picture.style.top || "0"),
+    width: Number.parseFloat(picture.style.width || "0"),
+    height: Number.parseFloat(picture.style.height || "0"),
+  }).toEqual({ x: 0, y: 60, width: 844, height: 390 - 60 });
 });
 
 it("keeps the Display card on its side of a book fold", async () => {
