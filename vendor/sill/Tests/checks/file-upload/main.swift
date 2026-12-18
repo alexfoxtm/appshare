@@ -193,6 +193,32 @@ func checkDisconnectedHandoff(_ root: URL, socket: NWConnection) throws {
     print("PASS already-backgrounded scene disconnect removed its staged batch, rejected handoffs until attachment and preserved the successor")
 }
 
+/// A disposable FAT32 volume mounted under `root`, or nil when this machine cannot mount one.
+/// FAT32 (like exFAT) gives an empty file a sentinel inode that becomes its cluster id once bytes
+/// are written, which APFS never does.
+func mountedFAT(_ root: URL) -> (path: String, detach: () -> Void)? {
+    let fm = FileManager.default
+    let mount = root.appendingPathComponent("fat-volume")
+    func tool(_ launch: String, _ arguments: [String]) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: launch)
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+    guard (try? fm.createDirectory(at: mount, withIntermediateDirectories: false)) != nil,
+          tool("/usr/bin/hdiutil", ["create", "-size", "3g", "-type", "SPARSE", "-fs", "MS-DOS",
+                                    "-volname", "AppShareCheck", "-quiet", "-o", root.appendingPathComponent("fat").path]),
+          let image = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil))?
+              .first(where: { $0.lastPathComponent.hasSuffix(".sparseimage") }),
+          tool("/usr/bin/hdiutil", ["attach", "-nobrowse", "-quiet", "-mountpoint", mount.path, image.path])
+    else { return nil }
+    return (mount.path, { _ = tool("/usr/bin/hdiutil", ["detach", "-quiet", mount.path]) })
+}
+
 @MainActor
 func run() async throws {
     // HostFileStore accepts a folder only when its path is the kernel path. URL
@@ -475,6 +501,152 @@ func run() async throws {
     let link = root.appendingPathComponent("link")
     try fm.createSymbolicLink(at: link, withDestinationURL: dest)
     require(!HostFileStore.validate(link.path) && !HostFileStore.validate("/Applications"), "destination validation")
+    // The folder check tries a real rename: a folder that cannot take a file is refused when chosen.
+    let frozen = root.appendingPathComponent("frozen")
+    try fm.createDirectory(at: frozen, withIntermediateDirectories: false)
+    require(HostFileStore.validate(frozen.path), "a writable folder failed validation")
+    require(chflags(frozen.path, UInt32(UF_IMMUTABLE)) == 0, "could not freeze the fixture folder")
+    require(!HostFileStore.validate(frozen.path), "a folder that cannot take a file passed validation")
+    require(chflags(frozen.path, 0) == 0, "could not thaw the fixture folder")
+    // exFAT and FAT32 have no RENAME_EXCL. The save claims the name with an exclusive create and
+    // writes the bytes into it: cleaned name, a numbered second file, and an existing file never
+    // replaced.
+    let exfat = root.appendingPathComponent("exfat-like")
+    try fm.createDirectory(at: exfat, withIntermediateDirectories: false)
+    func save(in folder: URL, _ fileName: String, _ bytes: Data,
+              _ placing: ((HostFileStore.Placement, () -> Int32) -> Int32)? = nil) throws -> String {
+        let exfatOffer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: fileName,
+                                           size: UInt64(bytes.count), sha256: digest(bytes))
+        let exfatStore = try HostFileStore(folder: folder.path, offer: exfatOffer)
+        try exfatStore.write(.init(id: exfatOffer.id, offset: 0, data: bytes))
+        try exfatStore.verify()
+        return try exfatStore.commit(placing: placing ?? { placement, operation in
+            // Every exclusive rename is refused, as on these volumes; the claim and the write go through.
+            placement == .exclusive ? ENOTSUP : operation()
+        }).savedName
+    }
+    let exfatPayload = Data(repeating: 0x5A, count: 64)
+    let exfatFirst = try save(in: exfat, "taken.txt", exfatPayload)
+    require(exfatFirst == "taken.txt", "a volume without RENAME_EXCL did not save under the cleaned name")
+    let exfatKept = try Data(contentsOf: exfat.appendingPathComponent("taken.txt"))
+    require(exfatKept == exfatPayload, "the saved bytes changed")
+    let exfatSecond = try save(in: exfat, "taken.txt", Data([1, 2, 3]))
+    require(exfatSecond == "taken (2).txt", "a second file with the same name was not numbered")
+    let exfatStillKept = try Data(contentsOf: exfat.appendingPathComponent("taken.txt"))
+    require(exfatStillKept == exfatPayload, "a volume without RENAME_EXCL replaced an existing file")
+    let exfatNumbered = try Data(contentsOf: exfat.appendingPathComponent("taken (2).txt"))
+    require(exfatNumbered == Data([1, 2, 3]), "the numbered file has the wrong bytes")
+    // The copy is bounded: a save larger than one piece makes several placement steps, with the
+    // destination growing between them, so no lock is held across the whole copy.
+    let longPayload = Data(repeating: 0x31, count: (1 << 20) + 4096)
+    var fillSizes = [Int]()
+    let longName = try save(in: exfat, "long.bin", longPayload) { placement, operation in
+        if placement == .fill {
+            fillSizes.append((try? fm.attributesOfItem(atPath: exfat.appendingPathComponent("long.bin").path)[.size] as? Int) ?? 0)
+        }
+        return placement == .exclusive ? ENOTSUP : operation()
+    }
+    let longSaved = try Data(contentsOf: exfat.appendingPathComponent(longName))
+    require(longName == "long.bin" && longSaved == longPayload, "a bounded copy changed the saved bytes")
+    require(fillSizes.first == 0 && fillSizes.dropFirst().contains { $0 > 0 && $0 < longPayload.count },
+            "the copy was not split across placement steps: \(fillSizes)")
+    // A file that takes the claimed name before the bytes are written stays intact: the save is
+    // reported under the next name, never over the newcomer.
+    let newcomer = Data("someone else's file".utf8)
+    let arriving = Data(repeating: 0x42, count: 48)
+    let swapOffer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "swap.bin",
+                                      size: UInt64(arriving.count), sha256: digest(arriving))
+    let swapStore = try HostFileStore(folder: exfat.path, offer: swapOffer)
+    try swapStore.write(.init(id: swapOffer.id, offset: 0, data: arriving))
+    try swapStore.verify()
+    let swapPath = exfat.appendingPathComponent("swap.bin")
+    var swapped = false
+    let swapSaved = try swapStore.commit { placement, operation in
+        if placement == .exclusive { return ENOTSUP }
+        if placement == .fill && !swapped {
+            swapped = true
+            // The claim exists, and another process replaces it before the received bytes land.
+            try! fm.removeItem(at: swapPath)
+            try! newcomer.write(to: swapPath)
+        }
+        return operation()
+    }.savedName
+    let swapKept = try Data(contentsOf: swapPath)
+    let swapReceived = try Data(contentsOf: exfat.appendingPathComponent("swap (2).bin"))
+    require(swapSaved == "swap (2).bin", "a swapped claimed name was reported as saved")
+    require(swapKept == newcomer, "a file that took the claimed name was replaced")
+    require(swapReceived == arriving, "the received bytes were lost instead of saved under the next name")
+    // Cleaning up a cancelled claim unlinks only while the name is still ours: a newcomer that
+    // took it in that window is never removed.
+    let cancelledOffer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "cancelled.bin",
+                                            size: UInt64(arriving.count), sha256: digest(arriving))
+    let cancelledStore = try HostFileStore(folder: exfat.path, offer: cancelledOffer)
+    try cancelledStore.write(.init(id: cancelledOffer.id, offset: 0, data: arriving))
+    try cancelledStore.verify()
+    let cancelledPath = exfat.appendingPathComponent("cancelled.bin")
+    var cancelledSave = false
+    do {
+        _ = try cancelledStore.commit { placement, operation in
+            if placement == .exclusive { return ENOTSUP }
+            if placement == .claim {
+                // The claim exists, then another process replaces it before the cancel lands.
+                _ = operation()
+                try! fm.removeItem(at: cancelledPath)
+                try! newcomer.write(to: cancelledPath)
+                return nil
+            }
+            return operation()
+        }
+    } catch { cancelledSave = true }
+    let cancelledKept = try Data(contentsOf: cancelledPath)
+    require(cancelledSave, "a cancelled claim reported a save")
+    require(cancelledKept == newcomer, "a cancelled claim removed a name that was no longer its own")
+    print("PASS a volume without RENAME_EXCL saves, numbers a second file, keeps an incumbent, copies in bounded steps, and never replaces or removes a name swapped in after the claim")
+    // A real FAT volume gives an empty file a sentinel inode that becomes the cluster id once
+    // bytes are written, exactly as exFAT does: a save there must not call its own file a collision.
+    if let fat = mountedFAT(root) {
+        defer { fat.detach() }
+        let fatPayload = Data(repeating: 0x6B, count: 4096)
+        let fatName = try save(in: URL(fileURLWithPath: fat.path), "fat.txt", fatPayload) { _, operation in operation() }
+        let fatSaved = try Data(contentsOf: URL(fileURLWithPath: fat.path).appendingPathComponent(fatName))
+        require(fatName == "fat.txt" && fatSaved == fatPayload, "a real volume with a changing inode did not save")
+        print("PASS a real FAT volume's sentinel inode becomes its cluster id and the save still lands under its name")
+        // A file that took the name after the empty-name check is never replaced, and the file
+        // moved aside is recovered in the folder instead of being stranded in staging.
+        let fatFolder = URL(fileURLWithPath: fat.path)
+        let staged = fatFolder.appendingPathComponent(HostFileStore.staging)
+        let raceOffer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "raced.txt", size: 4, sha256: digest(Data([1, 2, 3, 4])))
+        let raceStore = try HostFileStore(folder: fat.path, offer: raceOffer)
+        let aside = UUID().uuidString.lowercased() + ".remove"
+        let movedBytes = Data("moved aside".utf8), incumbent = Data("took the name".utf8)
+        try movedBytes.write(to: staged.appendingPathComponent(aside))
+        let raced = fatFolder.appendingPathComponent("raced.txt")
+        try incumbent.write(to: raced)
+        raceStore.restore(aside, to: "raced.txt")
+        let racedBytes = try Data(contentsOf: raced)
+        let recovered = try fm.contentsOfDirectory(atPath: fat.path).filter { $0.hasPrefix("raced.txt (recovered") }
+        let recoveredBytes = recovered.count == 1 ? try Data(contentsOf: fatFolder.appendingPathComponent(recovered[0])) : Data()
+        require(racedBytes == incumbent, "restore replaced the file that took the name")
+        require(!fm.fileExists(atPath: staged.appendingPathComponent(aside).path), "restore left the moved file in staging")
+        require(recovered.count == 1 && recoveredBytes == movedBytes, "restore did not recover the moved file in the folder")
+        print("PASS a real FAT volume never replaces a name taken during restore and recovers the moved file into the folder")
+        // Renaming an empty file on this volume changes its inode too: a cancelled save that wrote
+        // no bytes must still remove its own empty file instead of restoring it at the cleaned name.
+        let emptyOffer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "empty-cancel.bin", size: 0, sha256: FileTransfer.emptySHA256)
+        let emptyStore = try HostFileStore(folder: fat.path, offer: emptyOffer)
+        var emptyCancelled = false
+        do {
+            _ = try emptyStore.commit { placement, operation in
+                if placement == .claim { _ = operation(); return nil }
+                return operation()
+            }
+        } catch { emptyCancelled = true }
+        require(emptyCancelled, "a cancelled empty claim reported a save")
+        let emptyLeftovers = try fm.contentsOfDirectory(atPath: fat.path).filter { $0.hasPrefix("empty-cancel.bin") }
+        require(emptyLeftovers.isEmpty, "a cancelled empty claim left its empty file: \(emptyLeftovers)")
+    } else {
+        print("SKIP a real FAT volume could not be mounted here")
+    }
     // AppShare makes its own default folder again when it is gone, but never a folder the person chose.
     let defaultParent = root.appendingPathComponent("Downloads")
     try fm.createDirectory(at: defaultParent, withIntermediateDirectories: true)

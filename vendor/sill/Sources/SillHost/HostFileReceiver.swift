@@ -37,6 +37,7 @@ final class HostFileReceiver {
         let connection: NWConnection
         let lock: LockGate.Snapshot
         let foreground: UploadForeground
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
         var authorized: @MainActor () -> Bool = { false }
         var writing = false
         var timer: DispatchWorkItem?
@@ -136,6 +137,7 @@ final class HostFileReceiver {
         }
         guard let t = active, connection == nil || ObjectIdentifier(t.connection) == connection,
               foreground == nil || t.foreground.stamp == foreground else { return }
+        t.cancelled.withLock { $0 = true }
         active = nil
         t.timer?.cancel()
         server.replyUpload(.cancel(.init(id: t.store.offer.id, reason: reason)), to: t.connection, grant: t.grant, lock: t.lock, foreground: t.foreground)
@@ -195,39 +197,68 @@ final class HostFileReceiver {
     private func write(_ chunk: FileTransfer.Chunk?, to t: Transfer, done: @escaping () -> Void) {
         t.writing = true
         let store = t.store
-        io.async { [self] in
+        io.async { [weak self] in
             let result = Result { () -> UInt64 in
                 if let chunk { try store.write(chunk) }
                 if store.written == store.offer.size { try store.verify() }
                 return store.written
             }
-            DispatchQueue.main.async { [weak self] in
-                defer { done() }
-                guard let self, self.active === t else { return }
-                t.writing = false
+            DispatchQueue.main.async {
+                guard let self, self.active === t else { done(); return }
                 guard t.foreground.current, t.authorized(), t.connection.state == .ready, self.gate.snapshot == t.lock else {
-                    self.interrupt(reason: "cancelled"); return
+                    self.interrupt(reason: "cancelled"); done(); return
                 }
                 do {
                     let received = try result.get()
-                    if received == store.offer.size {
-                        let receipt = try store.commit { rename in
-                            // Main owns the destination. The server holds the upload authority,
-                            // lock epoch and foreground only for the exclusive rename.
-                            return self.server.whileUploadAuthorized(t.grant, for: ObjectIdentifier(t.connection), at: t.lock) {
-                                t.foreground.whileCurrent(rename)
-                            } ?? nil
-                        }
-                        self.active = nil
-                        self.status = .saved(t.token, URL(fileURLWithPath: receipt.savedFolder).appendingPathComponent(receipt.savedName))
-                        t.timer?.cancel()
-                        self.server.replyUpload(.complete(receipt), to: t.connection, grant: t.grant, lock: t.lock, foreground: t.foreground)
-                    } else {
+                    guard received == store.offer.size else {
+                        t.writing = false
                         self.status = .receiving(t.token, name: store.offer.name, received: received, size: store.offer.size)
                         self.deadline(t)
                         self.server.replyUpload(.ack(.init(id: store.offer.id, received: received)), to: t.connection, grant: t.grant, lock: t.lock, foreground: t.foreground, remaining: store.offer.size - received)
+                        done()
+                        return
                     }
-                } catch { self.interrupt(reason: (error as? HostFileStore.Failure)?.rawValue ?? "cantSave") }
+                    self.place(t, done: done)
+                } catch {
+                    t.writing = false
+                    self.interrupt(reason: (error as? HostFileStore.Failure)?.rawValue ?? "cantSave")
+                    done()
+                }
+            }
+        }
+    }
+
+    /// Places the verified bytes away from the main thread, so a large copy never beachballs it.
+    /// Each bounded step re-checks the upload authority, lock epoch and foreground through
+    /// `HostFileStore.commit`, which holds those locks only around that step.
+    private func place(_ t: Transfer, done: @escaping () -> Void) {
+        // Every byte is here: a local copy is not device inactivity, so the quiet-device deadline
+        // must not cancel a large save while it is placed.
+        t.timer?.cancel()
+        let server = self.server
+        let store = t.store
+        io.async { [weak self] in
+            let placed = Result {
+                try store.commit { _, placement in
+                    guard !t.cancelled.withLock({ $0 }) else { return nil }
+                    return server.whileUploadAuthorized(t.grant, for: ObjectIdentifier(t.connection), at: t.lock) {
+                        t.foreground.whileCurrent(placement)
+                    } ?? nil
+                }
+            }
+            DispatchQueue.main.async {
+                defer { done() }
+                guard let self, self.active === t else { return }
+                t.writing = false
+                switch placed {
+                case .success(let receipt):
+                    self.active = nil
+                    self.status = .saved(t.token, URL(fileURLWithPath: receipt.savedFolder).appendingPathComponent(receipt.savedName))
+                    t.timer?.cancel()
+                    self.server.replyUpload(.complete(receipt), to: t.connection, grant: t.grant, lock: t.lock, foreground: t.foreground)
+                case .failure(let error):
+                    self.interrupt(reason: (error as? HostFileStore.Failure)?.rawValue ?? "cantSave")
+                }
             }
         }
     }

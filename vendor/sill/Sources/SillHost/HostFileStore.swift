@@ -49,10 +49,28 @@ final class HostFileStore {
         return dir
     }
 
-    /// Whether `path` can take a file. `defaultPath` is the folder AppShare may make again: its
-    /// own default outside the checks.
+    /// Whether this Mac can put a file in the folder: a probe is created and renamed there, then
+    /// removed. A volume without RENAME_EXCL still passes, because `commit` falls back to claiming
+    /// the name; one that cannot take a file at all fails here, when the folder is chosen,
+    /// rather than after a whole transfer.
+    private static func placesFile(_ dir: FileHandle) -> Bool {
+        let name = ".AppShare Probe " + UUID().uuidString
+        let moved = name + ".moved"
+        let fd = openat(dir.fileDescriptor, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return false }
+        close(fd)
+        guard renameat(dir.fileDescriptor, name, dir.fileDescriptor, moved) == 0 else {
+            unlinkat(dir.fileDescriptor, name, 0)
+            return false
+        }
+        unlinkat(dir.fileDescriptor, moved, 0)
+        return true
+    }
+
+    /// Whether `path` can take a file. `defaultPath` is the folder AppShare may make again.
     static func validate(_ path: String, defaultPath: String = HostFileStore.defaultPath) -> Bool {
-        (try? directory(path, defaultPath: defaultPath)) != nil
+        guard let dir = try? directory(path, defaultPath: defaultPath) else { return false }
+        return placesFile(dir)
     }
 
     init(folder: String, offer: FileTransfer.Offer) throws {
@@ -88,19 +106,124 @@ final class HostFileStore {
         written += UInt64(chunk.data.count)
     }
 
-    func verify() throws {
-        guard written == offer.size, hash.finalize().map({ String(format: "%02x", $0) }).joined() == offer.sha256 else { throw Failure.hashMismatch }
-        let fd = file.fileDescriptor
+    /// The download's marks and final mode, on the descriptor that keeps the bytes.
+    private func mark(_ fd: Int32) throws {
         let quarantine = Data("0081;\(String(Int(Date().timeIntervalSince1970), radix: 16));AppShare;\(UUID().uuidString)".utf8)
         let origin = try PropertyListSerialization.data(fromPropertyList: ["Received through AppShare"], format: .binary, options: 0)
         for (key, data) in [("com.apple.quarantine", quarantine), ("com.apple.metadata:kMDItemWhereFroms", origin)] {
             guard data.withUnsafeBytes({ fsetxattr(fd, key, $0.baseAddress, $0.count, 0, 0) }) == 0 else { throw Failure.cantSave }
         }
-        guard fchmod(fd, 0o644) == 0, fsync(fd) == 0 else { throw Failure.cantSave }
+        guard fchmod(fd, 0o644) == 0 else { throw Failure.cantSave }
+    }
+
+    private func finish(_ fd: Int32) throws {
+        try mark(fd)
+        guard fsync(fd) == 0 else { throw Failure.cantSave }
+    }
+
+    func verify() throws {
+        guard written == offer.size, hash.finalize().map({ String(format: "%02x", $0) }).joined() == offer.sha256 else { throw Failure.hashMismatch }
+        try finish(file.fileDescriptor)
+    }
+
+    /// The steps a placement takes: the exclusive rename; on a volume that refuses it, claiming a
+    /// name with an exclusive create; and writing the verified bytes into that claimed name.
+    enum Placement { case exclusive, claim, fill }
+
+    /// The exclusive rename, which never replaces a name but which exFAT and FAT32 refuse.
+    private func renameExclusive(_ name: String) -> Int32 {
+        renameatx_np(staging.fileDescriptor, temporary, directory.fileDescriptor, name, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+    }
+
+    /// Claims a name on a volume without RENAME_EXCL: an exclusive create that an existing file
+    /// refuses with EEXIST. The descriptor is kept open until the bytes are written into it, so the
+    /// name is never renamed over. Returns the descriptor, or -errno.
+    private func claim(_ name: String) -> Int32 {
+        let fd = openat(directory.fileDescriptor, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        return fd >= 0 ? fd : -errno
+    }
+
+    /// Whether `name` still names the file open at `fd`. Both are read after the copy: exFAT and
+    /// FAT32 give an empty file a sentinel inode that becomes its cluster id once bytes land, so
+    /// an identity read before the copy would call the file just written a collision.
+    private func confirm(_ name: String, _ fd: Int32) -> Int32 {
+        var mine = stat(), current = stat()
+        guard fstat(fd, &mine) == 0 else { return errno }
+        guard fstatat(directory.fileDescriptor, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
+              current.st_dev == mine.st_dev, current.st_ino == mine.st_ino else { return EEXIST }
+        return 0
+    }
+
+    /// Writes the verified bytes into the claimed name in bounded pieces, then confirms the name
+    /// still refers to that file. Each piece is placed only while `placing` still authorizes it, so
+    /// a long save never holds those locks throughout. A name taken during the write is left intact
+    /// and reported as EEXIST, so the caller tries the next name; the received bytes are never
+    /// reported saved over it. nil means the placement was cancelled.
+    private func fill(_ name: String, _ fd: Int32, placing: (Placement, () -> Int32) -> Int32?) -> Int32? {
+        guard lseek(file.fileDescriptor, 0, SEEK_SET) >= 0, lseek(fd, 0, SEEK_SET) >= 0 else { return errno }
+        var remaining = offer.size
+        var buffer = [UInt8](repeating: 0, count: 1 << 20)
+        while remaining > 0 {
+            guard let allowed = placing(.fill, { 0 }) else { removeIfOurs(name, fd); return nil }
+            guard allowed == 0 else { removeIfOurs(name, fd); return allowed }
+            let count = Int(min(UInt64(buffer.count), remaining))
+            var got = 0
+            while got < count {
+                let read = buffer.withUnsafeMutableBytes { Darwin.read(file.fileDescriptor, $0.baseAddress! + got, count - got) }
+                if read < 0 { if errno == EINTR { continue }; let failure = errno; removeIfOurs(name, fd); return failure }
+                if read == 0 { removeIfOurs(name, fd); return EIO }
+                got += read
+            }
+            var put = 0
+            while put < count {
+                let wrote = buffer.withUnsafeBytes { Darwin.write(fd, $0.baseAddress! + put, count - put) }
+                if wrote < 0 { if errno == EINTR { continue }; let failure = errno; removeIfOurs(name, fd); return failure }
+                put += wrote
+            }
+            remaining -= UInt64(count)
+        }
+        guard let marked = placing(.fill, { (try? self.mark(fd)).map { 0 } ?? EIO }) else { removeIfOurs(name, fd); return nil }
+        guard marked == 0 else { removeIfOurs(name, fd); return marked }
+        guard fsync(fd) == 0 else { let failure = errno; removeIfOurs(name, fd); return failure }
+        guard let confirmed = placing(.fill, { self.confirm(name, fd) }) else { removeIfOurs(name, fd); return nil }
+        return confirmed
+    }
+
+    /// Unlinks `name` only while it still names the file open at `fd`. The name is taken with an
+    /// atomic rename first, so a file created after any check can never be unlinked: whatever the
+    /// name held at that instant is what gets verified, and one that is not ours is put back.
+    private func removeIfOurs(_ name: String, _ fd: Int32) {
+        let aside = UUID().uuidString.lowercased() + ".remove"
+        guard renameat(directory.fileDescriptor, name, staging.fileDescriptor, aside) == 0 else { return }
+        var mine = stat(), current = stat()
+        guard fstat(fd, &mine) == 0,
+              fstatat(staging.fileDescriptor, aside, &current, AT_SYMLINK_NOFOLLOW) == 0,
+              current.st_dev == mine.st_dev, current.st_ino == mine.st_ino else {
+            restore(aside, to: name)
+            return
+        }
+        unlinkat(staging.fileDescriptor, aside, 0)
+    }
+
+    /// Puts a file taken from `name` back without ever replacing what now holds that name. Where
+    /// the volume has an exclusive rename, it goes back under its own name; otherwise (exFAT,
+    /// FAT32) or when the name was taken again, it gets a unique recovered name in the folder, so
+    /// it is neither lost nor left behind in staging.
+    func restore(_ aside: String, to name: String) {
+        if renameatx_np(staging.fileDescriptor, aside, directory.fileDescriptor, name, UInt32(RENAME_EXCL)) == 0 { return }
+        let suffix = " (recovered " + UUID().uuidString.lowercased() + ")"
+        var head = "", used = 0
+        for character in name {
+            let bytes = String(character).utf8.count
+            if used + bytes + suffix.utf8.count > UploadNames.maxBytes { break }
+            head.append(character); used += bytes
+        }
+        let recovered = UploadNames.clean(head + suffix)
+        _ = renameat(staging.fileDescriptor, aside, directory.fileDescriptor, recovered)
     }
 
     /// Called only by the current consent/connection owner, after verification. Never replaces a name.
-    func commit(placing: (_ rename: () -> Int32) -> Int32?) throws -> UploadWire.Receipt {
+    func commit(placing: (_ placement: Placement, _ operation: () -> Int32) -> Int32?) throws -> UploadWire.Receipt {
         var source = stat(), named = stat()
         guard Self.path(of: directory.fileDescriptor) == folder,
               Self.path(of: staging.fileDescriptor) == folder + "/" + Self.staging,
@@ -112,9 +235,25 @@ final class HostFileStore {
             guard error == nil else { return false }
             let receipt = UploadWire.Receipt(id: offer.id, savedFolder: folder, savedName: name)
             guard UploadWire.Frame.complete(receipt).encoded() != nil else { error = .cantSave; return false }
-            guard let result = placing({
-                renameatx_np(staging.fileDescriptor, temporary, directory.fileDescriptor, name, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
-            }) else { error = .cancelled; return false }
+            guard let first = placing(.exclusive, { self.renameExclusive(name) }) else { error = .cancelled; return false }
+            var result = first
+            if result == ENOTSUP || result == EOPNOTSUPP {
+                // The volume has no exclusive rename (exFAT, FAT32): claim the name, then fill it.
+                var claimed: Int32 = -1
+                guard let claim = placing(.claim, { claimed = self.claim(name); return claimed < 0 ? -claimed : 0 }) else {
+                    if claimed >= 0 { self.removeIfOurs(name, claimed); close(claimed) }
+                    error = .cancelled
+                    return false
+                }
+                if claim == 0 {
+                    let filled = self.fill(name, claimed, placing: placing)
+                    close(claimed)
+                    guard let filled else { error = .cancelled; return false }
+                    result = filled
+                } else {
+                    result = claim
+                }
+            }
             if result == 0 { return false }
             if result == EEXIST { return true }
             error = .cantSave
