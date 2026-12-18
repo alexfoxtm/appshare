@@ -105,6 +105,7 @@ private struct ScopedSharePicker: View {
 
     private func refresh() async {
         working = true
+        failed = false
         // A live ScreenCaptureKit check, so a false preflight alone does not hide windows macOS serves.
         let checked = await coordinator.scopedWindowsCheckingAccess()
         readiness = checked.readiness
