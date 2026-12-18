@@ -252,6 +252,7 @@ struct PairingOverlay: View {
                 codeFocused = false
                 typed.toggle()
             }
+            .disabled(working)
         }
         cancelButton
     }

@@ -98,6 +98,7 @@ if part:
         elif ".rowFrame()" not in part[send:end]:
             failures.append("Send File to Mac… does not use rowFrame()")
 
+
 if failures:
     for failure in failures:
         print(f"FAIL settings-column: {failure}")

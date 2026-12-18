@@ -440,6 +440,7 @@ struct StreamScreen: View {
 
     var body: some View {
         streamBody
+            .accessibilityHidden(while: approvalShown)
             .confirmationDialog("Which \(client.macDockCopies?.name ?? "app")?",
                                 isPresented: windowCopyChooserPresented, titleVisibility: .visible) {
                 if let pending = client.macDockCopies, pending.choosesWindow {
@@ -451,14 +452,25 @@ struct StreamScreen: View {
             }
             .onAppear { client.approvalPresenterAppeared() }
             .onDisappear { client.approvalPresenterDisappeared() }
+            .onChange(of: approvalShown) { wasShown, shown in
+                // VoiceOver returns to the stream when the approval closes, not to a dismissed sheet.
+                if wasShown, !shown { AccessibilityNotification.ScreenChanged().post() }
+            }
             .overlay {
                 if client.approvalPresenterCount > 0, let request = client.phoneApproval {
                     ZStack {
                         Color.black.opacity(0.45).ignoresSafeArea()
+                            .accessibilityHidden(true)
                         ApprovalSheet(comparison: request.comparison, onApprove: { client.approvePhone(request) },
                                       onDecline: { client.declinePhone(request) })
                             .padding(AppShareDesign.Space.lg)
+                            .approvalPage()
                     }
+                    // VoiceOver stays inside until Approve or Use Mac Password; its escape gesture declines.
+                    .accessibilityElement(children: .contain)
+                    .accessibilityAddTraits(.isModal)
+                    .accessibilityAction(.escape) { client.declinePhone(request) }
+                    .background(EscapeKey(action: { client.declinePhone(request) }))
                 }
             }
             .onChange(of: outsideDockTaps) { _, _ in windowTappedOutsideDock() }
@@ -696,7 +708,7 @@ struct StreamScreen: View {
                 .ignoresSafeArea(showsInlinePicker ? [] : .keyboard)
                 .opacity(client.macTerminal == nil ? 1 : 0)
                 .allowsHitTesting(!overlayShown && !tourOwnsInput && !settingsOpen && client.macTerminal == nil)
-                .accessibilityHidden(while: settingsOpen || client.macTerminal != nil || tourOwnsInput)
+                .accessibilityHidden(while: settingsOpen || client.macTerminal != nil || tourOwnsInput || approvalShown)
                 // The pointer sprite follows the layout: the trackpad's arrow shows only in the
                 // laptop layout, and a rotation re-renders it at once; the Mac's arrow stays. Full screen
                 // has no trackpad, so none of its arrow either.
@@ -1514,6 +1526,9 @@ struct StreamScreen: View {
 
     /// Pair This iPad…, or an outside link waiting for its confirmation.
     private var overlayShown: Bool { pairingOverlay || client.pendingLink != nil }
+
+    /// StreamScreen's approval overlay is up: it covers the session until Approve or Use Mac Password.
+    private var approvalShown: Bool { client.approvalPresenterCount > 0 && client.phoneApproval != nil }
 
     /// A Mac slider's native adjustment (kind 219), at the foot of the picture on the Duo's page that keeps it off the
     /// fold. Nothing is here, so nothing takes a touch, unless one is open.
