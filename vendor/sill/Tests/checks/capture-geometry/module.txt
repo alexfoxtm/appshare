@@ -1,0 +1,3 @@
+# The pure host policy and the wire contract it speaks.
+Sources/StreamProtocol/CaptureGeometry.swift
+Sources/SillHost/CaptureGeometryPolicy.swift

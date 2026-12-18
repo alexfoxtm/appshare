@@ -928,6 +928,12 @@ public struct WindowList: Codable {
     /// fields to. Set after the initializer, as `pinch`.
     public var pointerTilt: Int?
 
+    /// 1 when this host sends kind 224 (`CaptureGeometry`) to this connection, because its hello said
+    /// `captureGeometry` 1: the shared window's canvas, W inside it and its companions, each with a
+    /// generation a device stamps its taps by (issue #340). Absent from a host that does not, which a
+    /// device reads as no geometry.
+    public var captureGeometry: Int?
+
     public init(macName: String, windows: [WindowInfo], active: StreamSource, launchID: String? = nil,
                 hostVersion: String? = nil, protocol: Int? = nil, gestures: Int? = nil, clipboard: Int? = nil,
                 pencil: Int? = nil) {

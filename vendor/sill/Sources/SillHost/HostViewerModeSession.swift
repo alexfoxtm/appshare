@@ -75,6 +75,7 @@ final class HostViewerModeSession: @unchecked Sendable {
             && hello.screenSignInAccount == nil && hello.screenSignInDisplay == nil
             && hello.screenSignInHandoff == nil && hello.screenSignInFeedback == nil
             && hello.fileReceive == nil && hello.fileSend == nil && hello.uploadGrantBinding == nil
+            && hello.captureGeometry == nil
             && hello.virtualDesktop == nil && hello.macTerminal == nil && hello.macTerminalResume == nil
             && hello.macTerminalPersistence == nil && hello.approval == nil
     }
