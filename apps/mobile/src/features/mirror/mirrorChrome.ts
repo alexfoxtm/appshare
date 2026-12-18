@@ -181,13 +181,54 @@ function clampNonNegative(value: number): number {
 }
 
 /**
- * The crease divides the picture, as deriveMirrorLayout decides it: a book fold only with a real
- * bend (iOS reports none, so its null stays flat), a laptop fold whenever the stage passes it,
- * which is only while it is bent or split.
+ * The crease divides the picture. The system reports a reserved region only
+ * while it is active, so a reported fold is in the way even when iOS gives no
+ * angle (`bent: null`); `false` is the one report that says flat. A horizontal
+ * fold is also passed only while the stage splits it or the fold is bent.
  */
 function creaseDivides(hinge: MirrorHinge | null): hinge is MirrorHinge {
-  if (hinge === null || hinge.bent === false) return false;
-  return hinge.orientation === "horizontal" || hinge.bent === true;
+  return hinge !== null && hinge.bent !== false;
+}
+
+/**
+ * The page a rect keeps beside a vertical fold: the wider side, clear of the
+ * band. A rect that does not meet the band is already one page and unchanged.
+ */
+function pageBesideVerticalFold(rect: MirrorRect, hinge: MirrorHinge | null): MirrorRect {
+  if (hinge === null || hinge.orientation !== "vertical" || !creaseDivides(hinge)) return rect;
+  const creaseLeft = hinge.rect.x - HINGE_CLEARANCE;
+  const creaseRight = hinge.rect.x + hinge.rect.width + HINGE_CLEARANCE;
+  const left: MirrorRect = {
+    x: rect.x,
+    y: rect.y,
+    width: clampNonNegative(Math.min(rect.x + rect.width, creaseLeft) - rect.x),
+    height: rect.height,
+  };
+  const rightStart = Math.max(rect.x, creaseRight);
+  const right: MirrorRect = {
+    x: rightStart,
+    y: rect.y,
+    width: clampNonNegative(rect.x + rect.width - rightStart),
+    height: rect.height,
+  };
+  return right.width > left.width ? right : left;
+}
+
+/** Moves every rect of a chrome plan into window space from its page's origin. */
+function offsetMirrorChrome(chrome: MirrorChrome, dx: number, dy: number): MirrorChrome {
+  const shift = (rect: MirrorRect | null): MirrorRect | null =>
+    rect === null ? null : { ...rect, x: rect.x + dx, y: rect.y + dy };
+  return {
+    ...chrome,
+    topBar: shift(chrome.topBar),
+    bottomBand: shift(chrome.bottomBand) ?? chrome.bottomBand,
+    keyboardButton: shift(chrome.keyboardButton),
+    clipboardButton: shift(chrome.clipboardButton),
+    keysStrip: shift(chrome.keysStrip),
+    sideBar: shift(chrome.sideBar),
+    sideBarItems: shift(chrome.sideBarItems),
+    content: shift(chrome.content) ?? chrome.content,
+  };
 }
 
 /** The spec's device classes: Android is always the Galaxy chrome. */
@@ -363,9 +404,9 @@ export function mirrorTopBarRow(options: {
 
 /**
  * The reserved bands and the picture slot: top bar, bottom reservation (IME
- * row, keys strip or corner band), tabletop hinge, then the rest. The Duo
- * reserves only the right rail and the key strip, so the picture fills
- * everything else across the crease.
+ * row, keys strip or corner band), the active fold, then the rest. On the Duo
+ * the system bar keeps its column and the picture keeps one page of the fold;
+ * a flat or absent fold leaves the whole window.
  */
 export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const { window: size, safeArea: safe, hinge } = input;
@@ -496,6 +537,28 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   if (android && hinge !== null && hinge.bent === true) {
     const fold = deriveGalaxyFoldChrome(input, hinge, w, h);
     if (fold !== null) return fold;
+  }
+
+  // A vertical fold splits the window into two pages. Lay the whole grammar
+  // out in one of them (the wider side) instead of drawing the bar or the
+  // picture across the band, then move the plan back into window space. This
+  // is the same layout in every posture, only the page changes.
+  const foldPage = pageBesideVerticalFold({ x: 0, y: 0, width: w, height: h }, hinge);
+  if (foldPage.x > 0 || foldPage.width < w) {
+    const page = deriveMirrorChrome({
+      ...input,
+      // The fold's page is still the same Duo; only its width changed.
+      duo: device === "duo" || input.duo === true,
+      window: { width: foldPage.width, height: h },
+      safeArea: {
+        top: safe.top,
+        bottom: safe.bottom,
+        left: clampNonNegative(safe.left - foldPage.x),
+        right: clampNonNegative(safe.right - (w - foldPage.x - foldPage.width)),
+      },
+      hinge: null,
+    });
+    return offsetMirrorChrome(page, foldPage.x, 0);
   }
 
   const iphone = device === "iphone";
