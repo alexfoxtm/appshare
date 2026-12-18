@@ -64,7 +64,10 @@ export function MirrorRouteScreen(props: {
       });
       // Android's `background` is a pause (split screen, pop-up, the shade).
       // The Activity stop is the real leave, and the native module reports it.
-      const stopped = getAppShareMirror().addListener("onActivityStopped", retire);
+      const stopped =
+        Platform.OS === "android"
+          ? getAppShareMirror().addListener("onActivityStopped", retire)
+          : undefined;
       return () => {
         unsubscribe();
         subscription.remove();
