@@ -487,10 +487,92 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
 const CHOOSER_HEADER_GAP = 12;
 
 /**
+ * The shortest fold page the chooser still draws on instead of a sliver: under
+ * this, a keyboard-crowded lower page gives way to the upper one.
+ */
+export const CHOOSER_PAGE_MIN = 160;
+
+/**
+ * The page of an active fold the window chooser draws on, in window space.
+ * The chooser is one scrolling list, so it takes one page, never both: the
+ * roomier side of a book fold (a tie keeps the left page), or the lower page
+ * of a laptop fold while it stays usable above the keyboard, else the upper
+ * one. With no active band the whole slot stays available.
+ */
+export function deriveChooserPage(input: {
+  readonly window: { readonly width: number; readonly height: number };
+  readonly slot: MirrorRect;
+  readonly hinge: MirrorHinge | null;
+  readonly keyboardHeight?: number;
+  /** The Duo rail, so a book page on its side never wins on width alone. */
+  readonly rail?: MirrorRect | null;
+}): MirrorRect {
+  const { slot, hinge } = input;
+  if (hinge === null || hinge.bent === false) return slot;
+  const slotRight = slot.x + slot.width;
+  const slotBottom = slot.y + slot.height;
+  const creaseLeft = hinge.rect.x - HINGE_CLEARANCE;
+  const creaseRight = hinge.rect.x + hinge.rect.width + HINGE_CLEARANCE;
+
+  if (hinge.orientation === "vertical" && creaseLeft < slotRight && slot.x < creaseRight) {
+    const left: MirrorRect = {
+      x: slot.x,
+      y: slot.y,
+      width: Math.max(0, Math.min(slotRight, creaseLeft) - slot.x),
+      height: slot.height,
+    };
+    const right: MirrorRect = {
+      x: Math.max(slot.x, creaseRight),
+      y: slot.y,
+      width: Math.max(0, slotRight - Math.max(slot.x, creaseRight)),
+      height: slot.height,
+    };
+    // The rail sits on one page: the other keeps the full column for content.
+    const rail = input.rail ?? null;
+    const usable = (page: MirrorRect) => {
+      if (rail === null) return page.width;
+      const shared = Math.max(
+        0,
+        Math.min(page.x + page.width, rail.x + rail.width) - Math.max(page.x, rail.x),
+      );
+      return Math.max(0, page.width - shared);
+    };
+    return usable(right) > usable(left) ? right : left;
+  }
+
+  const creaseTop = hinge.rect.y - HINGE_CLEARANCE;
+  const creaseBottom = hinge.rect.y + hinge.rect.height + HINGE_CLEARANCE;
+  if (hinge.orientation === "horizontal" && creaseTop < slotBottom && slot.y < creaseBottom) {
+    const upper: MirrorRect = {
+      x: slot.x,
+      y: slot.y,
+      width: slot.width,
+      height: Math.max(0, Math.min(slotBottom, creaseTop) - slot.y),
+    };
+    const lower: MirrorRect = {
+      x: slot.x,
+      y: Math.max(slot.y, creaseBottom),
+      width: slot.width,
+      height: Math.max(0, slotBottom - Math.max(slot.y, creaseBottom)),
+    };
+    const keyboardTop =
+      (input.keyboardHeight ?? 0) > 0
+        ? Math.max(0, input.window.height - (input.keyboardHeight ?? 0))
+        : input.window.height;
+    const lowerUsable = Math.max(0, Math.min(lower.y + lower.height, keyboardTop) - lower.y);
+    if (lower.height > 0 && lowerUsable >= CHOOSER_PAGE_MIN) return lower;
+    if (upper.height > 0) return upper;
+  }
+  return slot;
+}
+
+/**
  * The window chooser covers the picture slot, and that slot is the whole
  * window while the Duo toolbar floats or Android draws its overlay grammar.
  * Its header still has to clear the chrome drawn above it, so the safe edges
- * resolve against the slot and the top bar or right rail push it inward.
+ * resolve against the slot and the top bar or right rail push it inward. An
+ * active fold narrows it to one page, so no card, app row or switch lands on
+ * the band.
  */
 export function deriveChooserPadding(input: {
   readonly window: { readonly width: number; readonly height: number };
@@ -499,6 +581,9 @@ export function deriveChooserPadding(input: {
   readonly topBar: MirrorRect | null;
   readonly rail: MirrorRect | null;
   readonly bottom: number;
+  /** The active fold, when the slot spans it. */
+  readonly hinge?: MirrorHinge | null;
+  readonly keyboardHeight?: number;
 }): MirrorInsets {
   const { slot, safeArea: safe } = input;
   const slotRight = slot.x + slot.width;
@@ -514,15 +599,26 @@ export function deriveChooserPadding(input: {
     rail === null
       ? 0
       : Math.max(0, Math.min(slotRight, rail.x + rail.width) - Math.max(slot.x, rail.x));
+  // One page of an active fold: the list keeps off the band on every side,
+  // and the header row follows the same page as the cards.
+  const page = deriveChooserPage({
+    window: input.window,
+    slot,
+    hinge: input.hinge ?? null,
+    keyboardHeight: input.keyboardHeight ?? 0,
+    rail,
+  });
+  const slotBottom = slot.y + slot.height;
   return {
     top: Math.max(
       CHOOSER_HEADER_GAP,
       baseTop,
+      page.y - slot.y,
       topBar === null ? 0 : topBar.y + topBar.height + CHOOSER_HEADER_GAP - slot.y,
     ),
-    right: Math.max(baseRight, railOverlap),
-    bottom: input.bottom,
-    left: baseLeft,
+    right: Math.max(baseRight, railOverlap, slotRight - (page.x + page.width)),
+    bottom: Math.max(input.bottom, slotBottom - (page.y + page.height)),
+    left: Math.max(baseLeft, page.x - slot.x),
   };
 }
 

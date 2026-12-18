@@ -2426,8 +2426,10 @@ export function MirrorStage(props: {
                 layout.capsule.mode === "floating"
                   ? layout.capsule.bottom + MIRROR_CAPSULE_HEIGHT + 12
                   : 12,
+              hinge,
+              keyboardHeight,
             })}
-            width={width}
+            width={pageRect.width}
             fontScale={fontScale}
             onChoose={(choiceId) => void session.chooseWindow(choiceId)}
             onCancel={session.cancelWindow}

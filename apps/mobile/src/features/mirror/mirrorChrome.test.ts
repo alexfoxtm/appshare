@@ -1289,3 +1289,87 @@ test("a left rail reserves only its overlap, so the window list keeps its width"
   expect(listWidth).toBe(chrome.content.width - 32);
   expect(listWidth).toBeGreaterThan(332);
 });
+
+test("the window chooser stays on one page of an active Duo fold", () => {
+  const window = { width: 951, height: 669 };
+  const safeArea = { top: 0, bottom: 34, left: 16, right: 16 };
+  const slot: MirrorRect = {
+    x: safeArea.left,
+    y: 0,
+    width: window.width - safeArea.left - safeArea.right,
+    height: window.height - safeArea.bottom,
+  };
+  // The issue's book pose: the active band is x 455.5–495.5.
+  const book: MirrorHinge = {
+    ...verticalHinge(455.5, window.height),
+    rect: { x: 455.5, y: 0, width: 40, height: window.height },
+  };
+  const padding = deriveChooserPadding({
+    window,
+    safeArea,
+    slot,
+    topBar: null,
+    rail: null,
+    bottom: 0,
+    hinge: book,
+  });
+  // The list is confined to the left page, the tie-breaker with no rail. Every
+  // card and the header row fit in the list's width, which ends before the band.
+  const pageRight = book.rect.x - 8;
+  const listWidth = slot.width - padding.left - padding.right - 32;
+  const listRight = slot.x + padding.left + 16 + listWidth;
+  expect(listRight).toBeLessThanOrEqual(pageRight);
+  const band: MirrorRect = {
+    x: pageRight,
+    y: 0,
+    width: book.rect.width + 16,
+    height: window.height,
+  };
+  expect(overlap({ x: slot.x + padding.left + 16, y: 0, width: listWidth, height: 48 }, band)).toBe(
+    false,
+  );
+
+  // Laptop pose over a slot that spans the fold: the grid goes to the lower
+  // page, and to the upper one once the keyboard crowds it.
+  const laptopSlot: MirrorRect = { x: 0, y: 0, width: window.width, height: window.height };
+  const laptop: MirrorHinge = {
+    ...horizontalHinge(455.5, window.width),
+    rect: { x: 0, y: 455.5, width: window.width, height: 40 },
+  };
+  const roomy = deriveChooserPadding({
+    window,
+    safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+    slot: laptopSlot,
+    topBar: null,
+    rail: null,
+    bottom: 0,
+    hinge: laptop,
+    keyboardHeight: 0,
+  });
+  expect(roomy.top).toBeGreaterThanOrEqual(laptop.rect.y + laptop.rect.height + 8);
+  const crowded = deriveChooserPadding({
+    window,
+    safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+    slot: laptopSlot,
+    topBar: null,
+    rail: null,
+    bottom: 0,
+    hinge: laptop,
+    keyboardHeight: 400,
+  });
+  expect(crowded.bottom).toBeGreaterThanOrEqual(laptopSlot.height - (laptop.rect.y - 8));
+
+  // Open flat (an inactive band) and the closed cover keep the full width.
+  const flat = deriveChooserPadding({
+    window,
+    safeArea,
+    slot,
+    topBar: null,
+    rail: null,
+    bottom: 0,
+    hinge: { ...book, bent: false },
+  });
+  expect(flat).toEqual(
+    deriveChooserPadding({ window, safeArea, slot, topBar: null, rail: null, bottom: 0 }),
+  );
+});
