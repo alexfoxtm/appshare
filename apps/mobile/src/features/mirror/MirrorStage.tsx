@@ -157,7 +157,14 @@ import { FoldFadeView, useFoldTransition } from "./useFoldTransition";
 import { useMirrorPosture } from "./useMirrorPosture";
 import { useMirrorZoomAccess } from "./mirrorZoomAccess.ts";
 import { MirrorSystemBar } from "./MirrorSystemBar";
+import { MirrorCropMap } from "./MirrorCropMap";
 import { MirrorUpdate, useMirrorUpdate } from "./MirrorUpdate";
+import {
+  cropMapSize,
+  cropHiddenEdges,
+  deriveCropMapRect,
+  isPictureCropped,
+} from "./mirrorCropGeometry.ts";
 import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
 import { useMirrorKeepAwake } from "./mirrorKeepAwake";
@@ -167,6 +174,9 @@ import { useMirrorImmersiveStatusBar, useMirrorInsetHold } from "./useMirrorImme
 
 /** How long a claimed IME hide gets to move the observed geometry. */
 const MIRROR_MENU_IME_RECOVERY_MS = 500;
+
+/** The Mac's virtual display that takes this device's shape. */
+const MATCH_DISPLAY_ID = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
 /** One item of the system's vertical bar, for anchoring a card beside it. */
 const BAR_SLOT = 44;
 
@@ -767,7 +777,8 @@ export function MirrorStage(props: {
     ? deriveMirrorChrome({ ...chromeInput, tucked: true })
     : reservedChrome;
   // The system bar folds items into its own overflow; it never drops Help.
-  const helpButtonVisible = railChrome.vertical || railChrome.topBarHelp;
+  // The Duo's system bar draws Help no more: it belongs in More there.
+  const helpButtonVisible = railChrome.vertical ? false : railChrome.topBarHelp;
   const inputButtonVisible = railChrome.topBarInput;
   /**
    * Drop the IME through the live grant, resolving with the failure line when
@@ -1142,18 +1153,25 @@ export function MirrorStage(props: {
     keys: keysOpen,
   });
   // While the bars are away Fill reaches the glass, cleared only by the IME
-  // or a laptop hinge; Fit keeps its planned slot. On the Duo Fill also takes
-  // the side and top glass the chrome does not own: only the rail keeps its
-  // column, and the top strip draws over the picture.
+  // or a laptop hinge; Fit keeps its planned slot. The Duo's system bar floats
+  // over the picture, so nothing reserves its column: Fill takes the whole
+  // window under it, and the top strip draws over the picture elsewhere.
   const fillBoundsFor = (chrome: typeof railChrome, picture: MirrorRect) =>
-    chrome.vertical || chrome.device === "duo"
+    chrome.vertical
       ? mirrorFillBounds({
           picture,
           window: { width, height },
-          rail: chrome.sideBar,
+          rail: null,
           hinge: pictureHinge,
         })
-      : (chrome.fold?.glass ?? undefined);
+      : chrome.device === "duo"
+        ? mirrorFillBounds({
+            picture,
+            window: { width, height },
+            rail: chrome.sideBar,
+            hinge: pictureHinge,
+          })
+        : (chrome.fold?.glass ?? undefined);
   const pageRect =
     mountPicture && MirrorView
       ? overlayGalaxy
@@ -1189,6 +1207,9 @@ export function MirrorStage(props: {
     { width, height },
     {
       overlay: overlayGalaxyAt({ ime: false, keyboard: 0, keys: false }),
+      // The Duo's bar floats over the picture, so Match takes the whole window
+      // and its display takes the Duo's aspect with no bands and no crop.
+      floating: restChrome.vertical,
     },
   );
   const matchSize = matchRequestSize(
@@ -1212,6 +1233,52 @@ export function MirrorStage(props: {
   // Menus and dialogs leave it hidden, so the bar never blinks over a live picture.
   useMirrorImmersiveStatusBar(barsHidden);
   const controlsColumn = railChrome.vertical;
+  // A crop with no way to see the rest is the defect this hint answers:
+  // the map names what is off screen and the drag that reaches it.
+  const cropMapRect =
+    showPicture &&
+    !chromeTucked &&
+    !waitingForWindow &&
+    !dropdownOpen &&
+    zoom.visible !== null &&
+    isPictureCropped(zoom.visible)
+      ? deriveCropMapRect({
+          picture: pictureRect,
+          size: cropMapSize(zoom.picture ?? { width: 16, height: 10 }),
+          hinge,
+          avoid: trackpadDeck !== null ? [trackpadDeck] : [],
+        })
+      : null;
+  // What Fill hides, for the sheet: the live viewport decides the edges, so a
+  // taller Mac reads top and bottom instead, and the sentence keeps the exact
+  // crop factor (1.25 never rounds to 1.3).
+  const crop =
+    zoom.mode === "fill" && zoom.visible !== null && isPictureCropped(zoom.visible)
+      ? {
+          scale: zoom.scale,
+          edges: cropHiddenEdges(zoom.visible),
+          dragPans:
+            Platform.OS === "ios" &&
+            (inputModeControlState?.mode ?? "directTouch") === "directTouch",
+        }
+      : null;
+  // Match is the one mode that fills the Duo with no crop and no bands: offer
+  // it only when the Mac's shape is far enough from the stage's (over 10%).
+  const matchDisplay =
+    session.sources.screen.displays.find((display) => display.id === MATCH_DISPLAY_ID) ?? null;
+  const stageAspect = height > 0 ? width / height : 1;
+  const pictureAspect =
+    zoom.picture !== null && zoom.picture.height > 0
+      ? zoom.picture.width / zoom.picture.height
+      : stageAspect;
+  const matchOffered =
+    matchDisplay !== null &&
+    Math.max(stageAspect, pictureAspect) / Math.min(stageAspect, pictureAspect) > 1.1 &&
+    (session.share?.phase !== "sharing" || session.share.target !== "window") &&
+    (session.share?.phase !== "sharing" || session.share.displayId !== MATCH_DISPLAY_ID) &&
+    session.control.phase === "active" &&
+    !session.acting &&
+    !session.disconnecting;
 
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
   // A fold page holds the controls: tucking would hand the crease to the picture.
@@ -2079,6 +2146,29 @@ export function MirrorStage(props: {
     void zoom.run(mode);
   };
 
+  /**
+   * The sheet's Match row does what the display list's entry does: share the
+   * Mac's virtual display that takes this device's shape. The token captured
+   * now fences the answer, so a closed menu cannot surface it.
+   */
+  const matchDevice = () => {
+    if (!matchOffered || matchDisplay === null) return;
+    const token = session.captureToken();
+    setNotice(null);
+    setOverflowOpen(false);
+    void session
+      .selectDisplay(
+        matchDisplay.id,
+        matchDisplay.name,
+        () => props.isRouteActive() && sameToken(sessionRef.current.captureToken(), token),
+      )
+      .then((result) => {
+        if (result && !result.ok && session.isCurrentShareResult(result)) {
+          setNotice(result.message);
+        }
+      });
+  };
+
   return (
     <View
       collapsable={false}
@@ -2089,14 +2179,13 @@ export function MirrorStage(props: {
       {Platform.OS === "ios" ? (
         <MirrorSystemBar
           shown={showChrome && railChrome.vertical}
+          inert={overflowOpen || helpOpen}
           displayDisabled={displayDisabled}
           onOpenDisplay={onOpenDisplay}
           onDisconnect={disconnectFromExit}
-          onHelp={() => openHelp("help")}
           onOverflow={openOverflow}
           keyboard={railKeyboard}
           inputMode={inputModeControl ?? null}
-          microphone={microphone}
         />
       ) : null}
       {/* Screen-reader order: controls first, then the picture. */}
@@ -2186,6 +2275,14 @@ export function MirrorStage(props: {
             />
           ) : null}
 
+          {cropMapRect !== null && zoom.visible !== null ? (
+            <MirrorCropMap
+              rect={cropMapRect}
+              visible={zoom.visible}
+              inputMode={inputModeControlState?.mode ?? "directTouch"}
+            />
+          ) : null}
+
           {railChrome.keysStrip !== null && !textSelecting && !chooserSearching ? (
             <MirrorRegion region="modifierKeys">
               <MirrorKeyStrip
@@ -2224,7 +2321,7 @@ export function MirrorStage(props: {
         {overflowOpen ? (
           <>
             {/* Sighted taps dismiss one level; Back pops the same way. */}
-            <MirrorDismissLayer testID="mirror-menu-scrim" onDismiss={dismissOverflow} />
+            <MirrorDismissLayer testID="mirror-menu-scrim" dim onDismiss={dismissOverflow} />
             <MirrorOverflowMenu
               rect={overflowRect}
               fontScale={fontScale}
@@ -2257,11 +2354,13 @@ export function MirrorStage(props: {
                 fillDisabled: !zoom.fillAvailable,
                 enabled: zoom.available,
                 onSelect: selectZoomMode,
+                crop,
                 onReset:
                   zoom.mode === "fit" && zoom.fitAvailable && zoom.scale > 1
                     ? () => void zoom.run("fit")
                     : undefined,
               }}
+              match={matchOffered ? { onPress: matchDevice } : null}
               quality={{
                 settings: session.quality.settings,
                 busy: session.quality.busy,

@@ -445,9 +445,10 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const verticalBarEdge = input.metrics?.verticalBarEdge ?? "none";
 
   if (!android && mirrorBarPlacement({ verticalBarEdge }) === "verticalBar") {
-    // The system's bar stands on this edge and its column is part of the stage's own safe
-    // area, so each side is inset on its own and the picture runs up to the bar. A frame
-    // whose bounds are not this window is stale and is ignored.
+    // The system's bar floats over the picture with its own glass: its column is
+    // never reserved, so the picture runs to the window edge under it. Every other
+    // edge keeps its own inset, one side at a time. A frame whose bounds are not
+    // this window is stale and is ignored.
     const stageSafe =
       input.metrics !== null &&
       input.metrics !== undefined &&
@@ -463,18 +464,22 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       verticalBarEdge === "left"
         ? { x: 0, y: 0, width: left, height: h }
         : { x: right, y: 0, width: w - right, height: h };
-    let contentLeft = left;
-    let contentRight = right;
+    // The picture's span: under the bar on its side, inset on the other.
+    let pictureLeft = verticalBarEdge === "left" ? 0 : left;
+    let pictureRight = verticalBarEdge === "right" ? w : right;
     // A bent book fold divides the window: the picture keeps to the wider pane, clear of it.
     // Flat open, or a crease with no reported bend, one picture spans it.
     if (creaseDivides(hinge) && hinge.orientation === "vertical") {
       const foldLeft = hinge.rect.x - HINGE_CLEARANCE;
       const foldRight = hinge.rect.x + hinge.rect.width + HINGE_CLEARANCE;
-      if (foldRight > contentLeft && foldLeft < contentRight) {
-        if (contentRight - foldRight >= foldLeft - contentLeft) contentLeft = foldRight;
-        else contentRight = foldLeft;
+      if (foldRight > pictureLeft && foldLeft < pictureRight) {
+        if (pictureRight - foldRight >= foldLeft - pictureLeft) pictureLeft = foldRight;
+        else pictureRight = foldLeft;
       }
     }
+    // The key row is a control, not the picture: it still stops at the bar.
+    const contentLeft = Math.max(left, pictureLeft);
+    const contentRight = Math.min(right, pictureRight);
     // A horizontal crease is the laptop posture: the picture keeps to the upper pane. The
     // stage passes that hinge only while the split is on or the crease is bent.
     const hingeTop =
@@ -505,6 +510,11 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       keysStrip = { x: contentLeft, y: stripY, width: stripWidth, height: keyStripHeight };
       contentBottom = Math.min(contentBottom, stripY - CHROME_GAP);
     }
+    // One inset on both ends of the free axis (the deeper one) centres the
+    // stream, so a Fit picture keeps equal bands. Hung from the top inset it
+    // sits high whenever the floor inset is the deeper one (the Duo's home
+    // indicator against its status area).
+    const contentTop = Math.min(contentBottom, Math.max(top, bottom));
     return {
       device,
       vertical: true,
@@ -524,10 +534,10 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
         height: Math.max(0, h - top - bottom),
       },
       content: {
-        x: contentLeft,
-        y: top,
-        width: Math.max(0, contentRight - contentLeft),
-        height: Math.max(0, contentBottom - top),
+        x: pictureLeft,
+        y: contentTop,
+        width: Math.max(0, pictureRight - pictureLeft),
+        height: Math.max(0, contentBottom - contentTop),
       },
       topBarScoped: false,
       fold: null,

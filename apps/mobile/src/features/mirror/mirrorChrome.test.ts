@@ -177,7 +177,7 @@ describe("reserved bands and picture slot", () => {
     }
   });
 
-  test("Duo landscape: the system bar's column is its own safe inset, picture up to it", () => {
+  test("Duo landscape: the system bar floats, the picture runs under it to the edge", () => {
     const window = { width: 1350, height: 900 };
     const safeArea = { top: 32, bottom: 20, left: 0, right: 56 };
     const at = (bent: boolean | null) =>
@@ -200,14 +200,45 @@ describe("reserved bands and picture slot", () => {
     const flat = at(false);
     expect(flat.sideBar).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
     expect(flat.sideBarItems).toEqual({ x: 1294, y: 32, width: 56, height: 848 });
-    expect(flat.content).toEqual({ x: 0, y: 32, width: 1294, height: 848 });
+    expect(flat.content).toEqual({ x: 0, y: 32, width: 1350, height: 848 });
     // iOS reports the active band with no angle: it still divides, and the
     // picture keeps the wider page on the far side of the bar.
     for (const bent of [true, null]) {
       const chrome = at(bent);
-      expect(chrome.content, `bent ${bent}`).toEqual({ x: 0, y: 32, width: 663, height: 848 });
-      expect(overlap(chrome.content, chrome.sideBar!), `bent ${bent}`).toBe(false);
+      expect(chrome.content, `bent ${bent}`).toEqual({ x: 687, y: 32, width: 663, height: 848 });
+      // The bar floats over the picture; the crease is what the picture avoids.
+      expect(chrome.content.x, `bent ${bent}`).toBeGreaterThanOrEqual(671 + 8);
     }
+  });
+
+  test("Duo landscape: the stream centres between the insets, deeper one on both ends", () => {
+    const window = { width: 951, height: 669 };
+    // The real Duo's inner display in landscape: no status area above, the home
+    // indicator below, and the system bar's column on the right.
+    const safeArea = { top: 0, bottom: 34, left: 0, right: 84 };
+    const chrome = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        window,
+        safeArea,
+        duo: true,
+        hinge: null,
+        metrics: {
+          ...window,
+          safeArea,
+          hasHinge: true,
+          horizontalSizeClass: "regular",
+          verticalBarEdge: "right",
+        },
+      }),
+    );
+    // One inset on both ends, so the slot's centre is the window's: a Fit picture
+    // inside it has the same black band above and below, never a top offset.
+    expect(chrome.content.y).toBe(34);
+    expect(chrome.content.y + chrome.content.height).toBe(669 - 34);
+    expect(chrome.content.y + chrome.content.height / 2).toBe(669 / 2);
+    // The bar's own lane still starts at the true safe top.
+    expect(chrome.sideBarItems?.y).toBe(0);
   });
 
   test("Duo upright with a vertical crease: the strip until the system reports its bar", () => {
@@ -241,7 +272,7 @@ describe("reserved bands and picture slot", () => {
     const bar = at("right");
     expect(bar.vertical).toBe(true);
     expect(bar.sideBar).toEqual({ x: 844, y: 0, width: 56, height: 1350 });
-    expect(bar.content).toEqual({ x: 0, y: 32, width: 438, height: 1298 });
+    expect(bar.content).toEqual({ x: 462, y: 32, width: 438, height: 1298 });
   });
 
   test("Duo landscape, horizontal crease at 420: split picture stops above it, merged spans", () => {
@@ -268,13 +299,13 @@ describe("reserved bands and picture slot", () => {
     );
     expect(split.device).toBe("duo");
     expect(split.vertical).toBe(true);
-    expect(split.content).toEqual({ x: 0, y: 24, width: 844, height: 388 });
+    expect(split.content).toEqual({ x: 0, y: 24, width: 900, height: 388 });
     expect(split.content.y + split.content.height).toBe(420 - 8);
     // Split off (no hinge passed): one picture spans the fold to the safe floor.
     const merged = deriveMirrorChrome(
       base({ platform: "ios", duo: true, window, safeArea, hinge: null, metrics }),
     );
-    expect(merged.content).toEqual({ x: 0, y: 24, width: 844, height: 796 });
+    expect(merged.content).toEqual({ x: 0, y: 24, width: 900, height: 796 });
     expect(merged.content.y + merged.content.height).toBe(840 - 20);
   });
 

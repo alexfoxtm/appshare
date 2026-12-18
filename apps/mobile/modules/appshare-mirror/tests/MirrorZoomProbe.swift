@@ -29,13 +29,14 @@ private struct MirrorZoomProbe {
     aFitToFillRunDrawsTheGrowingRectangle()
     aCancelledFillMapsTheTouchThroughTheDrawnRect()
     oneStepCommandsPlanNoFrames()
+    aBaseChangeAppliesInOneStep()
     theViewCancelsOnACommandOrTouch()
     aResizeLandsOnTheCommandTarget()
     print(
       "PASS mirror zoom animation: under 300 ms, at least four 60 Hz frames, "
         + "exact target, anchor held both ways, Fill drawn frame by frame, "
         + "one step when motion is off, cancelled by a command or touch, "
-        + "landed on target by a resize")
+        + "landed on target by a resize, a base change applied whole")
   }
 
   // MARK: - Expectations
@@ -302,6 +303,24 @@ private struct MirrorZoomProbe {
   }
 
   // MARK: - The view wiring (source audit)
+
+  /// Leaving Fill for Fit is a mode change: it applies whole, so the resize the
+  /// switch causes can never strand the drawing between the bases (Fit at 1.4x).
+  private static func aBaseChangeAppliesInOneStep() {
+    expect(
+      !MirrorZoomAnimation.animates(animated: true, baseChanged: true),
+      "a base change must apply in one step")
+    expect(
+      MirrorZoomAnimation.animates(animated: true, baseChanged: false),
+      "a same-base command still animates")
+    expect(
+      !MirrorZoomAnimation.animates(animated: false, baseChanged: false),
+      "an explicit false still applies once")
+    let view = source("ios/AppShareMirrorView.swift")
+    expect(
+      body(view, "func fit(").contains("baseChanged"),
+      "fit() must know whether it leaves another base")
+  }
 
   private static func moduleRoot() -> URL {
     URL(fileURLWithPath: #filePath)

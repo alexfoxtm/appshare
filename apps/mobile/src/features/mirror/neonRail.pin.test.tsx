@@ -54,6 +54,18 @@ vi.mock("react-native", () => ({
     timing: press.timing,
   },
   Easing: { out: (easing: unknown) => easing, quad: "quad" },
+  Switch: (props: {
+    value?: boolean;
+    onValueChange?: (value: boolean) => void;
+    accessibilityLabel?: string;
+  }) => (
+    <button
+      role="switch"
+      aria-checked={props.value}
+      aria-label={props.accessibilityLabel}
+      onClick={() => props.onValueChange?.(!props.value)}
+    />
+  ),
   AccessibilityInfo: {
     isReduceMotionEnabled: async () => false,
     addEventListener: () => ({ remove: () => {} }),
@@ -173,19 +185,27 @@ vi.mock("../../components/ui/RowPressable", () => ({
 
 /** The system bar's items are UIKit bar buttons; here each one draws as a labelled button. */
 vi.mock("../../components/ui/Toolbar", () => ({
-  Toolbar: Object.assign((props: { readonly children?: ReactNode }) => <>{props.children}</>, {
-    Button: (props: {
-      readonly accessibilityLabel: string;
-      readonly disabled?: boolean;
-      readonly onPress?: () => void;
-    }) => (
-      <button
-        aria-label={props.accessibilityLabel}
-        disabled={props.disabled}
-        onClick={props.onPress}
-      />
+  Toolbar: Object.assign(
+    (props: { readonly children?: ReactNode; readonly placement?: string }) => (
+      <div data-placement={props.placement}>{props.children}</div>
     ),
-  }),
+    {
+      Button: (props: {
+        readonly accessibilityLabel: string;
+        readonly disabled?: boolean;
+        readonly onPress?: () => void;
+      }) => (
+        <button
+          aria-label={props.accessibilityLabel}
+          disabled={props.disabled}
+          onClick={props.onPress}
+        />
+      ),
+      Spacer: (props: { readonly flexible?: boolean }) => (
+        <span data-spacer={props.flexible ? "flexible" : "fixed"} />
+      ),
+    },
+  ),
 }));
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
 
@@ -246,13 +266,7 @@ test("the rail keeps its exact item set and order per device grammar", async () 
     {
       grammar: "system side bar",
       node: (
-        <MirrorSystemBar
-          {...railActions}
-          shown
-          microphone={null}
-          keyboard={fullKeyboard}
-          inputMode={fullInputMode}
-        />
+        <MirrorSystemBar {...railActions} shown keyboard={fullKeyboard} inputMode={fullInputMode} />
       ),
       // Disconnect leads at the top, the session actions follow, More is last.
       expected: [
@@ -260,7 +274,6 @@ test("the rail keeps its exact item set and order per device grammar", async () 
         "Open display options",
         "Show keyboard",
         "Switch to Trackpad",
-        "Gestures and help",
         "More options",
       ],
     },
@@ -293,6 +306,24 @@ test("the rail keeps its exact item set and order per device grammar", async () 
     } finally {
       await view.dispose();
     }
+  }
+});
+
+test("the system side bar is one trailing group with no spacer items", async () => {
+  const view = await render(
+    <MirrorSystemBar {...railActions} shown keyboard={fullKeyboard} inputMode={fullInputMode} />,
+  );
+  try {
+    // The spec forbids manual spacers: the group is the system's own layout,
+    // and UIKit owns its frame inside the safe area.
+    expect(view.container.querySelectorAll("[data-spacer]")).toHaveLength(0);
+    const groups = [...view.container.querySelectorAll("[data-placement]")];
+    expect(groups.map((group) => group.getAttribute("data-placement"))).toEqual(["right"]);
+    const labels = view.labels();
+    expect(labels[0]).toBe("Disconnect");
+    expect(labels[labels.length - 1]).toBe("More options");
+  } finally {
+    await view.dispose();
   }
 });
 
@@ -368,9 +399,9 @@ function menuProps(extra: Partial<MenuProps> = {}): MenuProps {
 
 /** Root rows in draw order: menu rows plus the inline choice groups. */
 function menuOrder(container: HTMLElement): string[] {
-  return [...container.querySelectorAll('[role="menuitem"],[role="radiogroup"]')].map((element) =>
-    element.getAttribute("aria-label")!,
-  );
+  return [
+    ...container.querySelectorAll('[role="menuitem"],[role="radiogroup"],[role="switch"]'),
+  ].map((element) => element.getAttribute("aria-label")!);
 }
 
 function picked(container: HTMLElement, title: string): string[] {
@@ -450,7 +481,6 @@ test("the overflow menu keeps its rows, order and current values per platform", 
         "Resolution",
       ],
       values: {
-        "Gather windows on Match": "On",
         "Mac audio": "On",
         "Phone mic for Codex": "Off",
       },
@@ -485,13 +515,12 @@ test("the overflow menu keeps its rows, order and current values per platform", 
         "Gestures & help",
         "Input",
         "Mac audio",
-        "Phone mic for Codex",
         "Scaling",
         "Split at fold",
         "Quality",
         "Frame rate",
       ],
-      values: { "Mac audio": "Cancel request", "Phone mic for Codex": "Unavailable" },
+      values: { "Mac audio": "Cancel request" },
       picks: {},
     },
     {
@@ -624,7 +653,6 @@ test("without a grant Keyboard and Input disable but stay and Keys is absent; a 
       <MirrorSystemBar
         {...railActions}
         shown
-        microphone={null}
         keyboard={{ checked: false, disabled: true, onToggle: onKeyboard }}
         inputMode={{ mode: "directTouch", disabled: true, onSelect: onInput }}
       />
@@ -680,7 +708,6 @@ test("without a grant Keyboard and Input disable but stay and Keys is absent; a 
       <MirrorSystemBar
         {...railActions}
         shown
-        microphone={null}
         keyboard={{ checked: false, disabled: false, onToggle: onKeyboard }}
         inputMode={{ mode: "directTouch", disabled: false, onSelect: onInput }}
       />
@@ -760,7 +787,7 @@ test("an outside tap closes the menu and sends no native input", async () => {
   }
 });
 
-test("the system side bar keeps its column and the picture keeps off it and the fold", () => {
+test("the system side bar floats and the picture keeps off the fold", () => {
   // The bar's column is part of the stage's own safe area; the left inset differs.
   const stageSafe = { top: 32, bottom: 20, left: 12, right: 64 };
   const cases = [
@@ -796,16 +823,17 @@ test("the system side bar keeps its column and the picture keeps off it and the 
     expect(chrome.topBar, entry.posture).toBeNull();
     // Flush to the hardware edge, full height, as wide as the bar's inset.
     expect(chrome.sideBar, entry.posture).toEqual({ x: width - 64, y: 0, width: 64, height });
-    // Each side is inset on its own: the left safe inset is not the bar's.
+    // The bar floats over the picture: it reserves no column, so the picture
+    // runs under it to the window edge and still keeps off the fold.
     const right = chrome.content.x + chrome.content.width;
-    expect(right, `${entry.posture} picture edge`).toBeLessThanOrEqual(width - 64);
+    expect(right, `${entry.posture} picture edge`).toBeLessThanOrEqual(width);
     expect(chrome.content.x, `${entry.posture} leading`).toBeGreaterThanOrEqual(12);
     if (entry.fold !== null) {
       const clear = chrome.content.x >= entry.fold + 8 || right <= entry.fold;
       expect(clear, `${entry.posture} off the fold`).toBe(true);
     } else {
       expect(chrome.content.x, entry.posture).toBe(12);
-      expect(right, entry.posture).toBe(width - 64);
+      expect(right, entry.posture).toBe(width);
     }
     expect(chrome.content.y + chrome.content.height, entry.posture).toBeLessThanOrEqual(
       height - Math.max(20, entry.ime),

@@ -554,6 +554,8 @@ export function MirrorCornerButtons(props: {
 export function MirrorDismissLayer(props: {
   readonly onDismiss: () => void;
   readonly testID?: string;
+  /** The surface behind is out of reach: dim it, so it never reads as tappable. */
+  readonly dim?: boolean;
 }) {
   return (
     <View
@@ -563,7 +565,14 @@ export function MirrorDismissLayer(props: {
       // Claim the responder before any view underneath can.
       onStartShouldSetResponder={() => true}
       onResponderRelease={props.onDismiss}
-      style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
+      style={{
+        position: "absolute",
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0,
+        ...(props.dim === true ? { backgroundColor: "rgba(0,0,0,0.45)" } : {}),
+      }}
     />
   );
 }
@@ -627,13 +636,13 @@ export function MirrorMenuPanel(props: {
           {props.onClose !== undefined ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={gt`Close`}
+              accessibilityLabel={gt`Done`}
               onPress={props.onClose}
-              className="min-h-[48px] min-w-[48px] items-center justify-center active:bg-white/10"
+              className="min-h-[48px] items-center justify-center px-4 active:bg-white/10"
             >
-              <HiddenIcon>
-                <SymbolView name="xmark" size={16} tintColorClassName={CHROME_BODY_TINT} />
-              </HiddenIcon>
+              <AppText className={`text-[15px] font-t3-bold ${CHROME_TITLE_TEXT}`}>
+                {gt`Done`}
+              </AppText>
             </Pressable>
           ) : null}
         </View>

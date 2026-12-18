@@ -250,6 +250,7 @@ vi.mock("../../components/ui/Toolbar", () => ({
         onClick={props.onPress}
       />
     ),
+    Spacer: () => null,
   }),
 }));
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
@@ -556,7 +557,8 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   await ui.press("Microphone");
   expect(setMirrorAudio).toHaveBeenLastCalledWith("microphone.arm", true);
 
-  // The same control in the vertical side bar: a hinged, wide phone keeps it too.
+  // The vertical side bar lists only the spec's items: the microphone is a
+  // More row there, never a bar glyph of its own.
   harness.width = 844;
   harness.height = 390;
   harness.metrics = {
@@ -569,7 +571,7 @@ it("mounts the session microphone from the Mac's publication and sends its comma
     reservedRegions: [],
   };
   await ui.rerender();
-  expect(ui.button("Microphone")).not.toBeNull();
+  expect(ui.button("Microphone")).toBeNull();
 });
 
 it("confirms before leaving a live Mirror session to send files", async () => {

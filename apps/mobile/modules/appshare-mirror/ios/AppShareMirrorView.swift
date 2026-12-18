@@ -190,6 +190,13 @@ final class AppShareMirrorView: ExpoView {
   private var twoFingerLease: MirrorControlStroke?
   private var scrollRemote = false
   private var panAnchor: MirrorGeometry.Point?
+  /**
+   * A drag pans while the picture is cropped: the down is held as a
+   * candidate click, and moving past the slop turns it into a pan instead of
+   * committing the press. A hold still commits, so dragging on the Mac stays
+   * reachable. Cleared by that commit, a pan, a lift or a teardown.
+   */
+  private var panCandidate: MirrorGeometry.Point?
   private var mayControlStroke = false
   private var twoFingerTap: MirrorGeometry.Point?
   private var keyboardBridge: MirrorKeyboardBridge?
@@ -662,6 +669,7 @@ final class AppShareMirrorView: ExpoView {
     guard activeTouches.isEmpty, let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture)
     else { return currentViewport() }
     cancelZoomAnimation()
+    let baseChanged = base != MirrorBaseScale.fit
     base = MirrorBaseScale.fit
     gesture = "idle"
     let start = MirrorZoomAnimation.Frame(zoom: zoom, pan: pan)
@@ -672,7 +680,8 @@ final class AppShareMirrorView: ExpoView {
     // is still travelling there.
     let viewport = currentViewport()
     if let animation = MirrorZoomAnimation.plan(
-      animated: animated, reduceMotion: UIAccessibility.isReduceMotionEnabled,
+      animated: MirrorZoomAnimation.animates(animated: animated, baseChanged: baseChanged),
+      reduceMotion: UIAccessibility.isReduceMotionEnabled,
       start: start, target: target,
       anchor: MirrorGeometry.Point(x: pane.width / 2, y: pane.height / 2),
       pane: pane, fitted: MirrorGeometry.fittedSize(pane: pane, picture: picture),
@@ -800,6 +809,20 @@ final class AppShareMirrorView: ExpoView {
     zoomAnimationLink = nil
     zoomAnimation = nil
     zoomAnimationStart = nil
+  }
+
+  /// Fill's base is a floor even when a touch stops its animation: the drawing
+  /// lands on the cover instead of resting letterboxed while still reporting
+  /// Fill. Fit is not held, so a Fit animation still stops where it is.
+  private func holdBaseFloor() {
+    guard base == MirrorBaseScale.fill, let picture,
+      MirrorGeometry.isDrawable(pane: pane, picture: picture) else { return }
+    let floor = base.floor(pane: pane, picture: picture)
+    guard zoom < floor else { return }
+    zoom = floor
+    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
+    pan = MirrorGeometry.clampPan(
+      pan, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: floor))
   }
 
   // MARK: - Layout (§5.5)
@@ -1188,8 +1211,10 @@ final class AppShareMirrorView: ExpoView {
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-    // A touch owns the picture: an animated command stops where it is.
+    // A touch owns the picture: an animated command stops where it is, and a
+    // stopped Fill lands on its cover rather than a letterboxed frame.
     cancelZoomAnimation()
+    holdBaseFloor()
     if activeTouches.isEmpty { takeControlIfHeld() }
     hardware.cancel()
     var touches = touches
@@ -1254,6 +1279,7 @@ final class AppShareMirrorView: ExpoView {
       twoFingerLease?.end()
       twoFingerLease = firstFingerLocal ? nil : session.beginControlStroke(from: self, registration: callbackRegistration)
       scrollRemote = false
+      panCandidate = nil
       strokeMode = .none // decided on the first decisive move
       strokeStart = Stroke(zoom: zoom, pan: pan)
       twoFinger = MirrorTwoFingerGesture(slop: Self.touchSlop, pinchEnabled: pinchEnabled)
@@ -1503,6 +1529,7 @@ final class AppShareMirrorView: ExpoView {
   private func cancelStroke() {
     releasePointer(at: nil)
     pendingFraction = nil
+    panCandidate = nil
     twoFingerTap = nil
     doubleTap.cancel()
     pendingStroke?.end()
@@ -1556,6 +1583,7 @@ final class AppShareMirrorView: ExpoView {
       strokeLease = nil
     }
     panAnchor = nil
+    panCandidate = nil
     touchFeedback.clear()
     if !activeTouches.isEmpty { strokeMode = .cancelled }
   }
@@ -1563,6 +1591,7 @@ final class AppShareMirrorView: ExpoView {
   private func endStroke() {
     let mode = strokeMode
     strokeMode = .none
+    panCandidate = nil
     pinch = nil
     twoFinger = nil
     scrollInFrame = false
@@ -1679,6 +1708,7 @@ final class AppShareMirrorView: ExpoView {
     holdFired = false
     pendingFraction = nil
     panAnchor = nil
+    panCandidate = nil
     cancelHoldTimer()
     guard let picture else { return }
     let raw = frameFraction(at: point, picture: picture)
@@ -1696,6 +1726,9 @@ final class AppShareMirrorView: ExpoView {
     // Capture the lease now. Only fingers wait for gesture classification.
     pendingStroke = stroke
     pendingFraction = MirrorGeometry.clampToFrame(frac, picture: picture)
+    // While the picture is cropped a drag is a pan. Keep the click pending
+    // until the slop decides: a hold commits it, a drag pans instead.
+    if hasRoomToPan(picture) { panCandidate = point }
     if mouse {
       commitPointer()
       return
@@ -1705,6 +1738,14 @@ final class AppShareMirrorView: ExpoView {
       self.holdFired = true
       self.commitPointer()
     }
+  }
+
+  /// Whether this drawing is larger than the pane on either axis, so a pan
+  /// would reveal something. Fill without a crop has nothing to pan to.
+  private func hasRoomToPan(_ picture: MirrorGeometry.Size) -> Bool {
+    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
+    let limits = MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: zoom)
+    return limits.x > 0 || limits.y > 0
   }
 
   /// The delayed press becomes real only here: a committed hold or a drag
@@ -1719,6 +1760,8 @@ final class AppShareMirrorView: ExpoView {
       pendingStroke = nil
       return
     }
+    // The hold chose the Mac's press: the drag belongs to it now, not a pan.
+    panCandidate = nil
     pendingFraction = nil
     pendingStroke = nil
     strokeLease = stroke
@@ -1742,6 +1785,19 @@ final class AppShareMirrorView: ExpoView {
       strokeLease?.send(MirrorInput.pointer(action: "move", x: frac.x, y: frac.y))
       touchFeedback.beginDrag()
       touchFeedback.moveHold(at: frac)
+      return
+    }
+    if let anchor = panCandidate {
+      guard hypot(point.x - downPoint.x, point.y - downPoint.y) > Self.touchSlop else { return }
+      // The drag is a pan: drop the pending click, send nothing, and let the
+      // rest of the stroke ride the ordinary local pan anchor.
+      cancelHoldTimer()
+      panCandidate = nil
+      pendingFraction = nil
+      pendingStroke?.end()
+      pendingStroke = nil
+      panBy(MirrorGeometry.Point(x: point.x - anchor.x, y: point.y - anchor.y))
+      panAnchor = point
       return
     }
     guard pendingFraction != nil else { return }
@@ -2047,6 +2103,7 @@ final class AppShareMirrorView: ExpoView {
     scrollRemote = false
     strokeLease = nil
     panAnchor = nil
+    panCandidate = nil
     touchFeedback.clear()
     hideKeyboard()
   }
@@ -2070,6 +2127,7 @@ final class AppShareMirrorView: ExpoView {
     scrollRemote = false
     strokeLease = nil
     panAnchor = nil
+    panCandidate = nil
     touchFeedback.clear()
     hideKeyboard()
   }
