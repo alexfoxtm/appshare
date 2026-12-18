@@ -13726,6 +13726,8 @@ extension StreamCoordinator {
             }, onLost: lost, onAccessRefused: { [weak self] in
                 lost()
                 Task { @MainActor in self?.captureRefused() }
+            }, onHung: { [weak self] enc in
+                Task { @MainActor in await self?.encoderHung(enc) }
             })
     }
 

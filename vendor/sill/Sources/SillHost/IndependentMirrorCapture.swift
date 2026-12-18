@@ -17,7 +17,7 @@ final class IndependentMirrorCapture {
 
     init(width: Int, height: Int, fps: Int, limits: HEVCEncoder.MirrorLimits, bitrate: Int, prioritizeSpeed: Bool, software: Bool,
          send: @escaping (StreamMessage) -> Void, onLost: @escaping () -> Void,
-         onAccessRefused: @escaping () -> Void) throws {
+         onAccessRefused: @escaping () -> Void, onHung: @escaping (HEVCEncoder) -> Void) throws {
         captureFPS = software ? min(fps, 60) : fps
         let rate = StreamRate.capped(captureFPS, pixels: width * height, software: software)
         let scaled = bitrate * rate / 60
@@ -28,7 +28,10 @@ final class IndependentMirrorCapture {
         self.onLost = onLost
         ticket = capture.reserveStart()
         capture.onAccessRefused = onAccessRefused
-        encoder.onHung = { [weak self] in self?.lost() }
+        encoder.onHung = { [weak self, weak encoder] in
+            self?.lost()
+            if let encoder { onHung(encoder) }
+        }
         encoder.onEncoded = { [weak self] data, keyframe, sets, _ in
             guard let self, self.lock.withLock({ self.state == .active }) else { return }
             let now = Date().timeIntervalSince1970
