@@ -124,6 +124,31 @@ class StreamPictureTest {
     }
 
     @Test
+    fun hiddenSystemBarsLetThePictureReachTheBottomOfTheWindow() {
+        val windowHeight = 2176
+        val window = PixelRect(0, 0, 1768, windowHeight)
+        // Bars hidden: the display cutout is the only system inset at the bottom, so the slot
+        // reaches the bottom glass instead of stopping one navigation inset short.
+        val bottom = StreamPicture.streamBottom(windowHeight, cutoutBottom = 0, imeBottom = 0)
+        assertEquals(windowHeight, bottom)
+        val slot = StreamPicture.usableSlot(window, PixelRect(0, 96, 1768, bottom),
+            PixelRect(0, 0, 1768, 96), null, null)
+        assertEquals(windowHeight, slot.bottom)
+
+        // Fill covers the slot to its bottom edge, under the Mac's Dock.
+        val fill = StreamPicture.place(PixelRect(-200, 0, 1968, windowHeight), slot, false, null, 0)
+        assertEquals(windowHeight, fill.visible.bottom)
+
+        // Fit still shows the whole Mac display inside the same slot.
+        val display = PixelRect(0, 600, 1768, 1594)
+        assertEquals(display, StreamPicture.place(display, slot, false, null, 0).visible)
+
+        // The keyboard still shortens the slot, and a bottom cutout is still cleared.
+        assertEquals(windowHeight - 480, StreamPicture.streamBottom(windowHeight, 0, 480))
+        assertEquals(windowHeight - 32, StreamPicture.streamBottom(windowHeight, 32, 0))
+    }
+
+    @Test
     fun accessibilityPanShowsOnlyDirectionsWithContentToReveal() {
         val slot = PixelRect(100, 100, 500, 400)
         val fit = StreamPicture.place(slot, slot, false, null, 0)

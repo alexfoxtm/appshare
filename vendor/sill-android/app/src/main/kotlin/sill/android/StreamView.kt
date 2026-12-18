@@ -716,6 +716,11 @@ class StreamView(
             val ime = insets.getInsets(WindowInsets.Type.ime()).bottom
             val sys = insets.getInsetsIgnoringVisibility(
                 WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            // The stream hides the system bars and a swipe only shows them over the picture, so
+            // only the display cutout shortens the picture at the bottom. Keeping the hidden
+            // navigation bar's inset left a black band under the Mac's Dock and would move the
+            // picture whenever the bars were revealed.
+            val cutout = insets.getInsets(WindowInsets.Type.displayCutout())
             val visible = insets.isVisible(WindowInsets.Type.ime())
             val mirror = mirrorInput
             if (!imeVisible && visible && mirror != null && fieldImeTarget === mirror && mirror.hasFocus() && hasWindowFocus()) {
@@ -730,7 +735,7 @@ class StreamView(
             }
             imeVisible = visible
             imeBottom = ime
-            systemBottom = sys.bottom
+            systemBottom = cutout.bottom
             safeLeft = sys.left
             safeRight = sys.right
             safeTop = sys.top
@@ -4372,7 +4377,7 @@ class StreamView(
         foldLayout.pose != FoldPose.FULL && it.width > 0 && it.height > 0
     } ?: PixelRect(0, 0, width, streamWindowHeight)
 
-    private fun liveBottom() = StreamPicture.liveBottom(height, streamWindowHeight, systemBottom, imeBottom)
+    private fun liveBottom() = minOf(height, StreamPicture.streamBottom(streamWindowHeight, systemBottom, imeBottom))
 
     private fun pictureSlot(): PixelRect {
         val safe = PixelRect(safeLeft, safeTop, width - safeRight, liveBottom())

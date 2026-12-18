@@ -63,6 +63,15 @@ internal data class StreamPicture(val frame: PixelRect, val visible: PixelRect) 
         fun liveBottom(measuredHeight: Int, windowHeight: Int, systemBottom: Int, imeBottom: Int): Int =
             minOf(measuredHeight, windowHeight - maxOf(systemBottom, imeBottom))
 
+        /**
+         * The bottom edge the stream lays the picture out to. The stream hides the system bars and
+         * a swipe shows them over the picture, so their inset never shortens it: only the display
+         * cutout and the keyboard do. Reserving the hidden navigation bar would leave a black band
+         * and would move the picture when the bars appear or go away.
+         */
+        fun streamBottom(windowHeight: Int, cutoutBottom: Int, imeBottom: Int): Int =
+            (windowHeight - maxOf(cutoutBottom, imeBottom)).coerceAtLeast(0)
+
         /** Chrome on a different side of a fold does not take any room from the picture. */
         fun usableSlot(pane: PixelRect, safe: PixelRect, bar: PixelRect, pad: PixelRect?, keys: PixelRect?): PixelRect {
             val left = maxOf(safe.left, pane.left)
