@@ -185,22 +185,27 @@ vi.mock("../../components/ui/RowPressable", () => ({
 
 /** The system bar's items are UIKit bar buttons; here each one draws as a labelled button. */
 vi.mock("../../components/ui/Toolbar", () => ({
-  Toolbar: Object.assign((props: { readonly children?: ReactNode }) => <>{props.children}</>, {
-    Button: (props: {
-      readonly accessibilityLabel: string;
-      readonly disabled?: boolean;
-      readonly onPress?: () => void;
-    }) => (
-      <button
-        aria-label={props.accessibilityLabel}
-        disabled={props.disabled}
-        onClick={props.onPress}
-      />
+  Toolbar: Object.assign(
+    (props: { readonly children?: ReactNode; readonly placement?: string }) => (
+      <div data-placement={props.placement}>{props.children}</div>
     ),
-    Spacer: (props: { readonly flexible?: boolean }) => (
-      <span data-spacer={props.flexible ? "flexible" : "fixed"} />
-    ),
-  }),
+    {
+      Button: (props: {
+        readonly accessibilityLabel: string;
+        readonly disabled?: boolean;
+        readonly onPress?: () => void;
+      }) => (
+        <button
+          aria-label={props.accessibilityLabel}
+          disabled={props.disabled}
+          onClick={props.onPress}
+        />
+      ),
+      Spacer: (props: { readonly flexible?: boolean }) => (
+        <span data-spacer={props.flexible ? "flexible" : "fixed"} />
+      ),
+    },
+  ),
 }));
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
 
@@ -304,18 +309,16 @@ test("the rail keeps its exact item set and order per device grammar", async () 
   }
 });
 
-test("the system side bar centres its group with flexible space, not a top offset", async () => {
+test("the system side bar is one trailing group with no spacer items", async () => {
   const view = await render(
     <MirrorSystemBar {...railActions} shown keyboard={fullKeyboard} inputMode={fullInputMode} />,
   );
   try {
-    // One flexible spacer on each end: the system centres the rail in the safe
-    // area, and no fixed offset pins it under the status pill.
-    const spacers = [...view.container.querySelectorAll("[data-spacer]")];
-    expect(spacers.map((spacer) => spacer.getAttribute("data-spacer"))).toEqual([
-      "flexible",
-      "flexible",
-    ]);
+    // The spec forbids manual spacers: the group is the system's own layout,
+    // and UIKit owns its frame inside the safe area.
+    expect(view.container.querySelectorAll("[data-spacer]")).toHaveLength(0);
+    const groups = [...view.container.querySelectorAll("[data-placement]")];
+    expect(groups.map((group) => group.getAttribute("data-placement"))).toEqual(["right"]);
     const labels = view.labels();
     expect(labels[0]).toBe("Disconnect");
     expect(labels[labels.length - 1]).toBe("More options");
@@ -324,24 +327,24 @@ test("the system side bar centres its group with flexible space, not a top offse
   }
 });
 
-/** The Mac's kind 16 settings, as the Quality row summarizes them. */ const settings: HostSettings =
-  {
-    supported: true,
-    bitrate: 15_000_000,
-    maxFPS: 60,
-    captureScale: 2,
-    stream: { width: 1512, height: 982, fps: 60, mbps: 15 },
-    away: null,
-    pinnedBitrate: null,
-    pinnedMaxFPS: null,
-    pinnedCaptureScale: null,
-    pendingBitrate: null,
-    pendingMaxFPS: null,
-    pendingCaptureScale: null,
-    presets: [4_000_000, 15_000_000, 25_000_000],
-    maxFPSChoices: [30, 60],
-    captureScaleChoices: [1, 2],
-  };
+/** The Mac's kind 16 settings, as the Quality row summarizes them. */
+const settings: HostSettings = {
+  supported: true,
+  bitrate: 15_000_000,
+  maxFPS: 60,
+  captureScale: 2,
+  stream: { width: 1512, height: 982, fps: 60, mbps: 15 },
+  away: null,
+  pinnedBitrate: null,
+  pinnedMaxFPS: null,
+  pinnedCaptureScale: null,
+  pendingBitrate: null,
+  pendingMaxFPS: null,
+  pendingCaptureScale: null,
+  presets: [4_000_000, 15_000_000, 25_000_000],
+  maxFPSChoices: [30, 60],
+  captureScaleChoices: [1, 2],
+};
 
 /** One choice row's props, shared by the base fixture and the conditional rows. */
 const scalingRow = {

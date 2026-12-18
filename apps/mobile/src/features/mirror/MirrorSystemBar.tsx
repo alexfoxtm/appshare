@@ -53,11 +53,10 @@ export function MirrorSystemBar(
       />
       {props.shown ? (
         <>
-          {/* One trailing group, centred by the system's own flexible space:
-              the rail sits in the middle of the safe area instead of hanging
-              from the status pill, and no offset is hard-coded. */}
+          {/* One trailing group: UIKit owns the item frames and centres the
+              group in the safe area, so the rail clears the status pill with
+              no spacer item and no offset of ours. */}
           <Toolbar placement="right">
-            <Toolbar.Spacer flexible />
             <Toolbar.Button
               icon="xmark"
               accessibilityLabel={gt`Disconnect`}
@@ -101,7 +100,6 @@ export function MirrorSystemBar(
               onPress={props.onOverflow}
               disabled={inert}
             />
-            <Toolbar.Spacer flexible />
           </Toolbar>
         </>
       ) : null}
