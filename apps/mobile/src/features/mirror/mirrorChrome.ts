@@ -493,11 +493,10 @@ const CHOOSER_HEADER_GAP = 12;
 export const CHOOSER_PAGE_MIN = 160;
 
 /**
- * The page of an active fold the window chooser draws on, in window space.
- * The chooser is one scrolling list, so it takes one page, never both: the
- * roomier side of a book fold (a tie keeps the left page), or the lower page
- * of a laptop fold while it stays usable above the keyboard, else the upper
- * one. With no active band the whole slot stays available.
+ * The one page of an active fold the chooser draws on, in window space: the
+ * roomier side of a book fold (away from the rail), or the lower page of a
+ * laptop fold while it clears the keyboard, else the upper one. With no active
+ * band the whole slot stays available.
  */
 export function deriveChooserPage(input: {
   readonly window: { readonly width: number; readonly height: number };
@@ -567,12 +566,41 @@ export function deriveChooserPage(input: {
 }
 
 /**
- * The window chooser covers the picture slot, and that slot is the whole
- * window while the Duo toolbar floats or Android draws its overlay grammar.
- * Its header still has to clear the chrome drawn above it, so the safe edges
- * resolve against the slot and the top bar or right rail push it inward. An
- * active fold narrows it to one page, so no card, app row or switch lands on
- * the band.
+ * The slot the window chooser mounts in: the picture slot, grown under a
+ * laptop fold to the keyboard when deriveChooserPage would take the lower
+ * page. The picture stops above the hinge, so a chooser given only that slot
+ * never reaches the free lower page.
+ */
+export function deriveChooserSlot(input: {
+  readonly window: { readonly width: number; readonly height: number };
+  readonly slot: MirrorRect;
+  readonly hinge: MirrorHinge | null;
+  readonly keyboardHeight?: number;
+  readonly rail?: MirrorRect | null;
+}): MirrorRect {
+  const { slot, hinge } = input;
+  if (hinge === null || hinge.bent === false || hinge.orientation !== "horizontal") return slot;
+  const creaseBottom = hinge.rect.y + hinge.rect.height + HINGE_CLEARANCE;
+  if (slot.y + slot.height >= creaseBottom) return slot;
+  const keyboardTop =
+    (input.keyboardHeight ?? 0) > 0
+      ? Math.max(0, input.window.height - (input.keyboardHeight ?? 0))
+      : input.window.height;
+  if (keyboardTop <= creaseBottom) return slot;
+  const grown: MirrorRect = {
+    x: slot.x,
+    y: slot.y,
+    width: slot.width,
+    height: keyboardTop - slot.y,
+  };
+  return deriveChooserPage({ ...input, slot: grown }).y >= creaseBottom ? grown : slot;
+}
+
+/**
+ * The window chooser covers the picture slot, so its header clears the chrome
+ * drawn above it: the safe edges resolve against the slot, and the top bar or
+ * rail pushes it inward. An active fold narrows it to one page, keeping every
+ * card, app row and switch off the band.
  */
 export function deriveChooserPadding(input: {
   readonly window: { readonly width: number; readonly height: number };

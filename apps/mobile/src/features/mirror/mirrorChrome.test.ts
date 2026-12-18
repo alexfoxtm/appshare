@@ -9,6 +9,7 @@ import { describe, expect, test } from "vite-plus/test";
 
 import {
   deriveChooserPadding,
+  deriveChooserSlot,
   deriveMatchRequestRect,
   deriveMirrorChrome,
   duoRailSlots,
@@ -1329,35 +1330,43 @@ test("the window chooser stays on one page of an active Duo fold", () => {
     false,
   );
 
-  // Laptop pose over a slot that spans the fold: the grid goes to the lower
-  // page, and to the upper one once the keyboard crowds it.
-  const laptopSlot: MirrorRect = { x: 0, y: 0, width: window.width, height: window.height };
+  // Laptop pose over the picture slot the stage actually passes: the picture
+  // ends above the hinge, so the chooser slot has to reach the lower page, and
+  // the list must start there while that page stays free.
   const laptop: MirrorHinge = {
     ...horizontalHinge(455.5, window.width),
     rect: { x: 0, y: 455.5, width: window.width, height: 40 },
   };
+  const picture: MirrorRect = {
+    x: 0,
+    y: 0,
+    width: window.width,
+    height: laptop.rect.y - 8,
+  };
+  const creaseBottom = laptop.rect.y + laptop.rect.height + 8;
+  const chooserSlot = deriveChooserSlot({
+    window,
+    slot: picture,
+    hinge: laptop,
+    keyboardHeight: 0,
+  });
   const roomy = deriveChooserPadding({
     window,
     safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
-    slot: laptopSlot,
+    slot: chooserSlot,
     topBar: null,
     rail: null,
     bottom: 0,
     hinge: laptop,
     keyboardHeight: 0,
   });
-  expect(roomy.top).toBeGreaterThanOrEqual(laptop.rect.y + laptop.rect.height + 8);
-  const crowded = deriveChooserPadding({
-    window,
-    safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
-    slot: laptopSlot,
-    topBar: null,
-    rail: null,
-    bottom: 0,
-    hinge: laptop,
-    keyboardHeight: 400,
-  });
-  expect(crowded.bottom).toBeGreaterThanOrEqual(laptopSlot.height - (laptop.rect.y - 8));
+  // The header row and the cards start on the lower page, not the upper one.
+  expect(roomy.top).toBeGreaterThanOrEqual(creaseBottom);
+  expect(chooserSlot.height).toBeGreaterThan(picture.height);
+  // A keyboard that crowds the lower page gives it back to the upper one.
+  expect(
+    deriveChooserSlot({ window, slot: picture, hinge: laptop, keyboardHeight: 400 }),
+  ).toEqual(picture);
 
   // Open flat (an inactive band) and the closed cover keep the full width.
   const flat = deriveChooserPadding({
