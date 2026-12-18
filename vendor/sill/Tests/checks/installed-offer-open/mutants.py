@@ -1,6 +1,6 @@
-"""installed-offer-open mutants (Sources/StreamProtocol/InstalledChooser.swift and Sources/SillHost/StreamCoordinator.swift;
-issues #52, #22, #41): each changes the checked source in one place, must compile and make installed-offer-open/main.swift
-fail. usage: mutants.py ROOT"""
+"""installed-offer-open mutants (Sources/StreamProtocol/InstalledChooser.swift, Sources/SillHost/InstalledOpenDecision.swift
+and Sources/SillHost/StreamCoordinator.swift; issues #52, #22, #41): each changes the checked source in one place, must
+compile and make installed-offer-open/main.swift fail. usage: mutants.py ROOT"""
 import os, shutil, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import module
@@ -8,6 +8,7 @@ import module
 CHECK = "installed-offer-open"
 CHOOSER = "Sources/StreamProtocol/InstalledChooser.swift"
 COORDINATOR = "Sources/SillHost/StreamCoordinator.swift"
+DECISION = "Sources/SillHost/InstalledOpenDecision.swift"
 SERVER = "Sources/SillHost/StreamServer.swift"
 # The host sources the check reads as text rather than compiles (module.txt lists only the compiled ones).
 READ_AS_TEXT = (COORDINATOR, SERVER)
@@ -24,6 +25,14 @@ M = [
     ("the lock snapshot after the launch await is not read", COORDINATOR,
      "            let after = self.lockGate.snapshot\n",
      "            let after = lock\n"),
+    # The answer after the await keeps the launch's reply bounded (#52).
+    ("the answer after the await sends the launch's note unbounded", DECISION,
+     "            return launched.bounded\n",
+     "            return launched\n"),
+    # The reply after the await is sent with the pre-await lock (#22, #41).
+    ("the reply after the await is sent with the pre-await lock", COORDINATOR,
+     "            self.server.sendInstalledOpenReply(reply, to: connection, lock: after, session: session,\n",
+     "            self.server.sendInstalledOpenReply(reply, to: connection, lock: lock, session: session,\n"),
 ]
 
 
