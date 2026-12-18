@@ -28,7 +28,7 @@ import {
   useWindowDimensions,
   type ViewStyle,
 } from "react-native";
-import type { ElementRef, RefObject } from "react";
+import type { ElementRef, ReactNode, RefObject } from "react";
 import { useNavigation } from "@react-navigation/native";
 import Constants from "expo-constants";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -51,6 +51,7 @@ import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index
 import type { ViewIntent } from "../connection/savedMacs";
 import { readLocalNetworkAccess } from "../../connection/homePairing";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { mirrorRegionAccessibility, type MirrorPhoneRegion } from "../layout/mirror-regions";
 import { isConnectionActionable, isDisplayOpeningBlocked } from "./mirrorGuards.ts";
 import {
   MIRROR_CAPSULE_HEIGHT,
@@ -209,6 +210,29 @@ function controlTag(control: RefObject<ElementRef<typeof Pressable> | null>): nu
   } catch {
     return null;
   }
+}
+
+/**
+ * One named region of the phone layout. A region is a landmark for VoiceOver,
+ * not a control: it carries the region name while the controls inside keep
+ * their own elements, so nothing is merged into one stop.
+ */
+function MirrorRegion(props: {
+  readonly region: MirrorPhoneRegion;
+  readonly style?: ViewStyle;
+  readonly children?: ReactNode;
+}) {
+  return (
+    <View
+      collapsable={false}
+      pointerEvents="box-none"
+      testID={`mirror-region-${props.region}`}
+      style={props.style ?? { position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
+      {...mirrorRegionAccessibility(props.region)}
+    >
+      {props.children}
+    </View>
+  );
 }
 
 /** What the Mac published about the phone microphone. */
@@ -1937,48 +1961,50 @@ export function MirrorStage(props: {
           importantForAccessibility={dropdownOpen ? "no-hide-descendants" : "auto"}
         >
           {showChrome ? (
-            railChrome.vertical && railChrome.duoRailLayout !== null ? (
-              <MirrorDuoRail
-                layout={railChrome.duoRailLayout}
-                displayButtonRef={displayRef}
-                helpButtonRef={helpRef}
-                overflowButtonRef={overflowRef}
-                displayName={displayName}
-                displayDisabled={displayDisabled}
-                displayOpen={popoverOpen}
-                onOpenDisplay={onOpenDisplay}
-                onDisconnect={disconnectFromExit}
-                onHelp={() => openHelp("help")}
-                onOverflow={openOverflow}
-                helpVisible={helpButtonVisible}
-                helpOpen={helpOpen}
-                overflowOpen={overflowOpen}
-                keyboard={railKeyboard}
-                inputMode={inputModeControl ?? null}
-                microphone={microphone}
-                onScrollOffset={setRailScroll}
-              />
-            ) : railChrome.topBar !== null ? (
-              <MirrorTopBar
-                rect={railChrome.topBar}
-                displayButtonRef={displayRef}
-                helpButtonRef={helpRef}
-                overflowButtonRef={overflowRef}
-                displayName={displayName}
-                displayDisabled={displayDisabled}
-                displayOpen={popoverOpen}
-                onOpenDisplay={onOpenDisplay}
-                onDisconnect={disconnectFromExit}
-                onHelp={() => openHelp("help")}
-                onOverflow={openOverflow}
-                helpVisible={helpButtonVisible}
-                helpOpen={helpOpen}
-                overflowOpen={overflowOpen}
-                keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
-                inputMode={inputButtonVisible ? (inputModeControl ?? null) : null}
-                microphone={microphone}
-              />
-            ) : null
+            <MirrorRegion region="toolbar">
+              {railChrome.vertical && railChrome.duoRailLayout !== null ? (
+                <MirrorDuoRail
+                  layout={railChrome.duoRailLayout}
+                  displayButtonRef={displayRef}
+                  helpButtonRef={helpRef}
+                  overflowButtonRef={overflowRef}
+                  displayName={displayName}
+                  displayDisabled={displayDisabled}
+                  displayOpen={popoverOpen}
+                  onOpenDisplay={onOpenDisplay}
+                  onDisconnect={disconnectFromExit}
+                  onHelp={() => openHelp("help")}
+                  onOverflow={openOverflow}
+                  helpVisible={helpButtonVisible}
+                  helpOpen={helpOpen}
+                  overflowOpen={overflowOpen}
+                  keyboard={railKeyboard}
+                  inputMode={inputModeControl ?? null}
+                  microphone={microphone}
+                  onScrollOffset={setRailScroll}
+                />
+              ) : railChrome.topBar !== null ? (
+                <MirrorTopBar
+                  rect={railChrome.topBar}
+                  displayButtonRef={displayRef}
+                  helpButtonRef={helpRef}
+                  overflowButtonRef={overflowRef}
+                  displayName={displayName}
+                  displayDisabled={displayDisabled}
+                  displayOpen={popoverOpen}
+                  onOpenDisplay={onOpenDisplay}
+                  onDisconnect={disconnectFromExit}
+                  onHelp={() => openHelp("help")}
+                  onOverflow={openOverflow}
+                  helpVisible={helpButtonVisible}
+                  helpOpen={helpOpen}
+                  overflowOpen={overflowOpen}
+                  keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
+                  inputMode={inputButtonVisible ? (inputModeControl ?? null) : null}
+                  microphone={microphone}
+                />
+              ) : null}
+            </MirrorRegion>
           ) : null}
 
           {showChrome ? (
@@ -2002,22 +2028,28 @@ export function MirrorStage(props: {
           ) : null}
 
           {railChrome.keysStrip !== null && !textSelecting ? (
-            <MirrorKeyStrip
-              rect={railChrome.keysStrip}
-              disabled={keyRow?.disabled ?? true}
-              onPress={keyRow?.onPress ?? (() => {})}
-              screenReader={screenReader}
-              {...(railChrome.vertical
-                ? {}
-                : {
-                    onHide: closeKeys,
-                    hideLabel: keyboardVisible ? gt`Hide keyboard` : gt`Close keys`,
-                    hideIcon: keyboardVisible
-                      ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
-                      : { ios: "xmark", android: "close" },
-                  })}
-            />
+            <MirrorRegion region="modifierKeys">
+              <MirrorKeyStrip
+                rect={railChrome.keysStrip}
+                disabled={keyRow?.disabled ?? true}
+                onPress={keyRow?.onPress ?? (() => {})}
+                screenReader={screenReader}
+                {...(railChrome.vertical
+                  ? {}
+                  : {
+                      onHide: closeKeys,
+                      hideLabel: keyboardVisible ? gt`Hide keyboard` : gt`Close keys`,
+                      hideIcon: keyboardVisible
+                        ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
+                        : { ios: "xmark", android: "close" },
+                    })}
+              />
+            </MirrorRegion>
           ) : null}
+
+          {/* The gesture deck's slot: its producer owns the surface, the
+              region names it for VoiceOver. Absent in this lane, so nothing draws. */}
+          {trackpadDeck !== null ? <MirrorRegion region="trackpad" style={trackpadDeck} /> : null}
         </View>
 
         {helpOpen ? (
@@ -2207,7 +2239,7 @@ export function MirrorStage(props: {
         ) : null}
 
         {pickerOpen && showChrome && panelReachable && opening !== null ? (
-          <>
+          <MirrorRegion region="windows">
             <MirrorDismissLayer
               testID="mirror-display-scrim"
               onDismiss={() => {
@@ -2307,13 +2339,14 @@ export function MirrorStage(props: {
                 if (opening !== null) closePopover(opening);
               }}
             />
-          </>
+          </MirrorRegion>
         ) : null}
       </View>
 
       <View
         collapsable={false}
         testID="mirror-picture"
+        {...mirrorRegionAccessibility("picture")}
         style={{
           position: "absolute",
           left: pageRect.x,

@@ -18,6 +18,7 @@ import {
   type InstalledAppOpenResult,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { WINDOW_CHOOSER_GAP, WINDOW_CHOOSER_STACK_FONT_SCALE } from "./mirrorWindowFilter.ts";
+import { mirrorRegionAccessibility } from "../layout/mirror-regions";
 
 type CatalogPhase = "idle" | "loading" | "ready" | "empty" | "failed";
 
@@ -105,7 +106,7 @@ export function MirrorInstalledApps(props: {
             : gt`Opened on your Mac.`;
 
   return (
-    <View className="gap-2">
+    <View className="gap-2" {...mirrorRegionAccessibility("apps")}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={gt`Open an app`}
