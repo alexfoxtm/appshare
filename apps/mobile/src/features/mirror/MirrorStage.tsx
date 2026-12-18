@@ -86,6 +86,7 @@ import {
 } from "./mirrorLayout.ts";
 import {
   deriveChooserPadding,
+  deriveChooserSlot,
   deriveMatchRequestRect,
   deriveMirrorChrome,
   duoRailSlots,
@@ -1102,6 +1103,14 @@ export function MirrorStage(props: {
             barsAway: insetHold.barsAway,
           })
       : inactiveSlot;
+  // The window chooser may use the free lower page under a laptop fold, which
+  // the picture slot itself stops short of.
+  const chooserSlot = deriveChooserSlot({
+    window: { width, height },
+    slot: pageRect,
+    hinge,
+    keyboardHeight,
+  });
   // The Match request asks for the picture slot as it will rest: the IME, the
   // key row gone, and the Android overlay grammar read at rest too. The same
   // glass extension applies, so at rest the request still equals the drawn
@@ -2435,7 +2444,20 @@ export function MirrorStage(props: {
             onExit={props.onClose}
           />
         )}
-        {(waitingForWindow || windowRestart !== null) && (showPicture || windowRestart !== null) ? (
+      </View>
+
+      {(waitingForWindow || windowRestart !== null) && (showPicture || windowRestart !== null) ? (
+        <View
+          collapsable={false}
+          testID="mirror-window-chooser"
+          style={{
+            position: "absolute",
+            left: chooserSlot.x,
+            top: chooserSlot.y,
+            width: chooserSlot.width,
+            height: chooserSlot.height,
+          }}
+        >
           <MirrorWindowChooser
             state={chooserState}
             label={waitingLabel}
@@ -2451,21 +2473,23 @@ export function MirrorStage(props: {
             padding={deriveChooserPadding({
               window: { width, height },
               safeArea: insets,
-              slot: pageRect,
+              slot: chooserSlot,
               topBar: railChrome.topBar,
               rail: railChrome.duoRail,
               bottom:
                 layout.capsule.mode === "floating"
                   ? layout.capsule.bottom + MIRROR_CAPSULE_HEIGHT + 12
                   : 12,
+              hinge,
+              keyboardHeight,
             })}
-            width={width}
+            width={chooserSlot.width}
             fontScale={fontScale}
             onChoose={(choiceId) => void session.chooseWindow(choiceId)}
             onCancel={session.cancelWindow}
           />
-        ) : null}
-      </View>
+        </View>
+      ) : null}
 
       {/* Posture observers take no touches. They mount at the stage root, never in the picture
           slot the hinge resizes, so a fold cannot shift the origin of the next report. */}
