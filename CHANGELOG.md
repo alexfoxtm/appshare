@@ -4,6 +4,38 @@ All notable changes to AppShare are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.7.4
+
+Desktop switching stays off.
+
+### Fixed
+
+- A Mirror mic stop ends the phone session mic too: the session is disarmed, its default-input route ends, and the phone is told the microphone stopped (`e19ad365`).
+- A failed microphone restore is tried again on an input change and at the next share (`eb3acbc3`).
+- Pairing over Tailscale stays off the Duo fold (#196).
+- A refused save keeps the file, and a plain disconnect clears the failure dialog (#175).
+- Galaxy keeps a verified file across save recreation (#176).
+- File ready is not cancelled by an outside tap (#174).
+
+### Changed
+
+- The Mac host starts a detached microphone keeper that restores a left microphone route once when that host is gone, unless another AppShare host is running (`f0d0fd58`).
+- More checks now prove themselves with mutants: approval, file outcomes, file transfer, browser view, pairing PAKE, microphone trust, installed chooser, keychain startup, phone-mic indicator, running apps, file upload, adaptive frame gate, agent app reveal, build number and design tokens. The remaining parked mutants are still open (#78).
+- The session pill holds open for the tour (#156).
+- Send File to Mac is a full Settings row (#185).
+- Settings text column uses the gutter (#186).
+- The pairing path toggle disables while pairing (#194).
+- Approve sudo is a VoiceOver modal (#167).
+- Approval stays off the Duo fold (#168).
+- Mac tile text wraps at accessibility sizes (#169).
+- Windows and Apps buttons are 44 pt (#165).
+- App Windows cards stay off the fold (#166).
+- iPad Settings and connect headings clear the window buttons (#154, #155).
+
+### Known issues
+
+Still open, several needing device acceptance: #176, #175, #174, #169, #168, #167, #165, #157, #156, #148, #142, #141, #136, #132, #131, #81, #80, #64, #61, #48, #101, #78.
+
 ## 0.6.2, build 293
 
 - Full Screen Mirror fills the viewer by default. Switch to Fit to see the entire display. Each viewer remembers the setting.
