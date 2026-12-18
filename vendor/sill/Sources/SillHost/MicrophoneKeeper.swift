@@ -33,6 +33,9 @@ package enum MicrophoneKeeper {
     /// One keeper's life: it looks until it leaves or restores, once.
     final class Run {
         private(set) var finished = false
+        /// The host's pid was seen under another process (a different kernel start time). The host
+        /// is gone, but that process's later exit is not the host's, so it never restores for it.
+        private var hostPIDReused = false
 
         /// One look. `startTime` is the kernel's start time of a pid (nil when it is gone),
         /// `otherHostRunning` whether another AppShare host runs, `journalPresent` whether a
@@ -45,9 +48,14 @@ package enum MicrophoneKeeper {
             guard !finished else { return .leave }
             let now = startTime(host.pid)
             guard now == nil else {
-                // Still the host, or the pid was reused by another process: never act for either.
+                // Still the host, or the pid was reused by another process: wait for either. A
+                // reused pid is not the host, and its later exit must not stand in for the host's.
+                if now != host.start { hostPIDReused = true }
                 return .wait
             }
+            // The pid is gone. A pid reused in between means this exit is the other process's:
+            // the journal is left to the next launch's recover, never restored for it.
+            guard !hostPIDReused else { finished = true; return .leave }
             guard journalPresent() else { finished = true; return .leave }
             guard !otherHostRunning() else { finished = true; return .leave }
             finished = true

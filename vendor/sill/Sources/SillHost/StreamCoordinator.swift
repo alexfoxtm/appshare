@@ -1442,9 +1442,8 @@ package final class StreamCoordinator {
                 route.publish()
             }
             // A keeper outlives this host: if it is killed, the keeper restores a journalled default
-            // input once this exact process is gone (MicrophoneKeeper). Only from AppShare's bundle.
-            if Bundle.main.bundleIdentifier == "dev.appshare.mac",
-               let executable = Bundle.main.executableURL?.path,
+            // input once this exact process is gone (MicrophoneKeeper).
+            if let executable = Bundle.main.executableURL?.path,
                let start = MicrophoneKeeper.startTime(of: getpid()) {
                 MicrophoneKeeper.spawn(executable: executable, host: .init(pid: getpid(), start: start))
             }
