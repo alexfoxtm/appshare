@@ -43,6 +43,27 @@ func mainCase() {
     check(ordered[31]?.title.contains("800×600") == true && ordered[32]?.title.contains("×") == false,
           "main: a known size helps identify a window; an unknown one is left out")
 
+    let uniqueSized = WindowChoiceLabels.make([window(50, "Preview", "Review", 800, 600)])
+    check(uniqueSized[50] == WindowChoiceLabels.Label(title: "Preview — Review", ambiguous: false),
+          "main: a unique window keeps its compact label even with a known size")
+
+    let crossApp = WindowChoiceLabels.make([window(51, "Safari", "Review"),
+                                            window(52, "Notes", "Review")])
+    check(crossApp[51] == WindowChoiceLabels.Label(title: "Safari — Review", ambiguous: false)
+            && crossApp[52] == WindowChoiceLabels.Label(title: "Notes — Review", ambiguous: false),
+          "main: the same title from two apps stays compact")
+
+    let sameApp = WindowChoiceLabels.make([window(53, "Preview", "One"),
+                                           window(54, "Preview", "Two")])
+    check(sameApp[53]?.ambiguous == false && sameApp[54]?.ambiguous == false
+            && sameApp[53]?.title == "Preview — One" && sameApp[54]?.title == "Preview — Two",
+          "main: different titles from one app stay compact")
+
+    let partialSize = WindowChoiceLabels.make([window(55, "Preview", "Review", 800, 0),
+                                               window(56, "Preview", "Review", 0, 600)])
+    check(partialSize.values.allSatisfy { $0.ambiguous && !$0.title.contains("×") },
+          "main: a partially known size is left out")
+
     let untitled = WindowChoiceLabels.make([window(41, "Notes", ""), window(42, "Notes", "")])
     check(untitled[41]?.title != untitled[42]?.title && untitled.values.allSatisfy(\.ambiguous),
           "main: two untitled windows of one app are told apart")
@@ -60,6 +81,8 @@ func failureCase() {
           "failure: even a first look never replaces a vanished destination")
     check(PickerRetention.retained(nil, choices: [gone, sameName], firstLook: true) == nil,
           "failure: a multi-device first look starts unselected")
+    check(PickerRetention.retained(nil, choices: [sameName], firstLook: false) == nil,
+          "failure: a later look never preselects a sole choice")
 
     var grants = ScopedShareGrants(pointer: true, terminal: true, clipboard: true,
                                    microphone: true, defaultInput: true, appAudio: true)
@@ -74,6 +97,9 @@ func failureCase() {
     check(mac.contains("PickerRetention.retained(recipientID") && mac.contains("grants.resetOptional()")
             && mac.contains("PickerRetention.retained(windowID"),
           "failure: Share Window keeps its recipient through the shared rule and drops grants")
+    check(mac.contains("guard picked != recipientID else { return }\n            grants.resetOptional()")
+            && mac.contains("if kept != recipientID {\n            grants.resetOptional()"),
+          "failure: Share Window drops optional grants on a deliberate change and on a lost recipient")
     check(file.contains("PickerRetention.retained(selectedID") && file.contains("(detail)"),
           "failure: Send File keeps its recipient through the shared rule and names it fully at Send")
 }
@@ -97,6 +123,8 @@ func busyCase() {
           "busy: the warning says a share is running and how to stop it")
     check(ScopedShareAvailability.warning(sharing: false, failure: nil) == nil,
           "busy: nothing warns once the share ends and no click failed")
+    check(ScopedShareAvailability.warning(sharing: false, failure: earlier) == earlier,
+          "busy: an ordinary failure shows its own note while no share is live")
 
     // A click refused because a share started shows the live warning, and leaves no note behind.
     let refused = ScopedShareAvailability.refusal(sharing: true, lastNote: earlier)

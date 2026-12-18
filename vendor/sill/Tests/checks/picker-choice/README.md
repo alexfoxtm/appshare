@@ -12,6 +12,11 @@ disabled and the chooser says a share is already running and how to stop it, whe
 when the chooser opened or started while it was open; a refusal never shows an earlier share's
 note, and the button returns when the share ends.
 
+**Mutants:** `run.sh --mutants` changes one behavior at a time in its own copy of the sources (one
+folder per mutant under `.build/checks/picker-choice/mutants/`, never the file itself) and requires
+this check to fail on every one: retention, dropped grants, compact and numbered window labels, the
+two views' wiring, and Share Window's ready, warning and refusal rules.
+
 **Compiles:** `PickerRetention`, `ScopedShareGrants`, `WindowChoiceLabels` and
 `ScopedShareAvailability`, extracted verbatim from `Sources/SillMenuBar/ScopedShareWindow.swift`
 (Foundation only, no views), with this check's `main.swift`.
