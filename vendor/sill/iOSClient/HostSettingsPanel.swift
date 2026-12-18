@@ -19,6 +19,10 @@ struct HostSettingsPanel: View {
     /// What's New: the same, with What's New's one card (TourPolicy.whatsNewRun).
     let whatsNew: () -> Void
     let tourAvailable: Bool
+    /// The one-sentence reason the unavailable tour rows give, or nil when they work.
+    let tourReason: String?
+    /// What's New is a card about Settings: it stays available while only the stream's tour is blocked.
+    let whatsNewAvailable: Bool
     /// Full Screen in This iPad (docs/full-screen-plan.md): the stream screen puts the panel away and hides
     /// its controls; nil where the panel shows no such row.
     var fullScreen: FullScreenRow? = nil
@@ -587,7 +591,6 @@ struct HostSettingsPanel: View {
         inputSettings
         settingsHeading("About")
         tour
-            .disabled(!tourAvailable)
         versionLine
     }
 
@@ -657,22 +660,29 @@ struct HostSettingsPanel: View {
             tourButton(TourPolicy.takeTourTitle,
                        hint: client.hostScopedWindow ? "Walks through the shared window and session controls."
                                                      : TourPolicy.takeTourHint(device: device),
+                       available: tourAvailable,
+                       unavailableReason: tourReason,
                        action: takeTour)
             RowDivider()
-            tourButton(TourPolicy.whatsNewTitle, hint: TourPolicy.whatsNewHint, action: whatsNew)
+            tourButton(TourPolicy.whatsNewTitle, hint: TourPolicy.whatsNewHint,
+                       available: whatsNewAvailable,
+                       unavailableReason: tourReason,
+                       action: whatsNew)
         }
-        Footnote(text: TourPolicy.takeTourFootnote(device: device))
+        Footnote(text: TourPolicy.takeTourFootnote(device: device, reason: tourReason))
     }
 
-    private func tourButton(_ title: String, hint: String, action: @escaping () -> Void) -> some View {
+    private func tourButton(_ title: String, hint: String, available: Bool,
+                            unavailableReason: String?, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .foregroundStyle(Palette.accent)
+                .foregroundStyle(available ? Palette.accent : Palette.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityHint(hint)
+        .disabled(!available)
+        .accessibilityHint(available ? hint : (unavailableReason ?? hint))
         .rowFrame()
     }
 

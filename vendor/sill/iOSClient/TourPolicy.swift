@@ -221,6 +221,25 @@ enum TourReason: String, Equatable {
     case busy
 }
 
+/// Why the Settings tour rows cannot open now, in one sentence for the footnote and VoiceOver.
+enum TourBlock: Equatable {
+    /// The Mac is locked, unlocking, or off console: the stream's tour has no live picture to show.
+    case locked
+    /// A file from the Mac is offered, being received, ready, or being saved.
+    case fileTransfer
+    /// The scoped viewer or another session state is not ready for a card yet.
+    case other
+
+    /// One sentence saying why the row is unavailable now.
+    var sentence: String {
+        switch self {
+        case .locked: return "The tour isn’t available while the Mac is locked."
+        case .fileTransfer: return "The tour isn’t available while a file transfer from the Mac is in progress."
+        case .other: return "The tour isn’t available until this session is ready."
+        }
+    }
+}
+
 enum TourDecision: Equatable {
     /// Show these steps now.
     case show([TourTopic])
@@ -728,8 +747,9 @@ enum TourPolicy {
     static func takeTourHint(device: String) -> String { "Walks through the Mac controls on this \(device)." }
     static let whatsNewTitle = "What’s New"
     static let whatsNewHint = "Shows recent AppShare controls and settings."
-    static func takeTourFootnote(device: String) -> String {
-        "Review the controls on this \(device) or see what’s new in AppShare."
+    static func takeTourFootnote(device: String, reason: String? = nil) -> String {
+        if let reason { return reason }
+        return "Review the controls on this \(device) or see what’s new in AppShare."
     }
 
     /// The title as VoiceOver reads it: its place in the run, when the run has more than one card.
