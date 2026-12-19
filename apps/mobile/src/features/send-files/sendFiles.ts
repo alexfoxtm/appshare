@@ -680,8 +680,8 @@ function totalLabel(items: SendItem[]): string | null {
 }
 
 function sizeLabel(bytes: number): string {
-  if (bytes < 1_000_000) {
-    const kb = Math.max(1, Math.round(bytes / 1_000));
+  const kb = Math.round(bytes / 1_000);
+  if (kb < 1_000) {
     return m(msg`${{ size: kb }} KB`);
   }
   const mb = bytes / 1_000_000;
