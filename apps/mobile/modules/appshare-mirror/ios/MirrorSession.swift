@@ -3626,6 +3626,30 @@ final class MirrorSession {
     guard tap.sent else { throw MirrorModuleError.notOffered }
   }
 
+  /// Send one committed string (a clipboard paste) under the exact control
+  /// presentation. The guards are the key row's, and the text is paced like
+  /// the keyboard's committed text. Nothing here asks the Mac for control or
+  /// changes keyboard state.
+  func sendText(owner: String, focus: MirrorRouteFocus?, text: String, revision: String) async throws {
+    guard ownerToken == owner, focus?.isActive != false else {
+      throw MirrorModuleError.notOffered
+    }
+    guard let issuingFocus = focus, issuingFocus === eligibleControlFocus,
+      issuingFocus.id == controlRevisionBasis?.focusID, revision == controlRevision
+    else { throw MirrorModuleError.superseded }
+    if let focus {
+      guard case let .connected(macId, _) = connection, macId == focus.macId else {
+        throw MirrorModuleError.superseded
+      }
+    }
+    let events = MirrorCommittedText.events(text)
+    guard !events.isEmpty else { return }
+    guard controlInputArmed, let host = liveViewHost,
+      let lease = currentPointerLease(from: host, registration: viewCallbackOwner)
+    else { throw MirrorModuleError.notOffered }
+    writeCommittedText(events, lease: lease, keyboardEpoch: keyboardEpoch)
+  }
+
   private final class RepeatingTap {
     let current: () -> Bool
     var committed = false
