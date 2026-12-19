@@ -12,9 +12,15 @@ import { expect, it, vi } from "vite-plus/test";
 const state = vi.hoisted(() => ({
   mirrorAvailable: null as Promise<boolean> | null,
   resolveMirror: null as ((available: boolean) => void) | null,
-  consumed: true,
+  rejectMirror: null as ((error: unknown) => void) | null,
+  availableCalls: 0,
+  pending: null as { macId: string; revision: string; press?: number } | null,
+  consumeCalls: 0,
   stageMounts: 0,
   canGoBack: true,
+  appState: "active",
+  appListeners: new Set<(state: string) => void>(),
+  blurListeners: new Set<() => void>(),
   goBack: vi.fn(),
   navigate: vi.fn(),
 }));
@@ -27,7 +33,12 @@ vi.mock("@react-navigation/native", () => {
     canGoBack: () => state.canGoBack,
     goBack: state.goBack,
     navigate: state.navigate,
-    addListener: () => () => {},
+    addListener: (event: string, listener: () => void) => {
+      if (event === "blur") state.blurListeners.add(listener);
+      return () => {
+        if (event === "blur") state.blurListeners.delete(listener);
+      };
+    },
   };
   return { useIsFocused: () => true, useNavigation: () => navigation };
 });
@@ -50,17 +61,30 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   AppState: {
     get currentState() {
-      return "active";
+      return state.appState;
     },
-    addEventListener: () => ({ remove: () => {} }),
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      state.appListeners.add(listener);
+      return { remove: () => state.appListeners.delete(listener) };
+    },
   },
 }));
 
 vi.mock("../../../modules/appshare-mirror/src/index.ts", () => ({
   getAppShareMirror: () => ({ addListener: () => ({ remove: () => {} }) }),
-  isHomeMirrorAvailable: () => state.mirrorAvailable,
+  isHomeMirrorAvailable: () => {
+    state.availableCalls += 1;
+    return state.mirrorAvailable;
+  },
 }));
-vi.mock("../connection/savedMacs", () => ({ consumeView: () => state.consumed }));
+vi.mock("../connection/savedMacs", () => ({
+  consumeView: (candidate: { macId: string; revision: string; press?: number }) => {
+    state.consumeCalls += 1;
+    if (state.pending !== candidate) return false;
+    state.pending = null;
+    return true;
+  },
+}));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({
     children,
@@ -108,14 +132,29 @@ vi.mock("./MirrorStage", () => ({
 function reset() {
   state.mirrorAvailable = null;
   state.resolveMirror = null;
-  state.consumed = true;
+  state.rejectMirror = null;
+  state.availableCalls = 0;
+  state.pending = null;
+  state.consumeCalls = 0;
   state.stageMounts = 0;
   state.canGoBack = true;
+  state.appState = "active";
+  state.appListeners.clear();
+  state.blurListeners.clear();
   state.goBack.mockReset();
   state.navigate.mockReset();
 }
 
 const selection = { macId: "mac-1", revision: "r1" };
+
+function mountWith(
+  Component: typeof import("./MirrorRouteScreen").MirrorRouteScreen,
+  routeSelection: typeof selection,
+) {
+  return createElement(Component, {
+    route: { name: "Mirror", key: "mirror-pin", params: { selection: routeSelection } },
+  } as never);
+}
 
 async function mount() {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -124,11 +163,7 @@ async function mount() {
   const root = createRoot(container);
   const { MirrorRouteScreen } = await import("./MirrorRouteScreen");
   await act(async () => {
-    root.render(
-      createElement(MirrorRouteScreen, {
-        route: { name: "Mirror", key: "mirror-pin", params: { selection } },
-      } as never),
-    );
+    root.render(mountWith(MirrorRouteScreen, selection));
   });
   return {
     container,
@@ -136,12 +171,34 @@ async function mount() {
     button: (label: string) =>
       container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`),
     text: () => container.textContent ?? "",
+    rerender: (next: typeof selection) =>
+      act(async () => root.render(mountWith(MirrorRouteScreen, next))),
     dispose: () => act(async () => root.unmount()),
   };
 }
 
+function captureUnhandled() {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  return {
+    unhandled,
+    stop: () => process.off("unhandledRejection", onUnhandled),
+  };
+}
+
+async function flushRejection() {
+  await act(async () => {
+    await Promise.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+}
+
 it("states the pending read as a polite status with one enabled exit and no trap", async () => {
   reset();
+  state.pending = selection;
   state.mirrorAvailable = new Promise((resolve) => {
     state.resolveMirror = resolve;
   });
@@ -182,7 +239,7 @@ it("states the pending read as a polite status with one enabled exit and no trap
 it("opens Connections when Back has no history to pop", async () => {
   reset();
   // No selection can be admitted: the fallback is up synchronously.
-  state.consumed = false;
+  state.pending = null;
   state.canGoBack = false;
   const ui = await mount();
   try {
@@ -191,5 +248,144 @@ it("opens Connections when Back has no history to pop", async () => {
     expect(state.goBack).not.toHaveBeenCalled();
   } finally {
     await ui.dispose();
+  }
+});
+
+it("shows the unavailable panel when the availability ask rejects, with no unhandled rejection", async () => {
+  reset();
+  state.pending = selection;
+  state.mirrorAvailable = new Promise((_resolve, reject) => {
+    state.rejectMirror = reject;
+  });
+  const unhandled = captureUnhandled();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const ui = await mount();
+  try {
+    expect(ui.text()).toContain("Checking Mirror availability");
+    await act(async () => {
+      state.rejectMirror!(new Error("bridge missing"));
+    });
+    await flushRejection();
+    // The rejection is handled and logged, never leaked.
+    expect(unhandled.unhandled).toEqual([]);
+    expect(warn).toHaveBeenCalledOnce();
+    // The existing unavailable panel and its Back exit replace Starting.
+    expect(ui.text()).toContain("Mirror isn’t available");
+    expect(ui.text()).toContain("Open a saved Mac to start mirroring.");
+    expect(ui.container.querySelector('[role="header"]')!.textContent).toBe(
+      "Mirror isn’t available",
+    );
+    expect(ui.buttons().map((button) => button.getAttribute("aria-label"))).toEqual(["Back"]);
+    expect(ui.button("Back")!.disabled).toBe(false);
+    expect(state.stageMounts).toBe(0);
+  } finally {
+    warn.mockRestore();
+    unhandled.stop();
+    await ui.dispose();
+  }
+});
+
+it("releases the press after a rejected ask so a fresh press retries", async () => {
+  reset();
+  state.pending = selection;
+  state.mirrorAvailable = new Promise((_resolve, reject) => {
+    state.rejectMirror = reject;
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const ui = await mount();
+  try {
+    await act(async () => {
+      state.rejectMirror!(new Error("bridge missing"));
+    });
+    await flushRejection();
+    expect(state.availableCalls).toBe(1);
+    expect(state.consumeCalls).toBe(1);
+
+    // A background/foreground return must not treat the failed press as a
+    // resume: the panel stays and the stage never mounts.
+    state.appState = "background";
+    act(() => {
+      for (const listener of state.appListeners) listener("background");
+    });
+    state.appState = "active";
+    act(() => {
+      for (const listener of state.appListeners) listener("active");
+    });
+    expect(state.stageMounts).toBe(0);
+    expect(ui.text()).toContain("Mirror isn’t available");
+
+    // Leave the route, then press the same Mac again: a new press must ask
+    // availability again instead of inheriting the failed claim.
+    act(() => {
+      for (const listener of state.blurListeners) listener();
+    });
+    const consumedBeforePress = state.consumeCalls;
+    const nextPress = { macId: "mac-1", revision: "r1", press: 2 };
+    state.pending = nextPress;
+    state.mirrorAvailable = new Promise((resolve) => {
+      state.resolveMirror = resolve;
+    });
+    await ui.rerender(nextPress);
+    expect(state.availableCalls).toBe(2);
+    expect(state.consumeCalls).toBe(consumedBeforePress + 1);
+    await act(async () => state.resolveMirror!(true));
+    expect(state.stageMounts).toBe(1);
+  } finally {
+    warn.mockRestore();
+    await ui.dispose();
+  }
+});
+
+it("ignores a rejection that lands after blur or unmount", async () => {
+  reset();
+  state.pending = selection;
+  state.mirrorAvailable = new Promise((_resolve, reject) => {
+    state.rejectMirror = reject;
+  });
+  const unhandled = captureUnhandled();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const ui = await mount();
+  try {
+    // Blur before the ask settles: the panel is already up and the rejection
+    // must not log or change the state.
+    act(() => {
+      for (const listener of state.blurListeners) listener();
+    });
+    expect(ui.text()).toContain("Mirror isn’t available");
+    await act(async () => {
+      state.rejectMirror!(new Error("bridge missing after blur"));
+    });
+    await flushRejection();
+    expect(warn).not.toHaveBeenCalled();
+    expect(unhandled.unhandled).toEqual([]);
+    expect(ui.text()).toContain("Mirror isn’t available");
+    expect(state.stageMounts).toBe(0);
+  } finally {
+    unhandled.stop();
+    await ui.dispose();
+    warn.mockRestore();
+  }
+
+  // A rejection delivered after unmount is quiet too.
+  reset();
+  state.pending = selection;
+  state.mirrorAvailable = new Promise((_resolve, reject) => {
+    state.rejectMirror = reject;
+  });
+  const unhandledAfterUnmount = captureUnhandled();
+  const warnAfterUnmount = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const second = await mount();
+  await second.dispose();
+  try {
+    await act(async () => {
+      state.rejectMirror!(new Error("bridge missing after unmount"));
+    });
+    await flushRejection();
+    expect(warnAfterUnmount).not.toHaveBeenCalled();
+    expect(unhandledAfterUnmount.unhandled).toEqual([]);
+    expect(second.container.innerHTML).toBe("");
+  } finally {
+    warnAfterUnmount.mockRestore();
+    unhandledAfterUnmount.stop();
   }
 });
