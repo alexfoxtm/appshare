@@ -3933,6 +3933,49 @@ it("draws one keyboard control and keeps it reachable while the IME is open", as
   }
 });
 
+it.skipIf(isAndroid)(
+  "keeps the Duo key row's one Close action in the bar when only keys are open",
+  async () => {
+    await using duo = await openPopover({
+      window: { width: 673, height: 841 },
+      insets: { top: 32, bottom: 20, left: 0, right: 0 },
+      posture: {
+        orientation: "vertical",
+        bent: true,
+        rect: { x: 336, y: 0, width: 8, height: 841 },
+      },
+    });
+    await startSharedControl(duo);
+    await duo.rerender();
+    expect(duo.container.querySelector('[aria-label="Key row"]')).toBeNull();
+    await duo.press("More options");
+    await duo.press("Keys");
+    const strip = duo.container.querySelector('[aria-label="Key row"]')!;
+    expect(strip).not.toBeNull();
+    // The bar owns the row's one toggle and names closing it Close keys.
+    const bar = duo.controls()!;
+    const barLabels = [...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
+    expect(barLabels).toContain("Close keys");
+    expect(barLabels).not.toContain("Hide keyboard");
+    expect(barLabels).not.toContain("Show keyboard");
+    const keyboardButtons = () =>
+      [...duo.container.querySelectorAll("button")].filter((button) =>
+        /^(Hide keyboard|Show keyboard|Close keys)$/.test(button.getAttribute("aria-label") ?? ""),
+      );
+    expect(keyboardButtons()).toHaveLength(1);
+    expect(bar.contains(keyboardButtons()[0]!)).toBe(true);
+    expect(strip.querySelector('button[aria-label="Close keys"]')).toBeNull();
+    expect(strip.querySelector('button[aria-label="Hide keyboard"]')).toBeNull();
+    // Closing the row is local: no IME is up, so the Mac is never asked.
+    native.setRouteKeyboard.mockClear();
+    await duo.press("Close keys");
+    expect(duo.container.querySelector('[aria-label="Key row"]')).toBeNull();
+    expect(duo.controls()!.querySelector('button[aria-label="Close keys"]')).toBeNull();
+    expect(duo.button("Show keyboard")).not.toBeNull();
+    expect(native.setRouteKeyboard).not.toHaveBeenCalled();
+  },
+);
+
 it("short landscape with no IME room keeps one keyboard owner: dismissal reachable, lost grant inert", async () => {
   // A 390 pt pane with a 300 pt IME cannot hold the 44 pt strip under the
   // bar: the bar owns the one Keyboard control instead of inventing a strip.
