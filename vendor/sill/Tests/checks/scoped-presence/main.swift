@@ -35,6 +35,19 @@ check(Presence.live(frame).liveBounds == frame && Presence.offscreen(frame).live
         && Presence.unknown.liveBounds == nil && Presence.closed.liveBounds == nil,
       "only a live look gives bounds: off screen or unknown is never input's or capture's")
 
+// MARK: Why a kept window waits (#390)
+
+check(CatalogWindows.waitReason(.offscreen(frame), appHidden: false, minimized: true) == .minimized,
+      "a minimized window waits as minimized")
+check(CatalogWindows.waitReason(.offscreen(frame), appHidden: false, minimized: false) == .otherSpace,
+      "an off-screen window that is not minimized is on another Space")
+check(CatalogWindows.waitReason(.offscreen(nil), appHidden: true, minimized: nil) == .appHidden,
+      "a hidden app's window waits as appHidden, whatever Accessibility answers")
+check(CatalogWindows.waitReason(.live(frame), appHidden: false, minimized: true) == nil
+        && CatalogWindows.waitReason(.closed, appHidden: true, minimized: nil) == nil
+        && CatalogWindows.waitReason(.unknown, appHidden: false, minimized: nil) == nil,
+      "a live, closed or not-yet-judged window names no wait reason")
+
 // MARK: The paths, as the coordinator reads them
 
 /// What one path does with one look. `keep`: the share, its exact window and its grant stay.
@@ -364,6 +377,30 @@ check(watchSource?.contains("CatalogWindows.keepsSelectedWindow(presence)") == t
 check(watchSource?.contains("pending != share.frame, share.publication.singleWindowID != nil") == true
         && watchSource?.contains("self.retireMovedSingleWindow(share, presence: presence)") == true,
       "a returning single window that moved retires its choice and keeps the device")
+let watchReturn = section(watchSource, from: "let presence = share.windowPresence()",
+                          to: "if !share.switchingSibling, let resume")
+check(watchReturn?.contains("self.reportWindowBack(share)") == true,
+      "the watch reports the window back before it resumes capture")
+let waitSource = body(shareSource, from: "func windowWaitReason(", to: "nonisolated static func presence(")
+check(waitSource?.contains("CatalogWindows.waitReason(presence") == true
+        && waitSource?.contains("process.isHidden ? nil : WindowSizer.isMinimized(window)") == true,
+      "the wait reason names a hidden app first, else Accessibility's minimized answer for the window")
+let waitReport = body(coordinator, from: "private func reportWindowWait(", to: "/// Ends one wait report")
+check(waitReport?.contains("if case .reason = share.reportedWindowWait { return }") == true
+        && waitReport?.contains("share.windowWaiting reason=") == true
+        && waitReport?.contains("sendWindowWait(share, reason: reason)") == true,
+      "one waiting message per wait, and its reason in the log")
+let waitBack = body(coordinator, from: "private func reportWindowBack(", to: "/// Kind 226")
+check(waitBack?.contains("share.windowBack") == true
+        && waitBack?.contains("sendWindowWait(share, reason: nil)") == true,
+      "the return logs windowBack and tells the device once")
+let waitSend = body(coordinator, from: "private func sendWindowWait(", to: "/// Ends a frozen single-window choice")
+check(waitSend?.contains("server.sendSharedWindowWait(message, to: share.connection, generation: share.publication.generation)") == true,
+      "the wait goes to its exact recipient under the live generation, on a dedicated socket too")
+let waitServer = body(server, from: "func sendSharedWindowWait(", to: "/// Kind 202's one-shot open reply")
+check(waitServer?.contains("allowsWindowWait(to: id, generation: generation) == true") == true
+        && waitServer?.contains("!lockGate.locked") == true,
+      "the wait is sent only under its reserved grant and an unlocked Mac")
 
 let lossSource = body(coordinator, from: "let onUnavailable: ((WindowCapture.ScopedLoss) -> Void)? = scopedGeneration.map",
                       to: "let streamStart = ProcessInfo.processInfo.systemUptime")
@@ -380,6 +417,8 @@ check(singleLoss?.contains("presence.liveBounds == share.frame") == true
       "a closed or refused single window still ends the frozen choice")
 check(singleLoss?.contains("self.retireMovedSingleWindow(share, presence: presence)") == true,
       "a moved single window retires its choice through the kept-device path")
+check(lossSource?.contains("self.reportWindowWait(share, presence: presence)") == true,
+      "a capture loss reports the same wait, never a second message")
 let movedSingle = body(coordinator, from: "private func retireMovedSingleWindow(",
                        to: "private func resetViewerMode(")
 check(movedSingle?.contains("keepingConnection: true)") == true
@@ -529,6 +568,31 @@ _ = keptSingle.begin(ViewerModeRequest(generation: keptSingleOffer.generation, m
                      at: 1)
 check(!keptSingle.retryNote(appRetryNote),
       "a dedicated single-window flow is never kept by the app note")
+
+// A dedicated single-window link delivers the shared window's wait and its return (#390): the
+// private send's allowlist is this policy, and `keptSingle` above is a real dedicated flow.
+let waitMessage = StreamMessage(kind: .sharedWindowWait, timestamp: 0, isKeyframe: false,
+                                payload: Wire.encode(SharedWindowWait(reason: .minimized)))
+let backMessage = StreamMessage(kind: .sharedWindowWait, timestamp: 0, isKeyframe: false,
+                                payload: Wire.encode(SharedWindowWait(reason: nil)))
+check(keptSingle.isDedicated
+        && DedicatedLinkPolicy.admits(waitMessage.kind, terminalConsent: false)
+        && Wire.decode(SharedWindowWait.self, from: waitMessage.payload)?.reason == .minimized
+        && DedicatedLinkPolicy.admits(backMessage.kind, terminalConsent: false)
+        && Wire.decode(SharedWindowWait.self, from: backMessage.payload)?.reason == nil,
+      "a dedicated link delivers the shared window's wait and its return")
+for kind: StreamMessageKind in [.windowList, .captureGeometry, .pong, .tick] {
+    check(DedicatedLinkPolicy.admits(kind, terminalConsent: false), "a dedicated link still delivers \(kind)")
+}
+check(!DedicatedLinkPolicy.admits(.input, terminalConsent: false)
+        && !DedicatedLinkPolicy.admits(.hostSettings, terminalConsent: true)
+        && !DedicatedLinkPolicy.admits(.terminalSession, terminalConsent: false)
+        && DedicatedLinkPolicy.admits(.terminalSession, terminalConsent: true),
+      "a dedicated link refuses what it never carries; its Terminal session needs consent")
+let dedicatedSend = body(server, from: "private func send(_ data: Data, to client: Client, isKeyframe: Bool = false",
+                         to: "let now = Date().timeIntervalSince1970")
+check(dedicatedSend?.contains("DedicatedLinkPolicy.admits(kind, terminalConsent: consent)") == true,
+      "the dedicated send's allowlist is the policy the check drives")
 
 let returnSource = body(coordinator, from: "private func resumeScopedShareFromBackground(",
                         to: "private func cancelBackgroundHold(")

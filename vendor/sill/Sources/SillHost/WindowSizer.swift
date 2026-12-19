@@ -459,6 +459,20 @@ final class WindowSizer {
         return Self.axWindow(matching: window, in: app)
     }
 
+    /// Whether Accessibility says this window is minimized (#390's wait reason). Matched as
+    /// `element(for:)` matches it, by title or frame, so it also answers while the window is off
+    /// screen. Nil when Accessibility is off, no window matches, or the app does not answer: the
+    /// caller then names no minimized reason rather than guess.
+    static func isMinimized(_ window: SCWindow) -> Bool? {
+        guard AXIsProcessTrusted(), let pid = window.owningApplication?.processID else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        guard let ax = axWindow(matching: window, in: app) else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(ax, kAXMinimizedAttribute as CFString, &value) == .success else { return nil }
+        return (value as? Bool) == true
+    }
+
     /// Scope the AX element to the CG window's owner and live frame. Untitled bundled windows need
     /// a sole CG and AX candidate at that frame. Chrome, Mail and Activity Monitor can decorate AX titles.
     func scopedElement(for window: SCWindow, onMissingCGTitle: () -> Void = {}) -> AXUIElement? {

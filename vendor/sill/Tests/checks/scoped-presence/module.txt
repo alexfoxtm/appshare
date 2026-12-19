@@ -1,8 +1,10 @@
 Sources/SillHost/CatalogWindows.swift
+Sources/SillHost/DedicatedLinkPolicy.swift
 Sources/SillHost/HostViewerModeSession.swift
 Sources/StreamProtocol/Switcher.swift
 Sources/StreamProtocol/ScopedDivider.swift
 Sources/StreamProtocol/StreamMessage.swift
+Sources/StreamProtocol/SharedWindowWait.swift
 Sources/StreamProtocol/Compatibility.swift
 Sources/StreamProtocol/MacTerminal.swift
 flags: -package-name sill

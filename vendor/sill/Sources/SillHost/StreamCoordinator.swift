@@ -5088,7 +5088,7 @@ package final class StreamCoordinator {
                                     // No input, no media and no restart against stale bounds: the watch
                                     // resumes the exact window when it is back.
                                     share.captureResumePending = .init(lostEpoch: captureEpoch)
-                                    self.sessionLog.notice("share.windowWaiting win=\(share.window.windowID, privacy: .public)")
+                                    self.reportWindowWait(share, presence: presence)
                                 } else {
                                     // The exact window moved: its frozen choice ends, as the watch
                                     // does, but the device keeps its connection.
@@ -5115,7 +5115,7 @@ package final class StreamCoordinator {
                                 // No input, no media and no restart against stale bounds: the watch
                                 // resumes the exact window when it is back.
                                 share.captureResumePending = .init(lostEpoch: captureEpoch)
-                                self.sessionLog.notice("share.windowWaiting win=\(share.window.windowID, privacy: .public)")
+                                self.reportWindowWait(share, presence: presence)
                             }
                         } else {
                             await self.scopedWindowDisappeared(share, trigger: loss.logReason)
@@ -9476,7 +9476,6 @@ extension StreamCoordinator {
         if let encoder { capture.recoverKeyframe(using: encoder) }
         scopedWatch = Task { @MainActor [weak self, weak share] in
             var nextWindowLook: TimeInterval = 0
-            var reportedWaiting = false
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled, let self, let share, self.scopedShare === share else { return }
@@ -9570,6 +9569,7 @@ extension StreamCoordinator {
                     continue
                 }
                 let presence = share.windowPresence()
+                if presence.liveBounds != nil { self.reportWindowBack(share) }
                 if !share.switchingSibling, let resume = share.captureResumePending, let pending = presence.liveBounds,
                    pending.width >= 1, pending.height >= 1 {
                     share.captureResumePending = nil
@@ -9599,13 +9599,9 @@ extension StreamCoordinator {
                         await self.scopedWindowDisappeared(share)
                         return
                     }
-                    if !reportedWaiting {
-                        reportedWaiting = true
-                        self.sessionLog.notice("share.windowWaiting win=\(share.window.windowID, privacy: .public)")
-                    }
+                    self.reportWindowWait(share, presence: presence)
                     continue
                 }
-                reportedWaiting = false
                 if share.switchingSibling { continue }
                 if bounds != share.frame {
                     self.rebindScopedBounds(share)
@@ -13589,6 +13585,46 @@ extension StreamCoordinator {
         }
         if mirrorOwnerElsewhere { return [.mirror] }
         return offersTerminal ? [.mirror, .windows, .terminal] : [.mirror, .windows]
+    }
+
+    /// Tells one shared device, once per wait, that its window is off screen and why (#390): the
+    /// share, its grant and the connection stay, only the picture waits. A look that cannot name a
+    /// reason (a failed window-server read) keeps the old line and sends nothing.
+    private func reportWindowWait(_ share: ScopedWindowShare, presence: CatalogWindows.ScopedPresence) {
+        if case .reason = share.reportedWindowWait { return }
+        let report: ScopedWindowShare.WindowWaitReport
+        if let reason = share.windowWaitReason(presence), let wire = SharedWindowWait.Reason(rawValue: reason.rawValue) {
+            report = .reason(wire)
+        } else if presence == .unknown {
+            report = .unreadable
+        } else {
+            return
+        }
+        guard share.reportedWindowWait != report else { return }
+        share.reportedWindowWait = report
+        switch report {
+        case .reason(let reason):
+            sessionLog.notice("share.windowWaiting reason=\(reason.rawValue, privacy: .public) win=\(share.window.windowID, privacy: .public)")
+            sendWindowWait(share, reason: reason)
+        case .unreadable:
+            sessionLog.notice("share.windowWaiting win=\(share.window.windowID, privacy: .public)")
+        }
+    }
+
+    /// Ends one wait report (#390): the log line and, after a named wait, the message that the
+    /// window is back. Frames resume on the same grant.
+    private func reportWindowBack(_ share: ScopedWindowShare) {
+        guard let report = share.reportedWindowWait else { return }
+        share.reportedWindowWait = nil
+        sessionLog.notice("share.windowBack win=\(share.window.windowID, privacy: .public)")
+        if case .reason = report { sendWindowWait(share, reason: nil) }
+    }
+
+    /// Kind 226 to the exact recipient of the live share, under its generation.
+    private func sendWindowWait(_ share: ScopedWindowShare, reason: SharedWindowWait.Reason?) {
+        let message = StreamMessage(kind: .sharedWindowWait, timestamp: Date().timeIntervalSince1970,
+                                    isKeyframe: false, payload: Wire.encode(SharedWindowWait(reason: reason)))
+        server.sendSharedWindowWait(message, to: share.connection, generation: share.publication.generation)
     }
 
     /// Ends a frozen single-window choice whose exact window moved, without dropping the device:

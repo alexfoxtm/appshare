@@ -253,6 +253,21 @@ enum CatalogWindows {
         }
     }
 
+    /// Why a shared window that is still open waits off screen (#390), as its device is told: the
+    /// app hidden, Accessibility's minimized answer for the exact window, else another Space.
+    enum WaitReason: String, Equatable, Sendable {
+        case minimized, otherSpace, appHidden
+    }
+
+    /// The reason for one off-screen look, or nil while the window is live, closed or not yet
+    /// judged. The app being hidden is known without Accessibility; every other off-screen look
+    /// is another Space unless Accessibility says the window is minimized.
+    static func waitReason(_ presence: ScopedPresence, appHidden: Bool, minimized: Bool?) -> WaitReason? {
+        guard case .offscreen = presence else { return nil }
+        if appHidden { return .appHidden }
+        return minimized == true ? .minimized : .otherSpace
+    }
+
     /// A rollback has already disclosed this exact window and need not match its former title.
     static func matchesPick(_ window: Window, ownPID: Int32, pid: Int32, title: String?) -> Bool {
         window.pid == pid && (title == nil || (window.title ?? "") == title) && lists(window, ownPID: ownPID)
