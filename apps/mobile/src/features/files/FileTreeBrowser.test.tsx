@@ -1,5 +1,3 @@
-// @vitest-environment jsdom
-
 /**
  * An empty file list and a failed one are different states: the failure names
  * the error and offers a retry, while the empty list says whether a search or
@@ -28,16 +26,6 @@ vi.mock("react-native", () => ({
       {children}
     </button>
   ),
-}));
-vi.mock("gt-react-native", () => ({
-  T: ({ children }: { children?: ReactNode }) => <>{children}</>,
-  useGT:
-    () =>
-    (strings: TemplateStringsArray, ...values: unknown[]) =>
-      strings.reduce(
-        (out, part, index) => out + part + (index < values.length ? String(values[index]) : ""),
-        "",
-      ),
 }));
 vi.mock("@legendapp/list/react-native", () => ({
   LegendList: <T,>(props: {
@@ -88,6 +76,7 @@ const baseProps: Props = {
   setExpandedPaths: () => {},
   entries,
   error: null,
+  directoryErrors: new Map<string, string>(),
   isPending: false,
   isRefreshing: false,
   searchQuery: "",
@@ -107,6 +96,13 @@ function setup() {
   const root = createRoot(container);
   return {
     text: () => container.textContent ?? "",
+    async press(label: string) {
+      const button = [...container.querySelectorAll("button")].find(
+        (candidate) => candidate.textContent === label,
+      );
+      if (!button) throw new Error(`No button labeled ${label}`);
+      await act(async () => button.click());
+    },
     async render(overrides: Partial<Props>) {
       await act(async () => root.render(<FileTreeBrowser {...baseProps} {...overrides} />));
     },
@@ -142,6 +138,45 @@ it("names a search with no matches instead of an empty workspace", async () => {
     expect(ui.text()).toContain("No files found");
     expect(ui.text()).toContain("Try a different search.");
     expect(ui.text()).not.toContain("The workspace is empty.");
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("shows a failed subfolder's error, and Try Again reloads that folder", async () => {
+  const ui = setup();
+  const onLoadDirectory = vi.fn();
+  try {
+    await ui.render({
+      entries: [
+        { path: "docs", kind: "directory" },
+        { path: "docs/nested", kind: "directory" },
+      ],
+      expandedPaths: new Set(["docs", "docs/nested"]),
+      directoryErrors: new Map([["docs/nested", "Permission denied"]]),
+      onLoadDirectory,
+    });
+    expect(ui.text()).toContain("Couldn't open this folder");
+    expect(ui.text()).toContain("Permission denied");
+
+    await ui.press("Try Again");
+
+    expect(onLoadDirectory).toHaveBeenLastCalledWith("docs/nested", true);
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("keeps an empty folder that loaded fine empty, without an error", async () => {
+  const ui = setup();
+  try {
+    await ui.render({
+      entries: [{ path: "docs", kind: "directory" }],
+      expandedPaths: new Set(["docs"]),
+    });
+    expect(ui.text()).toContain("docs");
+    expect(ui.text()).not.toContain("Couldn't open this folder");
+    expect(ui.text()).not.toContain("Files unavailable");
   } finally {
     await ui.dispose();
   }
