@@ -447,6 +447,24 @@ check("pairing-wifi-accepted",
 check("pairing-wired-device-refused", !LANRoute.isPairingInterface(.wiredEthernet, simulator: false))
 check("pairing-wired-simulator-accepted", LANRoute.isPairingInterface(.wiredEthernet, simulator: true))
 
+// Enrollment path policy (828): the Mac Studio host is wired (en0) with Wi-Fi
+// off. The Simulator's host path satisfies enrollment; a physical device keeps
+// its Wi-Fi-only monitor and rejects wired as "no-wifi".
+check("pairing-path-wired-simulator-satisfied",
+      LANRoute.isPairingPath(satisfied: true, usesWifi: false, usesWiredEthernet: true, simulator: true))
+check("pairing-path-wired-device-no-wifi",
+      !LANRoute.isPairingPath(satisfied: true, usesWifi: false, usesWiredEthernet: true, simulator: false))
+check("pairing-path-wifi-accepted-both",
+      LANRoute.isPairingPath(satisfied: true, usesWifi: true, usesWiredEthernet: false, simulator: false) &&
+      LANRoute.isPairingPath(satisfied: true, usesWifi: true, usesWiredEthernet: false, simulator: true))
+check("pairing-path-unsatisfied-rejected",
+      !LANRoute.isPairingPath(satisfied: false, usesWifi: true, usesWiredEthernet: true, simulator: true) &&
+      !LANRoute.isPairingPath(satisfied: false, usesWifi: true, usesWiredEthernet: true, simulator: false))
+check("pairing-path-other-interface-rejected",
+      !LANRoute.isPairingPath(satisfied: true, usesWifi: false, usesWiredEthernet: false, simulator: true))
+check("pairing-path-default-follows-build",
+      LANRoute.isPairingPath(satisfied: true, usesWifi: false, usesWiredEthernet: true) == LANRoute.isSimulator)
+
 // Source audit: every pairing/session gate routes through the one helper, so
 // a device build stays exactly Wi-Fi-only.
 let moduleRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
