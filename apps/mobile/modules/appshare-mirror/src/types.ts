@@ -269,6 +269,8 @@ export type MirrorError = {
     | "macLocked"
     | "noPicture"
     | "superseded"
+    /** The mounted view refused the keyboard show (stale view, no armed grant or no IME). */
+    | "keyboardUnavailable"
     // Native Home route and lifecycle codes (`MirrorModuleError.code`).
     | "homeRouteUnavailable"
     | "homeRouteAmbiguous"

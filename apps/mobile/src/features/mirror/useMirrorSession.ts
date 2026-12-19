@@ -2902,9 +2902,15 @@ export function useMirrorSession(
       if (visible) {
         if (keyboardInFlightRef.current !== null) return null;
         if (controlAttemptRef.current?.kind === "stop") return null;
-        if (presentation.consent !== "active") return null;
-        if (!isControlRevision(presentation.revision)) return null;
-        if (!isControlTargetCurrent(presentation, false)) return null;
+        // A show the drawn grant can no longer carry is named, never silent:
+        // the button cannot see a stale revision or a replaced view.
+        if (presentation.consent !== "active") return describeMirrorError("keyboardUnavailable");
+        if (!isControlRevision(presentation.revision)) {
+          return describeMirrorError("keyboardUnavailable");
+        }
+        if (!isControlTargetCurrent(presentation, false)) {
+          return describeMirrorError("keyboardUnavailable");
+        }
       } else {
         // Hiding is local: fence a show in flight instead of waiting on it.
         keyboardInFlightRef.current = null;
@@ -3798,7 +3804,7 @@ export function useMirrorSession(
         commitAutoKeyboard(null);
         return visible
           ? controlPresentation === null
-            ? Promise.resolve(null)
+            ? Promise.resolve(describeMirrorError("keyboardUnavailable"))
             : setControlKeyboard(controlPresentation, true)
           : controlPresentation !== null
             ? setControlKeyboard(controlPresentation, false)

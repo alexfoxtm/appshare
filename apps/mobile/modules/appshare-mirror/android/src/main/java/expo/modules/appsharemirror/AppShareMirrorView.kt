@@ -56,6 +56,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private val onPictureReady by EventDispatcher()
   private val onTakeControl by EventDispatcher()
   private val onDropFiles by EventDispatcher()
+  private val onNotice by EventDispatcher()
 
   var startAt: String = "fit"
     set(value) {
@@ -242,7 +243,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     color = 0xB3FFFFFF.toInt()
     style = Paint.Style.STROKE
   }
-  private var installedKeyboard: ((Boolean) -> Unit)? = null
+  private var installedKeyboard: ((Boolean, Boolean) -> Boolean)? = null
   private var installedControlKey: (() -> MirrorControlLease?)? = null
   /** The live IME editor and the keys it holds down, each bound to its lease. */
   private var editor: MirrorControlInputConnection? = null
@@ -251,6 +252,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private val heldKeys = HashMap<Int, Pair<MirrorControlLease, Long>>()
   /** The last IME inset state: a dismissal is reported only after a real show. */
   private var imeInsetVisible = false
+  /** The last IME show asked; a posted retry from an older one is dropped. */
+  private var keyboardShowAttempt = 0
   /** True only while this view's surface actually shows the session's picture. */
   private var pictureShown = false
   /** True while a hardware pointer hovers inside the Mac picture. */
@@ -365,8 +368,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val pointerRelease: () -> ByteArray? = { capturePointerRelease() }
     installedPointerRelease = pointerRelease
     session.onCapturePointerRelease = pointerRelease
-    val keyboard: (Boolean) -> Unit = { visible ->
-      if (visible) showKeyboard() else hideKeyboard(force = true)
+    val keyboard: (Boolean, Boolean) -> Boolean = { visible, explicit ->
+      if (visible) {
+        showKeyboard(explicit)
+      } else {
+        hideKeyboard(force = true)
+        true
+      }
     }
     installedKeyboard = keyboard
     session.onControlKeyboard = keyboard
@@ -2249,19 +2257,39 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       (editor != null || (installedKeyboard != null && session.onControlKeyboard === installedKeyboard))
 
   /**
-   * Ask the IME for this view. A refused show clears the wanted state instead
-   * of leaving wanted=true with no responder, so the next toggle retries.
+   * Ask the IME for this view. Returns whether the request was accepted: a
+   * show that cannot even be asked (stale view, unarmed lease, refused focus)
+   * clears the wanted state and answers false, so the session can tell the
+   * person instead of leaving a button that does nothing. A first request the
+   * IME refuses after a focus move is retried once on the next turn; the retry
+   * owns the answer from there, and only the person's own press ([explicit])
+   * gets a notice when it fails.
    */
-  private fun showKeyboard() {
+  private fun showKeyboard(explicit: Boolean): Boolean {
     if (!presentationCurrent() || !session.controlInputArmed) {
       if (ownsKeyboardPresentation()) session.controlKeyboardHidden()
-      return
+      return false
     }
     isFocusable = true
     isFocusableInTouchMode = true
-    if (!requestFocus() || ime?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT) != true) {
+    if (!requestFocus()) {
       session.controlKeyboardHidden()
+      return false
     }
+    // A retry belongs to the show that posted it: a newer show owns the answer.
+    val attempt = ++keyboardShowAttempt
+    if (ime?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT) == true) return true
+    // The IME tracks the focused view one traversal late, so the call right
+    // after a focus move is often refused. Retry once; a still-refused show
+    // drops the wanted state, and a press that asked for it says so.
+    post {
+      if (attempt != keyboardShowAttempt) return@post
+      if (!session.controlKeyboardWanted) return@post
+      if (ime?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT) == true) return@post
+      session.controlKeyboardHidden()
+      if (explicit) onNotice(mapOf("message" to KEYBOARD_UNAVAILABLE))
+    }
+    return true
   }
 
   /**
@@ -2684,5 +2712,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   private companion object {
     const val TAG = "AppShareMirror"
+
+    /** Said when the IME refuses a show: the wanted state is already cleared. */
+    const val KEYBOARD_UNAVAILABLE = "The keyboard didn’t open. Try again."
   }
 }

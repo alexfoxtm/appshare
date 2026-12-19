@@ -555,7 +555,7 @@ class AppShareMirrorModule : Module() {
       // JavaScript requests the view as `Mirror`, as on iOS.
       Name("Mirror")
 
-      Events("onViewportChange", "onPictureReady", "onTakeControl", "onDropFiles")
+      Events("onViewportChange", "onPictureReady", "onTakeControl", "onDropFiles", "onNotice")
 
       Prop("startAt") { view: AppShareMirrorView, startAt: String? ->
         view.startAt = startAt ?: "fit"

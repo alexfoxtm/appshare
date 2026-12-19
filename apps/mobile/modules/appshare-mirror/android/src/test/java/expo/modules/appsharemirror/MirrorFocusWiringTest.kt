@@ -1,6 +1,7 @@
 package expo.modules.appsharemirror
 
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -19,6 +20,8 @@ import org.junit.Test
 class MirrorFocusWiringTest {
   private val androidView =
     "android/src/main/java/expo/modules/appsharemirror/AppShareMirrorView.kt"
+  private val androidModule =
+    "android/src/main/java/expo/modules/appsharemirror/AppShareMirrorModule.kt"
   private val androidSession =
     "android/src/main/java/expo/modules/appsharemirror/MirrorSession.kt"
 
@@ -80,6 +83,76 @@ class MirrorFocusWiringTest {
     )) {
       assertTrue("a focus loss must $call", release.contains(call))
     }
+  }
+
+  /**
+   * Every event the view dispatches is declared for export. Expo resolves a
+   * view event against the module's `Events(...)` and silently drops an
+   * undeclared one, so a notice (or any other callback) missing there is dead
+   * on the platform even though the view sends it.
+   */
+  @Test
+  fun everyViewEventIsExported() {
+    val declared = Regex("""private val (\w+) by EventDispatcher\(\)""")
+      .findAll(source(androidView))
+      .map { it.groupValues[1] }
+      .toSet()
+    val viewBlock = source(androidModule).substringAfter("View(AppShareMirrorView::class)")
+    val exported = Regex("""Events\(([^)]*)\)""")
+      .find(viewBlock)
+      ?.groupValues
+      ?.get(1)
+      ?.split(',')
+      ?.map { it.trim().trim('"') }
+      ?.filter { it.isNotEmpty() }
+      ?.toSet()
+      .orEmpty()
+    assertTrue("the view dispatches events", declared.isNotEmpty())
+    assertEquals(
+      "Events(...) must name every EventDispatcher property, or Expo drops it",
+      declared,
+      exported,
+    )
+  }
+
+  @Test
+  fun aRefusedShowIsReportedAndRetried() {
+    val show = body(source(androidView), "private fun showKeyboard(")
+    assertTrue(
+      "the show is only asked for a current presentation and an armed lease",
+      show.contains("presentationCurrent()") && show.contains("session.controlInputArmed"),
+    )
+    assertTrue("the press focuses the view first", show.contains("requestFocus()"))
+    assertTrue("the IME is asked", show.contains("showSoftInput("))
+    assertTrue("a first refusal is retried after the focus move", show.contains("post {"))
+    assertTrue("only the newest show owns the retry", show.contains("attempt != keyboardShowAttempt"))
+    assertTrue("a refusal clears the wanted state", show.contains("session.controlKeyboardHidden()"))
+    assertTrue("only the person's press hears a refusal", show.contains("if (explicit) onNotice("))
+  }
+
+  /**
+   * One action, one line: the notice the Android view speaks is the shared
+   * `keyboardUnavailable` copy, so Galaxy, Duo and iPad read the same words.
+   */
+  @Test
+  fun theNativeRefusalSaysWhatTheSharedCopySays() {
+    val view = source(androidView)
+    val native = Regex("""const val KEYBOARD_UNAVAILABLE = "([^"]+)"""")
+      .find(view)?.groupValues?.get(1)
+    val mobile = moduleRoot().parentFile.parentFile
+    val copy = File(mobile, "src/features/mirror/mirrorCopy.ts").readText()
+    val shared = Regex("""keyboardUnavailable: \(\) => m\(msg\("([^"]+)"\)\)""")
+      .find(copy)?.groupValues?.get(1)
+    assertTrue("the view names its refusal", native != null)
+    assertEquals("the Android notice repeats the shared line", shared, native)
+  }
+
+  @Test
+  fun onlyThePersonsPressSpeaksARefusal() {
+    val manual = body(source(androidSession), "internal suspend fun setControlKeyboardRoute(")
+    assertTrue("the route press is explicit", manual.contains("invoke(true, true)"))
+    val decision = body(source(androidSession), "private fun performFocusDecision(")
+    assertTrue("the Mac's focus is not the person's press", decision.contains("invoke(true, false)"))
   }
 
   @Test
