@@ -4321,7 +4321,8 @@ it("takes a session error off the live picture after its time and speaks it once
 });
 
 it("makes Split at fold move the live picture and the Display card, and hides it when inert", async () => {
-  // A horizontal crease with no reported angle: the switch decides the split.
+  // A horizontal crease: iOS reports a division with no angle, Android can also
+  // report it bent (covered in mirrorLayout); the switch decides the split.
   const hinge = {
     orientation: "horizontal" as const,
     bent: null,
@@ -4356,12 +4357,7 @@ it("makes Split at fold move the live picture and the Display card, and hides it
   expect(splitPicture.y + splitPicture.height).toBeLessThanOrEqual(hinge.rect.y);
   const splitCard = await readCard();
   await ui.press("More options");
-  if (isAndroid) {
-    // Android reports every crease bent, so the switch could never change a
-    // drawn rectangle: it is not offered at all.
-    expect(ui.button("Split at fold")).toBeNull();
-    return;
-  }
+  // The same row on every device: the crease geometry decides, not the platform.
   const row = ui.button("Split at fold")!;
   expect(row).not.toBeNull();
   expect(row.getAttribute("aria-checked")).toBe("true");
@@ -4370,7 +4366,8 @@ it("makes Split at fold move the live picture and the Display card, and hides it
   const mergedPicture = pictureRect();
   expect(mergedPicture.height).toBeGreaterThan(splitPicture.height);
   expect(mergedPicture.y + mergedPicture.height).toBeGreaterThan(hinge.rect.y + hinge.rect.height);
-  expect(await readCard()).not.toBe(splitCard);
+  // The Android Display card is a native sheet with no JS height to compare.
+  if (!isAndroid) expect(await readCard()).not.toBe(splitCard);
   // With the keyboard over the lower pane the split has no deck to control, so
   // the switch is not offered: on and off would promise the same unusable pane.
 });

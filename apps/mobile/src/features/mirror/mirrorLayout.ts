@@ -20,9 +20,10 @@ export type MirrorHinge = {
   /** A horizontal fold spans the width (tabletop/laptop); vertical is book. */
   readonly orientation: "horizontal" | "vertical";
   /**
-   * True while the fold is bent. Null while the OS reports a crease with no
-   * angle (iOS `UIHingeInteraction` today): the laptop split then follows the
-   * `splitAtFold` user toggle instead.
+   * True while the fold is bent, null while the OS reports a crease with no
+   * angle (iOS `UIHingeInteraction`), false for a flat report. A horizontal
+   * crease that is not reported flat follows the `splitAtFold` user toggle:
+   * Android knows the angle, iOS does not, and the choice is the same.
    */
   readonly bent: boolean | null;
   readonly rect: MirrorRect;
@@ -39,7 +40,7 @@ export type MirrorLayoutInput = {
   readonly hinge: MirrorHinge | null;
   readonly screenReader: boolean;
   readonly keyboardHeight: number;
-  /** "Split at fold" user toggle; default true. Only read when bent is null. */
+  /** "Split at fold" user toggle; default true. Only read for a horizontal crease not reported flat. */
   readonly splitAtFold: boolean;
   /**
    * Measured docked capsule height and its top padding. Defaults to the
@@ -311,10 +312,10 @@ function canPlacePanelBeside(deckRect: MirrorRect, maxWidth: number): boolean {
 function isHorizontalLaptop(input: MirrorLayoutInput): boolean {
   const { hinge } = input;
   if (hinge === null || hinge.orientation !== "horizontal") return false;
-  if (hinge.bent === true) return true;
-  // iOS reports the division with no angle yet: the toggle decides.
-  if (hinge.bent === null) return input.splitAtFold;
-  return false;
+  // A flat report is no division. A bent (Android) or angle-less (iOS) one is
+  // the same choice for the person, so the toggle decides on both.
+  if (hinge.bent === false) return false;
+  return input.splitAtFold;
 }
 
 function isBook(input: MirrorLayoutInput): boolean {
@@ -447,14 +448,15 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
 }
 
 /**
- * Whether the "Split at fold" switch controls anything drawn. It is only
- * offered for a horizontal crease with no angle, and only while the split
- * actually leaves a deck: when the keyboard covers the lower pane, on and off
- * draw the same picture and the switch would change invisible bounds only.
+ * Whether the "Split at fold" switch controls anything drawn. It is offered for
+ * a horizontal crease that is not reported flat - bent on Android, angle-less on
+ * iOS, the same choice either way - and only while the split actually leaves a
+ * deck: when the keyboard covers the lower pane, on and off draw the same
+ * picture and the switch would change invisible bounds only.
  */
 export function splitAtFoldRenders(input: Omit<MirrorLayoutInput, "splitAtFold">): boolean {
   const { hinge } = input;
-  if (hinge === null || hinge.orientation !== "horizontal" || hinge.bent !== null) return false;
+  if (hinge === null || hinge.orientation !== "horizontal" || hinge.bent === false) return false;
   const split = deriveMirrorLayout({ ...input, splitAtFold: true });
   return split.deck !== null && split.deck.state !== "covered";
 }
