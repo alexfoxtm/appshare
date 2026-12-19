@@ -73,12 +73,17 @@ const FileTreeRow = function FileTreeRow(props: {
 }) {
   const { node, depth } = props.item;
   const gt = useGT();
+  const isDirectory = node.kind === "directory";
 
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={node.path}
-      accessibilityState={{ selected: props.selected }}
+      accessibilityLabel={node.name}
+      accessibilityState={
+        isDirectory
+          ? { selected: props.selected, expanded: props.expanded }
+          : { selected: props.selected }
+      }
       onPressIn={() => {
         if (node.kind === "file") {
           props.onPreviewFile?.(node.path);
@@ -97,22 +102,28 @@ const FileTreeRow = function FileTreeRow(props: {
       )}
       style={{ paddingLeft: 8 + depth * 18 }}
     >
-      {node.kind === "directory" ? (
+      <View
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        className="flex-row items-center gap-2"
+      >
+        {isDirectory ? (
+          <SymbolView
+            name={props.expanded ? "chevron.down" : "chevron.right"}
+            size={12}
+            tintColorClassName="accent-icon-muted"
+            type="monochrome"
+          />
+        ) : (
+          <View className="w-3" />
+        )}
         <SymbolView
-          name={props.expanded ? "chevron.down" : "chevron.right"}
-          size={12}
+          name={isDirectory ? "folder" : "doc.text"}
+          size={17}
           tintColorClassName="accent-icon-muted"
           type="monochrome"
         />
-      ) : (
-        <View className="w-3" />
-      )}
-      <SymbolView
-        name={node.kind === "directory" ? "folder" : "doc.text"}
-        size={17}
-        tintColorClassName="accent-icon-muted"
-        type="monochrome"
-      />
+      </View>
       <Text
         className={cn(
           "min-w-0 flex-1 text-sm leading-normal",
