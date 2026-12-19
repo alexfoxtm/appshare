@@ -17,10 +17,12 @@ import {
   ScrollView,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
+import { Sheet } from "../../components/ui/Sheet";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import {
   galaxyTopBarSlots,
@@ -620,7 +622,7 @@ const HELP_GAP = 4;
 const HELP_HEADER_TARGET = 44;
 
 /**
- * The panel's floor at a font scale: the header with its Close target, and
+ * The iOS card's floor at a font scale: the header with its Close target, and
  * one readable gesture row under it. The text scales with the system font,
  * so the floor does too (capped at the platform's 3x ceiling).
  */
@@ -632,10 +634,12 @@ export function helpPanelMinimums(fontScale: number) {
   return { readable: HELP_PANEL_PADDING * 2 + header + HELP_GAP + row };
 }
 
-/** The anchored gesture cheat sheet, opened by `?` (left of the vertical side bar). */
-export function MirrorHelpPopover(props: {
+type MirrorHelpMode = "directTouch" | "touchpad";
+
+/** The gesture cheat sheet's inputs. The geometry is read by the iOS card only. */
+type MirrorHelpPopoverProps = {
   readonly anchor: MirrorRect;
-  readonly mode: "directTouch" | "touchpad";
+  readonly mode: MirrorHelpMode;
   readonly window: { readonly width: number; readonly height: number };
   readonly safeArea: {
     readonly top: number;
@@ -643,16 +647,74 @@ export function MirrorHelpPopover(props: {
     readonly left: number;
     readonly right: number;
   };
-  /** The IME-safe bottom: the sheet never extends behind the keyboard. */
+  /** The IME-safe bottom: the iOS card never extends behind the keyboard. */
   readonly bottomBound?: number;
-  /** The IME is up: a panel with no room asks for it to drop first. */
+  /** The IME is up: an iOS card with no room asks for it to drop first. */
   readonly imeVisible?: boolean;
   /** Drops the IME through the live control grant, once per cramped opening. */
   readonly onDismissIme?: () => void;
-  /** The system font scale, so the floor keeps one readable row at any size. */
+  /** The system font scale, so the iOS floor keeps one readable row at any size. */
   readonly fontScale?: number;
   readonly onClose: () => void;
-}) {
+};
+
+/**
+ * The gesture cheat sheet, opened by `?`. Android presents it in T3's native
+ * Sheet, which owns the insets, the IME and Back; iOS keeps the anchored
+ * platter beside the trigger.
+ */
+export function MirrorHelpPopover(props: MirrorHelpPopoverProps) {
+  return android ? <MirrorHelpSheet {...props} /> : <MirrorHelpPanel {...props} />;
+}
+
+/** The gestures both surfaces list, for the active input mode. */
+function useHelpGestureRows(mode: MirrorHelpMode): ReadonlyArray<string> {
+  const gt = useGT();
+  return [
+    ...(mode === "touchpad"
+      ? [gt`Slide = move the Mac pointer`, gt`Tap = click`]
+      : [gt`Tap = click where you point`, gt`Hold & drag = drag`]),
+    gt`2-finger drag = scroll`,
+    gt`2-finger tap = right-click`,
+    gt`Pinch = local zoom (Fit resets)`,
+  ];
+}
+
+/**
+ * Android: the native sheet. Its header carries the title and Close, Back and
+ * the IME are the dialog's own, and the rows read in order under the title.
+ */
+function MirrorHelpSheet(props: MirrorHelpPopoverProps) {
+  const gt = useGT();
+  const insets = useSafeAreaInsets();
+  const rows = useHelpGestureRows(props.mode);
+  // Keep the sheet mounted through the native dismissal, as MirrorDisplaySheet
+  // does: onClose fires when the presentation is actually gone.
+  const [closing, setClosing] = useState(false);
+  return (
+    <Sheet
+      title={props.mode === "touchpad" ? gt`Trackpad gestures` : gt`Direct Touch gestures`}
+      closing={closing}
+      onClose={props.onClose}
+      onAndroidCloseRequest={() => setClosing(true)}
+    >
+      <ScrollView
+        className="flex-1 bg-sheet-solid"
+        contentContainerClassName="gap-1 p-4"
+        contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
+      >
+        {rows.map((row) => (
+          <AppText key={row} accessible className={`py-0.5 text-sm ${CHROME_BODY_TEXT}`}>
+            {row}
+          </AppText>
+        ))}
+      </ScrollView>
+    </Sheet>
+  );
+}
+
+/** iOS: the anchored platter, sized to the room beside the trigger. */
+function MirrorHelpPanel(props: MirrorHelpPopoverProps) {
   const gt = useGT();
   const width = Math.min(
     272,
@@ -702,14 +764,7 @@ export function MirrorHelpPopover(props: {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- onDismissIme is fresh each render and the once-guard makes re-asking pointless
     props.onDismissIme?.();
   }, [cramped, props.imeVisible, props.onDismissIme]);
-  const rows = [
-    ...(props.mode === "touchpad"
-      ? [gt`Slide = move the Mac pointer`, gt`Tap = click`]
-      : [gt`Tap = click where you point`, gt`Hold & drag = drag`]),
-    gt`2-finger drag = scroll`,
-    gt`2-finger tap = right-click`,
-    gt`Pinch = local zoom (Fit resets)`,
-  ];
+  const rows = useHelpGestureRows(props.mode);
   return (
     <>
       <MirrorDismissLayer testID="mirror-help-scrim" onDismiss={props.onClose} />
