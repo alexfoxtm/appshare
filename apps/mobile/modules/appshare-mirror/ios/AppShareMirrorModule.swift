@@ -23,6 +23,8 @@ public final class AppShareMirrorModule: Module {
   private static let homeReader = OSAllocatedUnfairLock<HomeReader?>(initialState: nil)
   private let ownerID = UUID()
   private let routeFocus = OSAllocatedUnfairLock<MirrorRouteFocus?>(initialState: nil)
+  /// The one pending background settlement, so a quick return cancels it.
+  private let backgroundHold = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
   private let keyRepeat = OSAllocatedUnfairLock<String?>(initialState: nil)
   // One default-path monitor per module instance: a coalesced path change is
   // one fast retry, and the session's floor holds a storm.
@@ -991,25 +993,20 @@ public final class AppShareMirrorModule: Module {
     }
 
     OnAppEntersBackground {
-      // The route owns the focus lifetime: a posture change can hand the
-      // scene over and report a background for a moment, and only the route
-      // settles when that is a leave (it calls endRouteFocus then). The
-      // admission still ends here, so nothing can write while backgrounded.
-      let owner = self.ownerID
-      Self.homeReader.withLock { reader in
-        if reader?.owner == owner { reader = nil }
-        Self.lifecycle.enterBackground(owner)
-      }
+      // A posture change can hand the scene over and report a background for
+      // a moment. Hold it for the same grace the JS route uses before ending
+      // the admission and the route connection; a lasting background still
+      // ends both. The route owns the focus lifetime either way.
+      self.holdBackground(self.ownerID)
       let retired = Self.retireTerminal()
       Task { @MainActor in
         HomeTerminalView.cancel(owners: retired)
         HomeFileCenter.shared.background()
-        let store = MirrorSessionStore.shared
-        if store.home != nil { store.session.retireEndedAdmission() }
       }
     }
 
     OnAppEntersForeground {
+      self.endBackgroundHold()
       Self.lifecycle.enterForeground(self.ownerID)
       Task { @MainActor in
         // A retry that survived a brief inactive period dials at once on return.
@@ -1021,6 +1018,7 @@ public final class AppShareMirrorModule: Module {
     // first step refuses a background app, and iOS has not changed the state
     // yet at that earlier event.
     OnAppBecomesActive {
+      self.endBackgroundHold()
       let owner = self.ownerID
       Task { @MainActor in
         // The same for the files screen: renew its admission and reconnect,
@@ -1029,6 +1027,45 @@ public final class AppShareMirrorModule: Module {
           HomeFileCenter.shared.appReturnedToForeground(admission: admission)
         }
       }
+    }
+  }
+
+  /**
+   * How long a reported background is held before it ends the admission and
+   * the route connection. Matches MIRROR_BACKGROUND_GRACE_MS in
+   * apps/mobile/src/features/mirror/mirrorPresence.ts: the JS route keeps the
+   * stage for the same time, so a posture handoff is a re-layout on both
+   * sides and a lasting background still leaves on both.
+   */
+  private static let backgroundGrace = Duration.milliseconds(1_500)
+
+  /**
+   * Holds a reported background for the posture grace. A quick return
+   * cancels it in `endBackgroundHold`; otherwise the admission ends and an
+   * ended admission retires the route connection exactly as before.
+   */
+  private func holdBackground(_ owner: UUID) {
+    let grace = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: Self.backgroundGrace)
+      guard !Task.isCancelled, let self else { return }
+      self.backgroundHold.withLock { $0 = nil }
+      Self.homeReader.withLock { reader in
+        if reader?.owner == owner { reader = nil }
+        Self.lifecycle.enterBackground(owner)
+      }
+      let store = MirrorSessionStore.shared
+      if store.home != nil { store.session.retireEndedAdmission() }
+    }
+    backgroundHold.withLock { pending in
+      pending?.cancel()
+      pending = grace
+    }
+  }
+
+  private func endBackgroundHold() {
+    backgroundHold.withLock { pending in
+      pending?.cancel()
+      pending = nil
     }
   }
 
