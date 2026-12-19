@@ -285,19 +285,42 @@ vi.mock("../../components/ui/useToolbarLayout", () => ({
   // The real Android header at scale 1: 56 dp row + 12 top + 7 bottom.
   useToolbarLayout: () => ({ paddingTop: 12, paddingBottom: 7, height: 56 }),
 }));
-const fontMenu = vi.hoisted(() => ({ withItems: false }));
+type CapturedMenuAction = {
+  readonly id?: string;
+  readonly title?: string;
+  readonly attributes?: { readonly disabled?: boolean };
+};
+type CapturedMenuProps = {
+  readonly actions: ReadonlyArray<CapturedMenuAction>;
+  readonly onPressAction?: (event: { nativeEvent: { event: string } }) => void;
+};
+const fontMenu = vi.hoisted(() => ({
+  withItems: false,
+  disabled: { decrease: false, increase: false },
+  onDecrease: vi.fn(),
+  onIncrease: vi.fn(),
+}));
+const optionsMenu = vi.hoisted(() => ({
+  actions: [] as ReadonlyArray<CapturedMenuAction>,
+  onPressAction: undefined as CapturedMenuProps["onPressAction"],
+}));
 // The appearance preference the route reads; layout tests set the font size.
 const appearance = vi.hoisted(() => ({ terminalFontSize: 12 }));
 vi.mock("../../components/ui/Menu", () => ({
-  Menu: (props: { accessibilityLabel?: string; children?: unknown }) => (
-    <button aria-label={props.accessibilityLabel} data-menu="true">
-      {props.children as never}
-    </button>
-  ),
-}));
-vi.mock("../../components/ui/menuActionItems", () => ({
-  findAppBarMenuItem: () => undefined,
-  menuActionsFromAppBarItems: () => [],
+  Menu: (props: {
+    accessibilityLabel?: string;
+    children?: unknown;
+    actions?: ReadonlyArray<CapturedMenuAction>;
+    onPressAction?: CapturedMenuProps["onPressAction"];
+  }) => {
+    optionsMenu.actions = props.actions ?? [];
+    optionsMenu.onPressAction = props.onPressAction;
+    return (
+      <button aria-label={props.accessibilityLabel} data-menu="true">
+        {props.children as never}
+      </button>
+    );
+  },
 }));
 vi.mock("../../components/ui/ScreenContent", () => ({
   ScreenContent: (props: { children?: unknown }) => props.children,
@@ -394,8 +417,18 @@ vi.mock("./TerminalAccessory", () => ({
       ? {
           title: "Text size",
           items: [
-            { id: "font-decrease", title: "Smaller text", onPress: () => {} },
-            { id: "font-increase", title: "Larger text", onPress: () => {} },
+            {
+              id: "font-decrease",
+              title: "Smaller text",
+              disabled: fontMenu.disabled.decrease,
+              onPress: fontMenu.onDecrease,
+            },
+            {
+              id: "font-increase",
+              title: "Larger text",
+              disabled: fontMenu.disabled.increase,
+              onPress: fontMenu.onIncrease,
+            },
           ],
         }
       : {},
@@ -552,6 +585,13 @@ function setup() {
 
 function reset() {
   duo.on = false;
+  fontMenu.withItems = false;
+  fontMenu.disabled.decrease = false;
+  fontMenu.disabled.increase = false;
+  fontMenu.onDecrease.mockClear();
+  fontMenu.onIncrease.mockClear();
+  optionsMenu.actions = [];
+  optionsMenu.onPressAction = undefined;
   appearance.terminalFontSize = 12;
   mocks.window.width = 412;
   mocks.window.height = 915;
@@ -1353,6 +1393,54 @@ it("puts Back, the text size control, End and Keyboard on the Duo's one system r
     await screen.dispose();
     duo.on = false;
     fontMenu.withItems = false;
+  }
+});
+
+it("maps the text size menu and runs only an enabled Terminal options pick", async () => {
+  reset();
+  fontMenu.withItems = true;
+  fontMenu.disabled.decrease = true;
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    expect(screen.container.querySelectorAll('[aria-label="Terminal options"]')).toHaveLength(1);
+    expect(screen.container.querySelector('[aria-label="Smaller text"]')).toBeNull();
+    expect(screen.container.querySelector('[aria-label="Larger text"]')).toBeNull();
+    expect(
+      optionsMenu.actions.map((action) => ({
+        id: action.id,
+        title: action.title,
+        disabled: action.attributes?.disabled ?? false,
+      })),
+    ).toEqual([
+      { id: "font-decrease", title: "Smaller text", disabled: true },
+      { id: "font-increase", title: "Larger text", disabled: false },
+    ]);
+    act(() => {
+      optionsMenu.onPressAction?.({ nativeEvent: { event: "font-decrease" } });
+      optionsMenu.onPressAction?.({ nativeEvent: { event: "font-increase" } });
+      optionsMenu.onPressAction?.({ nativeEvent: { event: "missing" } });
+    });
+    // A disabled item and an unknown id are ignored; the enabled action runs once.
+    expect(fontMenu.onDecrease).not.toHaveBeenCalled();
+    expect(fontMenu.onIncrease).toHaveBeenCalledOnce();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("leaves the Terminal bar without a text size control when the font menu is empty", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    expect(screen.container.querySelector('[aria-label="Terminal options"]')).toBeNull();
+    expect(screen.container.querySelector('[aria-label="Smaller text"]')).toBeNull();
+    expect(screen.container.querySelector('[aria-label="Larger text"]')).toBeNull();
+  } finally {
+    await screen.dispose();
   }
 });
 
