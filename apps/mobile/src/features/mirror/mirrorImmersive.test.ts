@@ -54,8 +54,31 @@ test("the hide keeps the bar's room on every edge it can occupy", () => {
     insets: shown,
     metrics: null,
     barsHidden: false,
+    keyboardOwnsBottom: false,
   });
-  expect(heldMirrorInsets(hold, hidden)).toEqual({ top: 59, bottom: 34, left: 0, right: 84 });
+  expect(heldMirrorInsets(hold, hidden, false)).toEqual({
+    top: 59,
+    bottom: 34,
+    left: 0,
+    right: 84,
+  });
+});
+
+test("the bottom bar room is held too, not only the top and sides", () => {
+  const hold = observeInsetHold(null, {
+    geometry: "390x844",
+    insets: shown,
+    metrics: null,
+    barsHidden: false,
+    keyboardOwnsBottom: false,
+  });
+  // Android's navigation bar hide drops the bottom inset to zero.
+  expect(heldMirrorInsets(hold, { ...hidden, bottom: 0 }, false)).toEqual({
+    top: 59,
+    bottom: 34,
+    left: 0,
+    right: 84,
+  });
 });
 
 test("the keyboard's edge passes through the hold", () => {
@@ -64,9 +87,80 @@ test("the keyboard's edge passes through the hold", () => {
     insets: shown,
     metrics: null,
     barsHidden: false,
+    keyboardOwnsBottom: false,
   });
-  expect(heldMirrorInsets(hold, { ...hidden, bottom: 300 }).bottom).toBe(300);
-  expect(heldMirrorInsets(hold, { ...hidden, bottom: 300 }).top).toBe(59);
+  expect(heldMirrorInsets(hold, { ...hidden, bottom: 300 }, true).bottom).toBe(300);
+  expect(heldMirrorInsets(hold, { ...hidden, bottom: 300 }, true).top).toBe(59);
+});
+
+test("a keyboard height is never remembered as bar room", () => {
+  let hold = observeInsetHold(null, {
+    geometry: "390x844",
+    insets: shown,
+    metrics: null,
+    barsHidden: false,
+    keyboardOwnsBottom: false,
+  });
+  hold = observeInsetHold(hold, {
+    geometry: "390x844",
+    insets: { ...hidden, bottom: 300 },
+    metrics: null,
+    barsHidden: true,
+    keyboardOwnsBottom: true,
+  });
+  // While the IME is up the layout reads its edge...
+  expect(heldMirrorInsets(hold, { ...hidden, bottom: 300 }, true).bottom).toBe(300);
+  hold = observeInsetHold(hold, {
+    geometry: "390x844",
+    insets: { ...hidden, bottom: 0 },
+    metrics: null,
+    barsHidden: true,
+    keyboardOwnsBottom: false,
+  });
+  // ...and once it closes the remembered bottom is the bar's, not the keyboard's.
+  expect(heldMirrorInsets(hold, { ...hidden, bottom: 0 }, false).bottom).toBe(34);
+});
+
+test("a keyboard dismissed before the first bar report still records the bar's bottom", () => {
+  // The keyboard is up on the first observation: only its edge is known.
+  const keyboardUp = observeInsetHold(null, {
+    geometry: "390x844",
+    insets: { ...shown, bottom: 300 },
+    metrics: null,
+    barsHidden: false,
+    keyboardOwnsBottom: true,
+  });
+  // It closes with the navigation bar showing: only the bottom moves, and it
+  // must still be stored even though the hold's identity does not otherwise change.
+  const settled = observeInsetHold(keyboardUp, {
+    geometry: "390x844",
+    insets: shown,
+    metrics: null,
+    barsHidden: false,
+    keyboardOwnsBottom: false,
+  });
+  // The bars now hide: the bar's room is still remembered.
+  expect(heldMirrorInsets(settled, { ...hidden, bottom: 0 }, false).bottom).toBe(34);
+});
+
+test("a bottom that arrives after the first observation is stored", () => {
+  // The first report already has the bars hidden but no bottom inset yet.
+  const first = observeInsetHold(null, {
+    geometry: "390x844",
+    insets: { ...shown, bottom: 0 },
+    metrics: null,
+    barsHidden: true,
+    keyboardOwnsBottom: false,
+  });
+  // The navigation bar's room arrives later: only the bottom moves.
+  const later = observeInsetHold(first, {
+    geometry: "390x844",
+    insets: { ...shown, bottom: 48 },
+    metrics: null,
+    barsHidden: true,
+    keyboardOwnsBottom: false,
+  });
+  expect(heldMirrorInsets(later, { ...hidden, bottom: 0 }, false).bottom).toBe(48);
 });
 
 test("a repeat report keeps the hold's identity, so the effect does not loop", () => {
@@ -75,6 +169,7 @@ test("a repeat report keeps the hold's identity, so the effect does not loop", (
     insets: shown,
     metrics: null,
     barsHidden: false,
+    keyboardOwnsBottom: false,
   });
   expect(
     observeInsetHold(hold, {
@@ -82,6 +177,7 @@ test("a repeat report keeps the hold's identity, so the effect does not loop", (
       insets: hidden,
       metrics: null,
       barsHidden: false,
+      keyboardOwnsBottom: false,
     }),
   ).toBe(hold);
 });
@@ -92,14 +188,16 @@ test("a new geometry starts over on the values the window really has", () => {
     insets: shown,
     metrics: null,
     barsHidden: false,
+    keyboardOwnsBottom: false,
   });
   const rotated = observeInsetHold(hold, {
     geometry: "844x390",
     insets: hidden,
     metrics: null,
     barsHidden: false,
+    keyboardOwnsBottom: false,
   });
-  expect(heldMirrorInsets(rotated, hidden)).toEqual(hidden);
+  expect(heldMirrorInsets(rotated, hidden, false)).toEqual(hidden);
 });
 
 test("rotation while the bar stays hidden keeps the picture at the glass", () => {
@@ -108,12 +206,14 @@ test("rotation while the bar stays hidden keeps the picture at the glass", () =>
     insets: shown,
     metrics: null,
     barsHidden: false,
+    keyboardOwnsBottom: false,
   });
   const hiddenHold = observeInsetHold(shownHold, {
     geometry: "390x844",
     insets: hidden,
     metrics: null,
     barsHidden: true,
+    keyboardOwnsBottom: false,
   });
   expect(mirrorBarsAway(hiddenHold, hidden)).toBe(true);
   // Rotating seeds the hold with the insets the hidden bar already gave up.
@@ -123,6 +223,7 @@ test("rotation while the bar stays hidden keeps the picture at the glass", () =>
     insets: hidden,
     metrics: null,
     barsHidden: true,
+    keyboardOwnsBottom: false,
   });
   expect(rotated.edges).toEqual(hidden);
   expect(mirrorBarsAway(rotated, hidden)).toBe(true);
@@ -132,6 +233,7 @@ test("rotation while the bar stays hidden keeps the picture at the glass", () =>
     insets: shown,
     metrics: null,
     barsHidden: false,
+    keyboardOwnsBottom: false,
   });
   expect(mirrorBarsAway(shownAgain, shown)).toBe(false);
 });
@@ -437,6 +539,7 @@ test("the hold names the bar away only while it keeps room the window lost", () 
     insets: shown,
     metrics: null,
     barsHidden: false,
+    keyboardOwnsBottom: false,
   });
   expect(mirrorBarsAway(hold, shown)).toBe(false);
   expect(mirrorBarsAway(hold, hidden)).toBe(true);
@@ -464,6 +567,7 @@ test("the native report is held while the bar is away and followed once it is ba
     insets: shown,
     metrics: withBar,
     barsHidden: false,
+    keyboardOwnsBottom: false,
   });
   expect(heldMirrorMetrics(hold, withoutBar)).toBe(withBar);
   expect(heldMirrorMetrics(hold, returned)).toBe(returned);

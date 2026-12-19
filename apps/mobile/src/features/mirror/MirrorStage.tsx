@@ -193,7 +193,11 @@ import { useMirrorKeepAwake } from "./mirrorKeepAwake";
 import type { MirrorRouteInactive } from "./mirrorPresence";
 import { mirrorFillBounds, mirrorGeometryKey, mirrorPictureRect } from "./mirrorImmersive.ts";
 import { mirrorInsetSources, resolveMirrorInsetPlan } from "./mirrorInsets.ts";
-import { useMirrorImmersiveStatusBar, useMirrorInsetHold } from "./useMirrorImmersive";
+import {
+  useAndroidSystemBarsHidden,
+  useMirrorImmersiveStatusBar,
+  useMirrorInsetHold,
+} from "./useMirrorImmersive";
 
 /** How long a claimed IME hide gets to move the observed geometry. */
 const MIRROR_MENU_IME_RECOVERY_MS = 500;
@@ -464,21 +468,22 @@ export function MirrorStage(props: {
     !foreignMac &&
     props.foreground &&
     session.sources.unavailable === undefined;
-  // The one fact that hides the status bar below. The glass extension follows
-  // it rather than an inset change: a notched iPhone keeps its top inset while
-  // the bar is hidden, and a rotation starts a fresh hold. iOS-only like the
-  // hide itself; Android's immersive path waits for a device pass.
-  const barsHidden = Platform.OS === "ios" && mountPicture && props.active && props.foreground;
+  // The one fact that hides the system bars below: a live picture in front owns
+  // the screen. The glass extension follows it rather than an inset change: a
+  // notched iPhone keeps its top inset while the bar is hidden, and a rotation
+  // starts a fresh hold. iOS hides the status bar; Android hides both bars.
+  const barsHidden = mountPicture && props.active && props.foreground;
 
-  // The status bar's room is held across its hide (mirrorImmersive.ts), so
+  // The system bars' room is held across their hide (mirrorImmersive.ts), so
   // the picture, the toolbar and the vertical side bar lay out exactly as they did
-  // with the bar; a new window geometry starts the hold over, keeping the
-  // hidden fact.
+  // with the bars; a new window geometry starts the hold over, keeping the
+  // hidden fact. The IME's reserved slot still owns the bottom edge.
   const insetHold = useMirrorInsetHold({
     geometry: mirrorGeometryKey({ width, height, hinge }),
     insets: insetPlan.safeArea,
     metrics: reportedMetrics,
     barsHidden,
+    keyboardOwnsBottom: keyboardReservedHeight > 0,
   });
   const insets = insetHold.insets;
   const metrics = insetHold.metrics;
@@ -1335,6 +1340,10 @@ export function MirrorStage(props: {
   const dropdownOpen = pickerOpen || overflowOpen || helpOpen;
   // Menus and dialogs leave it hidden, so the bar never blinks over a live picture.
   useMirrorImmersiveStatusBar(barsHidden);
+  // Android's bars come back under an open sheet, whose own layout may need
+  // them, and the hook follows the app state so a background and return never
+  // leaves them stuck hidden.
+  useAndroidSystemBarsHidden(barsHidden && !dropdownOpen);
   const controlsColumn = railChrome.vertical;
   // A crop with no way to see the rest is the defect this hint answers:
   // the map names what is off screen and the drag that reaches it.

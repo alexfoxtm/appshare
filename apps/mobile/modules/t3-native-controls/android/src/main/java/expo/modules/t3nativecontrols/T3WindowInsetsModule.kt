@@ -2,8 +2,11 @@ package expo.modules.t3nativecontrols
 
 import android.content.Context
 import android.view.WindowInsets
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import expo.modules.kotlin.AppContext
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.viewevent.EventDispatcher
@@ -16,6 +19,22 @@ class T3WindowInsetsModule : Module() {
     View(T3WindowInsetsView::class) {
       Events("onInsetsChange")
     }
+
+    // The Mirror's immersive pass: both bars go while a live picture owns the
+    // screen and come back on every leave. A swipe from an edge reveals them
+    // transiently instead of pinning them, so the picture keeps its glass.
+    AsyncFunction("setSystemBarsHidden") { hidden: Boolean ->
+      val activity = appContext.currentActivity ?: return@AsyncFunction
+      val window = activity.window
+      val controller = WindowCompat.getInsetsController(window, window.decorView)
+      if (hidden) {
+        controller.systemBarsBehavior =
+          WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+      } else {
+        controller.show(WindowInsetsCompat.Type.systemBars())
+      }
+    }.runOnQueue(Queues.MAIN)
   }
 }
 
