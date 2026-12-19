@@ -598,6 +598,33 @@ describe("a pick's shortfall is said once", () => {
     });
   });
 
+  test("a sent row takes no room", () => {
+    const items = Array.from({ length: 50 }, (_, index) =>
+      item({ id: String(index), state: index === 49 ? "ready" : "sent" }),
+    );
+    const shown = view(receive(createSendFilesModel(OWNER), event({ items })));
+    expect(shown.state).toBe("picked");
+    expect(shown.pickDisabled).toBe(false);
+    expect(shown.notice).toBeNull();
+    expect(
+      applySendFilesTap(receive(createSendFilesModel(OWNER), event({ items })), {
+        kind: "pick",
+        source: "files",
+      }).call,
+    ).toEqual({ kind: "pick", source: "files" });
+  });
+
+  test("a full batch of sent rows leaves Send More open", () => {
+    const items = Array.from({ length: 50 }, (_, index) =>
+      item({ id: String(index), state: "sent" as const }),
+    );
+    const shown = view(receive(createSendFilesModel(OWNER), event({ items })));
+    expect(shown.state).toBe("done");
+    expect(shown.buttons).toEqual(["done", "send-more"]);
+    expect(shown.pickDisabled).toBe(false);
+    expect(shown.notice).toBeNull();
+  });
+
   test("the cap line waits for a pick entry, not every full list", () => {
     const shown = view(
       receive(

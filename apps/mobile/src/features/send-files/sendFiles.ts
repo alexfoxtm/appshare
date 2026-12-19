@@ -179,7 +179,7 @@ export function applySendFilesTap(
     case "pick":
       // The cap is native's too: a pick at it would open a picker that can
       // take nothing, or nothing at all.
-      if ((event?.items.length ?? 0) >= SEND_FILES_MAX_FILES) return { model, call: null };
+      if (heldCount(event?.items ?? []) >= SEND_FILES_MAX_FILES) return { model, call: null };
       return { model, call: { kind: "pick", source: tap.source } };
     case "remove": {
       const item = event?.items.find((candidate) => candidate.id === tap.id);
@@ -230,7 +230,7 @@ export function sendFilesView(model: SendFilesModel, context: SendFilesContext):
     mobileData: context.mobileData === true,
   });
   const buttons = buttonsFor(state, remaining.length > 0);
-  const atLimit = items.length >= SEND_FILES_MAX_FILES;
+  const atLimit = heldCount(items) >= SEND_FILES_MAX_FILES;
   const pickOffered = buttons.includes("add-more") || buttons.includes("send-more");
 
   return {
@@ -255,14 +255,15 @@ function pickNoticeText(
   notice: SendFilesPickNotice | null,
   atLimit: boolean,
 ): SendFilesNotice | null {
-  if (notice?.kind === "failed") {
-    return { text: m(msg`Couldn't open the picker.`), tone: "error" };
-  }
+  // The cap is the reason a pick cannot open, so it wins over a launch error.
   if (atLimit) {
     return {
       text: m(msg`Up to ${{ limit: SEND_FILES_MAX_FILES }} files per send`),
       tone: "warning",
     };
+  }
+  if (notice?.kind === "failed") {
+    return { text: m(msg`Couldn't open the picker.`), tone: "error" };
   }
   if (notice?.kind !== "refused") return null;
   const count = notice.count;
@@ -358,6 +359,14 @@ function isRefusal(stop: SendStop): boolean {
 
 function removable(state: SendItemState): boolean {
   return state === "ready" || state === "failed" || state === "unconfirmed";
+}
+
+/**
+ * The picks the native store still holds. A sent row stays on screen after
+ * its receipt, but the store released it then, so it takes no room.
+ */
+function heldCount(items: readonly SendItem[]): number {
+  return items.filter((item) => item.state !== "sent").length;
 }
 
 /** Send passes only ready items: a confirmed one never goes again. */
