@@ -894,6 +894,15 @@ export function MirrorStage(props: {
             });
           },
         };
+  const pasteText = session.control.pasteText;
+  const onPasteText =
+    pasteText === null
+      ? undefined
+      : (text: string) => {
+          void pasteText(text).then((message) => {
+            if (message !== null) setNotice(message);
+          });
+        };
   // Where the system stands its bar on an edge, that bar is the one control set and it is
   // never tucked away or replaced by a floating toolbar.
   const railChrome = chromeTucked
@@ -2551,6 +2560,7 @@ export function MirrorStage(props: {
                 rect={railChrome.keysStrip}
                 disabled={keyRow?.disabled ?? true}
                 onPress={keyRow?.onPress ?? (() => {})}
+                onPasteText={onPasteText}
                 screenReader={screenReader}
                 {...(railChrome.vertical || railChrome.keyboardInTopBar
                   ? {}
