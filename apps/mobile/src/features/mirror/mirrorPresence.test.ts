@@ -49,6 +49,16 @@ it("holds an iOS background as an interruption until the posture grace runs out"
     interactive: false,
     foreground: false,
   });
+  // An unfocused pending background still ends the route's foreground.
+  expect(mirrorPresence("background", false, "ios", true)).toEqual({
+    interactive: false,
+    foreground: false,
+  });
+  // The pending hold only softens a state that would otherwise leave.
+  expect(mirrorPresence("active", true, "ios", true)).toEqual({
+    interactive: true,
+    foreground: true,
+  });
   // Only time settles it: a fresh background is not a leave, an old one is.
   expect(mirrorBackgroundSettled(1_000, 1_000 + MIRROR_BACKGROUND_GRACE_MS - 1)).toBe(false);
   expect(mirrorBackgroundSettled(1_000, 1_000 + MIRROR_BACKGROUND_GRACE_MS)).toBe(true);
