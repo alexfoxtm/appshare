@@ -80,6 +80,18 @@ check(appText.contains("case \"microphone.needs-trust\":")
       && appText.contains("self.askPhoneMicrophone(c, session: session)"),
       "a needs-trust asks the existing phone microphone question")
 
+// The arm arrives from the phone while AppShare is in the background: the question must come to
+// the front, and only the ignoring form activates an app nobody has touched.
+let prompt = tight(try String(contentsOfFile: "Sources/SillMenuBar/MicrophoneTrustPrompt.swift", encoding: .utf8))
+check(prompt.contains("NSApp.activate(ignoringOtherApps: true)"),
+      "the question activates AppShare (plain activate() is refused with no user interaction)")
+if let activate = prompt.range(of: "NSApp.activate(ignoringOtherApps: true)"),
+   let modal = prompt.range(of: "question.runModal()") {
+    check(activate.lowerBound < modal.lowerBound, "and does it before the modal loop")
+} else {
+    check(false, "the question activates before running the modal loop")
+}
+
 let ask = body(app, "private func askPhoneMicrophone(")
 check(ask.contains("c.phoneMicrophonePairingFingerprint(for: session)"),
       "the question is for that pairing")
@@ -137,7 +149,8 @@ check(!pairing.contains("cableDevice") && !pairing.contains("serial") && !pairin
 
 if failures == 0 {
     print("mic-trust-prompt: one question per pairing; Allow saved once; Don’t Allow saved nothing; "
-          + "the alert names the phone and Return is Don’t Allow; the live needs-trust schedules it on the run loop.")
+          + "the alert names the phone and Return is Don’t Allow; the live needs-trust schedules it on the run loop, "
+          + "brought to the front with the ignoring activation.")
 } else {
     exit(1)
 }
