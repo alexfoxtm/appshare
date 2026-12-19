@@ -1,14 +1,17 @@
 import { expect, it } from "vite-plus/test";
 
 import {
+  beginSavedMacIntent,
   beginView,
   consumeView,
   deviceFavoriteKey,
   filterSavedMacRows,
   isOnlineNow,
   isSavedMacsSplitWidth,
+  savedMacForRefusal,
   savedMacsCardWidth,
   savedMacsGridColumns,
+  takeSavedMacIntent,
 } from "./savedMacs";
 
 const row = {
@@ -175,4 +178,23 @@ it("shows Online now only for the row's own peer, never a name", () => {
   expect(isOnlineNow(network, new Set())).toBe(false);
   // Only a saved row may claim it.
   expect(isOnlineNow({ ...network, state: "re-pair-required" }, new Set(["peer-one"]))).toBe(false);
+});
+
+it("names the saved Mac a refusal is about only when the list can", () => {
+  const retired = { ...studio, state: "re-pair-required" } as const;
+  expect(savedMacForRefusal("duplicate", [studio, retired])).toBe(studio);
+  expect(savedMacForRefusal("re-pair-required", [studio, retired])).toBe(retired);
+  // Two rows in the same state cannot be told apart: name neither.
+  expect(savedMacForRefusal("duplicate", [studio, mini])).toBeNull();
+  expect(savedMacForRefusal("re-pair-required", [studio])).toBeNull();
+});
+
+it("hands the saved list one intent exactly once", () => {
+  const intent = beginSavedMacIntent({
+    kind: "show",
+    macId: studio.macId,
+    revision: studio.revision,
+  });
+  expect(takeSavedMacIntent()).toBe(intent);
+  expect(takeSavedMacIntent()).toBeNull();
 });
