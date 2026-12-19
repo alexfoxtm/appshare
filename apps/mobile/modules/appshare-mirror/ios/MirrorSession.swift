@@ -123,6 +123,9 @@ final class MirrorSession {
 
   /// One accepted window icon crossed to JavaScript; never a file, never logged.
   var onWindowArtwork: ((MirrorWindowArtwork) -> Void)?
+  /// The Mac's text focus changed. The payload carries only
+  /// editability and the caret's frame, never field text or content.
+  var onTextInputFocus: ((MirrorTextInputFocus) -> Void)?
   var onCapturePointerRelease: (() -> Data?)?
   /// The Mac's pointer shape changed (kind 14), was cleared, or a link
   /// retired. The view redraws its pointer from `cursorSprite`.
@@ -1174,7 +1177,21 @@ final class MirrorSession {
       receiveHostSettings(inbound.payload)
       return
     }
+    if inbound.kind == .textInputFocus {
+      // The kind names the message, so the host's own decoder leaves `type`
+      // optional here; a malformed payload changes nothing.
+      if let focus = MirrorTextInputFocusDecoder.decode(inbound.payload, namedByKind: true) {
+        onTextInputFocus?(focus)
+      }
+      return
+    }
     if inbound.kind == .scopedFieldFocus {
+      // An unnamed kind routed by its payload shape and the older field hint
+      // share this lane; each payload names which it is.
+      if let focus = MirrorTextInputFocusDecoder.decode(inbound.payload) {
+        onTextInputFocus?(focus)
+        return
+      }
       guard let lease = controlLease, !lease.singleWindow, focusKeyboardPermits(),
         windowList?.viewerModes?.mirror?.fieldTap == 1,
         let subscription = hostFocusSubscription()

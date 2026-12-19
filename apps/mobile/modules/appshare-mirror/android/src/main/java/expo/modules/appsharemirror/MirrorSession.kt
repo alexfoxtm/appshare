@@ -129,6 +129,11 @@ class MirrorSession internal constructor(
   var onHostSettings: ((MirrorHostSettings) -> Unit)? = null
   /** One accepted window icon crossed to JavaScript; never a file, never logged. */
   var onWindowArtwork: ((MirrorWindowArtwork) -> Unit)? = null
+  /**
+   * The Mac's text focus changed. The payload carries only
+   * editability and the caret's frame, never field text or content.
+   */
+  var onTextInputFocus: ((MirrorTextInputFocus) -> Unit)? = null
 
   /**
    * The slow-link verdict changed. Fed by the live link's own ping round
@@ -1337,7 +1342,21 @@ class MirrorSession internal constructor(
       // Settings go on to the Quality state below: one message carries both.
       if (inbound.kind == MirrorWireKind.AUDIO) return
     }
+    if (inbound.kind == MirrorWireKind.TEXT_INPUT_FOCUS) {
+      // The kind names the message, so the host's own decoder leaves `type`
+      // optional here; a malformed payload changes nothing.
+      MirrorTextInputFocusDecoder.decode(inbound.payload, namedByKind = true)?.let { focus ->
+        onTextInputFocus?.invoke(focus)
+      }
+      return
+    }
     if (inbound.kind == MirrorWireKind.SCOPED_FIELD_FOCUS) {
+      // An unnamed kind routed by its payload shape and the older field hint
+      // share this lane; each payload names which it is.
+      MirrorTextInputFocusDecoder.decode(inbound.payload)?.let { focus ->
+        onTextInputFocus?.invoke(focus)
+        return
+      }
       if (!home) return
       val hint = MirrorFieldFocus.parse(inbound.payload) ?: return
       shareMutex.withLock {

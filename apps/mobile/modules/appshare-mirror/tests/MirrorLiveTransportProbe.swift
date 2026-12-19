@@ -213,11 +213,38 @@ private struct MirrorLiveTransportProbe {
       onClose: { _ in preconditionFailure("explicit close must suppress onClose") })
     try checkHello(peer)
 
+    // Kind 225 is the Mac's text focus.
+    let focus = Data(
+      #"{"type":"textInputFocus","editable":true,"frame":{"x":1,"y":2,"width":3,"height":4}}"#.utf8)
+    try peer.send(header(225, 0, UInt32(focus.count)) + focus)
+    guard case let .message(focusInbound) = await nextEvent.next()
+    else { preconditionFailure("missing focus") }
+    precondition(focusInbound.kind == .textInputFocus && focusInbound.payload == focus)
+
+    // A kind this build's enum does not know still reaches the focus lane
+    // when the message names itself; other unknown traffic stays dropped.
+    // 254 is not named by the contract, unlike 226 (the shared window's wait).
+    let unnamed: UInt8 = 254
+    let pad = Array(#"{"pad""#.utf8)
+    try peer.send(header(unnamed, 0, UInt32(focus.count)) + focus)
+    try peer.send(header(unnamed, 0, UInt32(pad.count)) + pad)
+    // The dedicated links' kinds are never read as focus on this link, even
+    // when their payload looks exactly like it.
+    try peer.send(header(209, 0, UInt32(focus.count)) + focus)
+    try peer.send(header(210, 0, UInt32(focus.count)) + focus)
+    try peer.send(header(2, 0, 1) + [7])
+    guard case let .message(shapeInbound) = await nextEvent.next()
+    else { preconditionFailure("missing shape focus") }
+    precondition(shapeInbound.kind == .scopedFieldFocus && shapeInbound.payload == focus)
+    guard case let .message(nextList) = await nextEvent.next() else { preconditionFailure("missing list") }
+    precondition(nextList.kind == .windowList && nextList.payload == Data([7]))
+
     let firstHeader = header(1, 0, 3)
     try peer.send(header(13, 0, 0) + header(0, 0, 1) + [8] + header(2, 0, 1) + [9]
       + Array(firstHeader.prefix(5)))
     guard case let .message(list) = await nextEvent.next() else { preconditionFailure("missing list") }
     precondition(list.kind == .windowList && list.owner == 17 && list.payload == Data([9]))
+
     current = first
     try peer.send(Array(firstHeader.dropFirst(5)))
     _ = await nextResolution.next()

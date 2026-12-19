@@ -93,6 +93,7 @@ public final class AppShareMirrorModule: Module {
       "onSlowLinkChanged",
       "onHostSettingsChanged",
       "onWindowArtwork",
+      "onTextInputFocus",
       "homeFiles"
     )
 
@@ -972,6 +973,9 @@ public final class AppShareMirrorModule: Module {
         store.session.onWindowArtwork = { [weak self] artwork in
           self?.sendWindowArtwork(artwork)
         }
+        store.session.onTextInputFocus = { [weak self] focus in
+          self?.sendTextInputFocus(focus)
+        }
       }
     }
 
@@ -1316,6 +1320,20 @@ public final class AppShareMirrorModule: Module {
   @MainActor
   private func sendWindowArtwork(_ artwork: MirrorWindowArtwork) {
     sendEvent("onWindowArtwork", windowArtworkPayload(artwork))
+  }
+
+  /// The Mac's text focus: editability and the caret's frame in shared-content
+  /// points, never field text. A report that leaves text carries no frame.
+  @MainActor
+  private func sendTextInputFocus(_ focus: MirrorTextInputFocus) {
+    var payload: [String: Any] = ["editable": focus.editable]
+    if let frame = focus.frame {
+      payload["frame"] = [
+        "x": frame.origin.x, "y": frame.origin.y,
+        "width": frame.size.width, "height": frame.size.height,
+      ]
+    }
+    sendEvent("onTextInputFocus", payload)
   }
 
   private func windowArtworkPayload(_ artwork: MirrorWindowArtwork) -> [String: Any] {

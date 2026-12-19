@@ -374,6 +374,8 @@ export function MirrorStage(props: {
     retryPreferencesLoad,
     mirrorGatherOnMatch,
     setMirrorGatherOnMatch,
+    mirrorKeyboardAutomatically,
+    setMirrorKeyboardAutomatically,
     mirrorFrameRate,
     setMirrorFrameRate,
     mirrorMaxStreamLongEdge,
@@ -450,6 +452,7 @@ export function MirrorStage(props: {
       : undefined,
     props.resuming === true,
     props.macName,
+    mirrorKeyboardAutomatically,
   );
   const actionable =
     session.connection !== null &&
@@ -725,6 +728,16 @@ export function MirrorStage(props: {
     setNotice,
     rememberedMode: props.rememberedZoomMode,
     onRememberMode: (mode) => props.onRememberZoomMode?.(props.macId, mode),
+  });
+  // The Mac focused editable text and the keyboard opened by itself: on iOS a
+  // cropped picture could hide the caret, so return to Fit above the keyboard.
+  // The Galaxy keeps its picture size under the IME, so it is left alone.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the native keyboard is an external layout change
+  useEffect(() => {
+    if (Platform.OS !== "ios") return;
+    if (!session.control.keyboardAutoOpened) return;
+    if (!zoom.available || zoom.scale <= 1) return;
+    void zoom.run("fit");
   });
   const showFit = showPicture && zoom.fitAvailable;
   const waitingForWindow = !!session.pendingWindow;
@@ -2241,6 +2254,9 @@ export function MirrorStage(props: {
       preferencesReady && session.sources.screen.offered
         ? { value: mirrorGatherOnMatch, onChange: setMirrorGatherOnMatch }
         : null,
+    keyboardAutomatically: preferencesReady
+      ? { value: mirrorKeyboardAutomatically, onChange: setMirrorKeyboardAutomatically }
+      : null,
     resolution:
       preferencesReady &&
       (session.share?.phase === "starting" || session.share?.phase === "sharing") &&

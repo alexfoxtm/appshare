@@ -10,6 +10,17 @@ export type Size = { width: number; height: number };
 export type Point = { x: number; y: number };
 export type Rect = { x: number; y: number; width: number; height: number };
 
+/**
+ * The Mac's text focus: whether the shared display or window has editable
+ * text focused, and the caret's frame in that content's own points (the space
+ * the Mac's pointer positions use). `frame` is null when the Mac gives none,
+ * including every report that leaves text.
+ */
+export type TextInputFocus = {
+  readonly editable: boolean;
+  readonly frame: Rect | null;
+};
+
 export type ConnectionState =
   | { phase: "idle" }
   | { phase: "connecting"; macId: MacId; owner?: string }

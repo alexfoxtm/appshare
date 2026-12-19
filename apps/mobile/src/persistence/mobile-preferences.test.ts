@@ -54,9 +54,17 @@ it.effect("keeps Mirror preferences independently and drops unsupported choices"
     yield* store.savePatch({ mirrorGatherOnMatch: false });
     expect(yield* store.load).toEqual({ mirrorMaxStreamLongEdge: 0, mirrorGatherOnMatch: false });
 
+    yield* store.savePatch({ mirrorKeyboardAutomatically: false });
+    expect(yield* store.load).toEqual({
+      mirrorMaxStreamLongEdge: 0,
+      mirrorGatherOnMatch: false,
+      mirrorKeyboardAutomatically: false,
+    });
+
     yield* store.savePatch({
       mirrorMaxStreamLongEdge: 1440 as never,
       mirrorGatherOnMatch: "false" as never,
+      mirrorKeyboardAutomatically: "off" as never,
     });
     expect(yield* store.load).toEqual({});
   }).pipe(Effect.provide(layer), Effect.provide([database, secure]));

@@ -160,6 +160,7 @@ session_sources() {
     MirrorAudio.swift \
     MirrorAudioEngine.swift \
     MirrorHostSettings.swift \
+    MirrorTextInputFocus.swift \
     MirrorSession.swift \
     MirrorInstalledOpen.swift \
     MirrorPinch.swift \
@@ -238,6 +239,9 @@ probe_sources() {
       ;;
     MirrorGeometryProbe)
       printf '%s\n' MirrorGeometry.swift
+      ;;
+    MirrorTextInputFocusProbe)
+      printf '%s\n' MirrorTextInputFocus.swift
       ;;
     MirrorScreenRateProbe)
       printf '%s\n' MirrorScreenRate.swift

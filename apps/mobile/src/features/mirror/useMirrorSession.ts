@@ -29,6 +29,7 @@ import {
   type QualityChange,
   type QualityField,
   type MirrorStreamPreferences,
+  type Rect,
   type RouteShareSelection,
   type ShareState,
   type Sources,
@@ -152,6 +153,10 @@ export type MirrorControlSnapshot = {
   readonly take: () => Promise<void>;
   readonly keyboardVisible: boolean;
   readonly canToggleKeyboard: boolean;
+  /** True while the keyboard up was opened by the Mac's text focus, not the person. */
+  readonly keyboardAutoOpened: boolean;
+  /** The caret frame that focus reported, in shared-content points; null without one. */
+  readonly caretFrame: Rect | null;
   /**
    * The explicit intent for the drawn state: show or hide. Never an inversion
    * of whatever reference happens to be current when the call is delivered.
@@ -536,6 +541,18 @@ function shareKeyOf(share: ShareState | null): string {
     : `window:${share.app}\u0000${share.title}:${share.picture.width}x${share.picture.height}`;
 }
 
+/** One presentation's identity, as the stage's snapshot key spells it. */
+function presentationKeyOf(
+  presentation: Pick<ControlPresentation, "owner" | "focus" | "gen" | "revision">,
+): string {
+  return JSON.stringify([
+    presentation.owner,
+    presentation.focus,
+    presentation.gen,
+    presentation.revision,
+  ]);
+}
+
 /** Whether two presentations point at the same ask, owner, display and share. */
 function sameControlPresentation(a: ControlPresentation, b: ControlPresentation): boolean {
   return (
@@ -605,6 +622,8 @@ export function useMirrorSession(
   resuming = false,
   /** The saved Mac's display name; the connection line falls back to its raw id when absent. */
   macName?: string,
+  /** The "Show keyboard automatically" setting: the Mac's text focus opens the keyboard. */
+  keyboardAutomatically = true,
 ) {
   const preferencesRef = useRef({ streamPreferences, loadFailure });
   const preferencesError = useCallback(() => {
@@ -690,6 +709,14 @@ export function useMirrorSession(
   // on a successor.
   const [controlRequest, setControlRequest] = useState<ControlAttempt | null>(null);
   const [keyboardBusy, setKeyboardBusy] = useState(false);
+  // The keyboard the Mac's text focus opened: presentation key and caret
+  // frame. A blur, a manual toggle or a replaced presentation ends it, so a
+  // manual keyboard is never closed by a host blur. The ref is what an event
+  // reads before React commits.
+  const autoKeyboardRef = useRef<{ key: string; frame: Rect | null } | null>(null);
+  const [autoKeyboard, setAutoKeyboard] = useState<{ key: string; frame: Rect | null } | null>(
+    null,
+  );
   // The input-mode switch: the last native snapshot and the one change in
   // flight, both fenced to the presentation that drew them. The ref is the
   // value a press and a late answer read, so a batched render cannot hide a
@@ -826,6 +853,12 @@ export function useMirrorSession(
     setInputModeState(next);
   }, []);
 
+  /** One write path for the auto-opened keyboard episode (see `autoKeyboardRef`). */
+  const commitAutoKeyboard = useCallback((next: { key: string; frame: Rect | null } | null) => {
+    autoKeyboardRef.current = next;
+    setAutoKeyboard(next);
+  }, []);
+
   const retireControl = useCallback(() => {
     const auto = autoControlRef.current;
     if (auto.timer !== null) {
@@ -836,6 +869,8 @@ export function useMirrorSession(
     onlyDisplayOpRef.current += 1;
     keyboardInFlightRef.current = null;
     keyboardOpRef.current += 1;
+    // A grant that ended owns no keyboard episode: the next one starts fresh.
+    commitAutoKeyboard(null);
     // Retire the input-mode snapshot and any answer still in flight: the
     // presentation that drew them is gone.
     inputModeOpRef.current += 1;
@@ -846,7 +881,7 @@ export function useMirrorSession(
     }
     setControlRequest(null);
     setKeyboardBusy(false);
-  }, []);
+  }, [commitAutoKeyboard]);
 
   /** A retired picture loses both its input grant and its audio offer. */
   const clearPictureConsent = useCallback(() => {
@@ -1309,6 +1344,8 @@ export function useMirrorSession(
         keyboardInFlightRef.current = null;
         keyboardOpRef.current += 1;
         setKeyboardBusy(false);
+        // An auto-opened keyboard belongs to the presentation that opened it.
+        commitAutoKeyboard(null);
       }
       sourcesRef.current = admitted;
       if (!admitted.window.offered && admitted !== previous) windowEpochRef.current += 1;
@@ -1767,6 +1804,7 @@ export function useMirrorSession(
     retireRouteFocus,
     retireControl,
     clearPictureConsent,
+    commitAutoKeyboard,
   ]);
 
   const renderedOwner = ownerOf(snapshot.connection);
@@ -3126,6 +3164,59 @@ export function useMirrorSession(
             : controlConsent === "available"
               ? "available"
               : "unavailable";
+
+  // A focus event runs outside React: it reads the presentation drawn now and
+  // the latest setting, never a stale render's.
+  const controlPresentationRef = useRef<ControlPresentation | null>(null);
+  const keyboardAutomaticallyRef = useRef(keyboardAutomatically);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the event handlers outlive this render
+  useLayoutEffect(() => {
+    controlPresentationRef.current = controlPresentation;
+    keyboardAutomaticallyRef.current = keyboardAutomatically;
+  }, [controlPresentation, keyboardAutomatically]);
+
+  /**
+   * The Mac's own text focus. It opens the keyboard only through the exact
+   * active grant drawn now, remembers that it did, and closes only what it
+   * opened: a keyboard the person opened stays theirs. An older Mac never
+   * sends the event, so nothing changes there.
+   */
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a native focus event is an external system
+  useEffect(() => {
+    let live = true;
+    const subscription = getAppShareMirror().addListener("onTextInputFocus", (focus) => {
+      if (!live || !mayAct()) return;
+      const presentation = controlPresentationRef.current;
+      if (!focus.editable) {
+        const auto = autoKeyboardRef.current;
+        if (auto === null) return;
+        commitAutoKeyboard(null);
+        if (presentation !== null && auto.key === presentationKeyOf(presentation)) {
+          void setControlKeyboard(presentation, false);
+        } else {
+          void dismissKeyboard(presentation?.owner ?? null);
+        }
+        return;
+      }
+      if (!keyboardAutomaticallyRef.current) return;
+      if (presentation === null || presentation.consent !== "active") return;
+      // A keyboard already up (the person's, or one the Mac's older focus
+      // hint opened) is not this episode's to remember.
+      if (sourcesRef.current?.screen.controlKeyboard === true) return;
+      if (keyboardInFlightRef.current !== null) return;
+      const key = presentationKeyOf(presentation);
+      commitAutoKeyboard({ key, frame: focus.frame });
+      void setControlKeyboard(presentation, true).then((message) => {
+        // A refused show owns no episode: the next blur has nothing to close.
+        if (message !== null && autoKeyboardRef.current?.key === key) commitAutoKeyboard(null);
+      });
+    });
+    return () => {
+      live = false;
+      subscription.remove();
+    };
+  }, [commitAutoKeyboard, dismissKeyboard, mayAct, setControlKeyboard]);
+
   const inputModeFence: MirrorInputModeFence | null =
     controlPresentation === null
       ? null
@@ -3662,11 +3753,17 @@ export function useMirrorSession(
       take: takeControl,
       keyboardVisible: controlPhase === "active" && shownSources?.screen.controlKeyboard === true,
       canToggleKeyboard: controlPhase === "active" && !keyboardBusy,
+      // True while the keyboard up is the one the Mac's text focus opened.
+      keyboardAutoOpened: autoKeyboard !== null,
+      /** The caret frame the Mac reported for that focus, in shared-content points. */
+      caretFrame: autoKeyboard?.frame ?? null,
       // The stage names the intent from the same drawn visibility the label
       // shows; a host publication arriving later cannot invert the press.
       // A stale Hide must still name the owner drawn when it was requested.
-      setKeyboard: (visible) =>
-        visible
+      setKeyboard: (visible) => {
+        // A person's toggle owns the keyboard: a later host blur may not close it.
+        commitAutoKeyboard(null);
+        return visible
           ? controlPresentation === null
             ? Promise.resolve(null)
             : setControlKeyboard(controlPresentation, true)
@@ -3678,7 +3775,8 @@ export function useMirrorSession(
                     ? snapshot.connection.endedOwner
                     : null) ??
                   null,
-              ),
+              );
+      },
       inputMode:
         inputMode === null || controlPresentation === null
           ? localInputMode

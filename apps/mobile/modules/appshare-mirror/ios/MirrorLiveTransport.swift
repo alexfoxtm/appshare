@@ -500,6 +500,7 @@ private final class MirrorLiveSocket: MirrorLink, MirrorRoundTripLink {
       case 209: cap = 45 + (64 << 10)
       case 210: cap = 37 + 4096 // MacTerminal.Frame header plus its maximum chunk
       case 215: cap = 65_536 // one window icon: checked by the session before any use
+      case 225: cap = MirrorTextInputFocusDecoder.maxBytes
       default: cap = 4 << 20
       }
       if bytes[0] == 215, length > cap, length <= 4 << 20, !terminalMode {
@@ -540,6 +541,12 @@ private final class MirrorLiveSocket: MirrorLink, MirrorRoundTripLink {
       }
       let deliver: @MainActor (Data, Bool) -> Void = { [weak self] payload, ended in
         self?.deliver(kind, payload: payload, isKeyframe: bytes[9] == 1, grant: grant, end: ended)
+      }
+      // An unknown kind is only ever the typed focus message: keep its read
+      // small and drain anything larger exactly as before.
+      if kind == nil, length > MirrorTextInputFocusDecoder.maxBytes {
+        discard(length, end: end)
+        return
       }
       if length == 0 { deliver(Data(), end) }
       else { read(length, completion: deliver) }
@@ -601,7 +608,17 @@ private final class MirrorLiveSocket: MirrorLink, MirrorRoundTripLink {
     _ kind: MirrorWireKind?, payload: Data, isKeyframe: Bool,
     grant: MirrorSession.PictureGrant?, end: Bool
   ) {
-    guard let kind, !closed else { return }
+    guard !closed else { return }
+    // The focus lane is bound by payload shape, not by a number: a host kind
+    // this build's enum does not know yet still reaches it when the message
+    // names itself with `type`. The decoder bounds the payload first.
+    let resolved =
+      kind ?? (MirrorTextInputFocusDecoder.decode(payload) != nil ? .scopedFieldFocus : nil)
+    guard let kind = resolved else {
+      // Not the focus lane either: the packet is skipped, the link keeps reading.
+      if end { fail() } else { readHeader() }
+      return
+    }
     if kind == .goodbye {
       let goodbye = try? JSONDecoder().decode(Goodbye.self, from: payload)
       if goodbye?.reason == "removed" { authenticated.removed() }

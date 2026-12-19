@@ -173,6 +173,26 @@ it("lists every root row in one order, with its current state", async () => {
   }
 });
 
+it("offers the automatic keyboard as a native menu switch, on by default", async () => {
+  const ui = setup();
+  const onKeyboard = vi.fn();
+  try {
+    const menu = await ui.render(
+      fullProps({ keyboardAutomatically: { value: true, onChange: onKeyboard } }),
+    );
+    const row = menu.find("keyboard-automatically")!;
+    expect(row.label).toBe("Show keyboard automatically");
+    expect(row.checked).toBe(true);
+    act(() => row.onPress!());
+    expect(onKeyboard).toHaveBeenCalledWith(false);
+    // No row where the stage has no setting to offer.
+    const off = await ui.render(fullProps({ keyboardAutomatically: null }));
+    expect(off.find("keyboard-automatically")).toBeUndefined();
+  } finally {
+    await ui.dispose();
+  }
+});
+
 it("reads Keys On while the keyboard is up", async () => {
   const ui = setup();
   try {

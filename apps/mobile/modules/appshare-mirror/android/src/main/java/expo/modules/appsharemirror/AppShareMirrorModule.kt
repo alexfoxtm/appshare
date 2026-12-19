@@ -873,8 +873,8 @@ class AppShareMirrorModule : Module() {
      */
     internal val HOME_EVENTS = listOf(
       "onConnectionStateChanged", "onSourcesChanged", "onShareStateChanged",
-      "onHostSettingsChanged", "onSlowLinkChanged", "onWindowArtwork", "onActivityStopped",
-      "homeFiles",
+      "onHostSettingsChanged", "onSlowLinkChanged", "onWindowArtwork", "onTextInputFocus",
+      "onActivityStopped", "homeFiles",
     )
   }
 
@@ -945,6 +945,16 @@ class AppShareMirrorModule : Module() {
       )
     }
   }
+  /** The Mac's text focus: editability and the caret's frame in points, never field text. */
+  private val textInputFocusObserver: (MirrorTextInputFocus) -> Unit = { focus ->
+    if (lifetime.isModule(owner)) {
+      val payload = mutableMapOf<String, Any?>("editable" to focus.editable)
+      focus.frame?.let {
+        payload["frame"] = mapOf("x" to it.x, "y" to it.y, "width" to it.width, "height" to it.height)
+      }
+      sendEvent("onTextInputFocus", payload)
+    }
+  }
 
   /**
    * Installs the session observers on first use. Every call below runs on
@@ -966,6 +976,7 @@ class AppShareMirrorModule : Module() {
     current.onHostSettings = hostSettingsObserver
     current.onSlowLink = slowLinkObserver
     current.onWindowArtwork = windowArtworkObserver
+    current.onTextInputFocus = textInputFocusObserver
   }
 
   private fun removeObservers() {
@@ -976,6 +987,7 @@ class AppShareMirrorModule : Module() {
     if (current.onHostSettings === hostSettingsObserver) current.onHostSettings = null
     if (current.onSlowLink === slowLinkObserver) current.onSlowLink = null
     if (current.onWindowArtwork === windowArtworkObserver) current.onWindowArtwork = null
+    if (current.onTextInputFocus === textInputFocusObserver) current.onTextInputFocus = null
     observed = null
   }
 
