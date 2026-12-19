@@ -303,6 +303,8 @@ const fontMenu = vi.hoisted(() => ({
 const optionsMenu = vi.hoisted(() => ({
   actions: [] as ReadonlyArray<CapturedMenuAction>,
   onPressAction: undefined as CapturedMenuProps["onPressAction"],
+  // The native anchor's imperative show(); the route's own press opens it.
+  show: vi.fn(),
 }));
 // The appearance preference the route reads; layout tests set the font size.
 const appearance = vi.hoisted(() => ({ terminalFontSize: 12 }));
@@ -312,9 +314,11 @@ vi.mock("../../components/ui/Menu", () => ({
     children?: unknown;
     actions?: ReadonlyArray<CapturedMenuAction>;
     onPressAction?: CapturedMenuProps["onPressAction"];
+    menuRef?: { current: { show: () => void } | null } | null;
   }) => {
     optionsMenu.actions = props.actions ?? [];
     optionsMenu.onPressAction = props.onPressAction;
+    if (props.menuRef) props.menuRef.current = { show: optionsMenu.show };
     return (
       <button aria-label={props.accessibilityLabel} data-menu="true">
         {props.children as never}
@@ -622,6 +626,7 @@ function reset() {
   mocks.onLayout = undefined;
   mocks.wrapperLayout = undefined;
   mocks.measure = (callback) => callback(6, 100, 320, 480);
+  optionsMenu.show.mockClear();
 }
 
 type ConfirmRequest = {
@@ -939,6 +944,43 @@ it("asks before an explicit end, then cancels exactly once, navigates and releas
     expect(mocks.goBack).toHaveBeenCalledTimes(1);
     expect(mocks.keepAwakeDeactivate).toHaveBeenCalledTimes(1);
   } finally {
+    await screen.dispose();
+  }
+});
+
+it("opens Terminal options from its own trigger and keeps End separate", async () => {
+  reset();
+  fontMenu.withItems = true;
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const menuNode = screen.container.querySelector('[data-menu][aria-label="Terminal options"]');
+    const trailing = [
+      ...screen.container.querySelectorAll(
+        '[aria-label="End terminal"], [aria-label="Terminal options"]',
+      ),
+    ].map((node) => node.getAttribute("aria-label"));
+    if (isAndroid) {
+      // Android dispatch walks children last-to-first: options is last in the
+      // trailing row, and an overlay Pressable (not the anchor) owns the press.
+      expect(menuNode).toBeNull();
+      expect(trailing).toEqual(["End terminal", "Terminal options"]);
+      await screen.press("Terminal options");
+      expect(optionsMenu.show).toHaveBeenCalledOnce();
+      expect(mocks.confirm).not.toHaveBeenCalled();
+    } else {
+      // iOS keeps the native UIMenu on the anchor; it has no imperative show().
+      expect(menuNode).not.toBeNull();
+      expect(trailing).toEqual(["Terminal options", "End terminal"]);
+      expect(optionsMenu.show).not.toHaveBeenCalled();
+    }
+    // End is its own target: pressing it never opens the menu.
+    await screen.press("End terminal");
+    expect(lastConfirm().title).toBe("End terminal?");
+    expect(optionsMenu.show).toHaveBeenCalledTimes(isAndroid ? 1 : 0);
+  } finally {
+    fontMenu.withItems = false;
     await screen.dispose();
   }
 });
