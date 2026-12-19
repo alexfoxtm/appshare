@@ -33,7 +33,7 @@ export function isMicrophoneReply(value: unknown): value is MicrophoneReply {
 export type MicrophonePhase = "off" | "arming" | "on" | "disarming";
 
 /** How long an unanswered command stays pending before the button frees itself. */
-export const MICROPHONE_ANSWER_TIMEOUT_MS = 4_000;
+export const MICROPHONE_ANSWER_TIMEOUT_MS = 3_000;
 
 /**
  * Why the icon is off when the person did not turn it off: the Mac asked for a
@@ -138,4 +138,15 @@ export function microphoneAnswered(
     case "microphone.replaced":
       return state.phase === "off" ? state : { ...state, phase: "off", notice: "replaced" };
   }
+}
+
+/**
+ * The Mac's `denied` publication. A refusal answering the person's arm is the
+ * Mac's one-time trust question; a refused state that arrives on its own is the
+ * phone's own denial. A held publication keeps the notice it already named.
+ */
+export function microphoneRefused(state: MicrophoneState): MicrophoneState {
+  if (state.phase === "arming") return microphoneAnswered(state, "microphone.needs-trust");
+  if (state.phase !== "off") return { ...state, phase: "off", notice: state.notice ?? "denied" };
+  return state.notice === null ? { ...state, notice: "denied" } : state;
 }

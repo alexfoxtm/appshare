@@ -124,6 +124,7 @@ import {
   microphoneAnswered,
   microphoneExpired,
   microphonePress,
+  microphoneRefused,
   microphoneSent,
   microphoneSession,
   type MicrophoneCommand,
@@ -282,7 +283,7 @@ function foldMicrophone(
         ? microphoneSent(next, MICROPHONE_DISARM)
         : microphoneSent(next, MICROPHONE_ARM);
     case "denied":
-      return microphoneAnswered(microphoneSent(next, MICROPHONE_ARM), "microphone.denied");
+      return microphoneRefused(next);
     case "off":
       return microphoneAnswered(
         next,
@@ -767,9 +768,18 @@ export function MirrorStage(props: {
   const capsuleSlotFree = showChrome;
   /** The last publication's answer: a stop is a change from on, not fresh idle. */
   const microphoneState = useRef<MicrophoneState>(MICROPHONE_IDLE);
+  /** The Mac named a state for the in-flight ask: its sheet owns the wait. */
+  const microphoneAcknowledged = useRef(false);
   // A tap is a local fact before the Mac's next publication: this re-render
   // records it as pending and starts its timeout.
   const [, refreshMicrophone] = useReducer((tick: number) => tick + 1, 0);
+  /** The timeout's one act: drop an unanswered command and draw the result. */
+  const expireMicrophone = useCallback(() => {
+    // The Mac named a state meanwhile: its sheet owns the wait.
+    if (microphoneAcknowledged.current) return;
+    microphoneState.current = microphoneExpired(microphoneState.current);
+    refreshMicrophone();
+  }, []);
   const sessionMicrophone = buildMicrophoneControl({
     // oxlint-disable-next-line react/refs -- the previous publication is the fold's input; nothing else keeps that history
     previous: microphoneState.current,
@@ -778,9 +788,14 @@ export function MirrorStage(props: {
     notice: readMicNotice(micAudio),
     onCommand: (command, sent) => {
       microphoneState.current = sent;
+      microphoneAcknowledged.current = false;
       refreshMicrophone();
       void session.setMirrorAudio(command, command === MICROPHONE_ARM).then((message) => {
-        if (message !== null) setNotice(message);
+        if (message === null) return;
+        // The mic's own fallback names the refusal; the generic bridge line
+        // ("This Mac is not offering that.") would replace it with less.
+        if (microphoneState.current.notice !== null) return;
+        setNotice(message);
       });
     },
   });
@@ -788,17 +803,23 @@ export function MirrorStage(props: {
   microphoneState.current = sessionMicrophone.state;
   const microphone = microphoneOffered ? sessionMicrophone : null;
   const microphonePhase = sessionMicrophone.state.phase;
+  // Once the Mac names a state for the ask, its permission or trust sheet may
+  // stay open past the local timeout: the Mac owns the wait from then on.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the Mac's publication is an external source for the wait
+  useEffect(() => {
+    if (micAudio?.mic === "pending" || micAudio?.mic === "on" || micAudio?.mic === "denied") {
+      microphoneAcknowledged.current = true;
+    }
+  }, [micAudio?.mic]);
   // An unanswered command frees the button after a short wait: the Mac's
   // answer normally ends it first, and a lost publication must not pin it.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the timeout is a timer for the in-flight wire command
   useEffect(() => {
     if (microphonePhase !== "arming" && microphonePhase !== "disarming") return;
-    const timer = setTimeout(() => {
-      microphoneState.current = microphoneExpired(microphoneState.current);
-      refreshMicrophone();
-    }, MICROPHONE_ANSWER_TIMEOUT_MS);
+    if (microphoneAcknowledged.current) return;
+    const timer = setTimeout(expireMicrophone, MICROPHONE_ANSWER_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [microphonePhase, refreshMicrophone, microphoneState]);
+  }, [microphonePhase, expireMicrophone]);
   const microphoneNotice = sessionMicrophone.state.notice;
   const shownMicrophoneNotice = useRef<MicrophoneNotice>(null);
   // The Mac's fallback notice reaches the stage's visible notice line; a held
