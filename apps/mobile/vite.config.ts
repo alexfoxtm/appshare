@@ -30,6 +30,7 @@ const reactTests = [
   "src/features/connection/EnvironmentConnectionNotice.test.tsx",
   "src/features/connection/PairEnvironmentSheet.test.tsx",
   "src/features/connection/PairEnvironmentSheet.pin.test.tsx",
+  "src/features/connection/PairLinkIngress.test.tsx",
   "src/features/connection/PairingScanCard.test.tsx",
   "src/features/connection/SavedMacMirrorSection.test.tsx",
   "src/features/connection/SetupChecklistSection.test.tsx",
