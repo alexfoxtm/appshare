@@ -389,3 +389,148 @@ it("ignores a rejection that lands after blur or unmount", async () => {
     unhandledAfterUnmount.stop();
   }
 });
+
+it("falls back again when a retried ask is rejected after an earlier rejection", async () => {
+  reset();
+  state.pending = selection;
+  state.mirrorAvailable = new Promise((_resolve, reject) => {
+    state.rejectMirror = reject;
+  });
+  const unhandled = captureUnhandled();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const ui = await mount();
+  try {
+    await act(async () => {
+      state.rejectMirror!(new Error("bridge missing"));
+    });
+    await flushRejection();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(ui.text()).toContain("Mirror isn’t available");
+
+    // A fresh press asks again and is rejected again: it must still land on
+    // the panel and release the new press.
+    act(() => {
+      for (const listener of state.blurListeners) listener();
+    });
+    const secondPress = { macId: "mac-1", revision: "r1", press: 2 };
+    state.pending = secondPress;
+    let rejectSecond!: (error: unknown) => void;
+    state.mirrorAvailable = new Promise((_resolve, reject) => {
+      rejectSecond = reject;
+    });
+    await ui.rerender(secondPress);
+    expect(state.availableCalls).toBe(2);
+    await act(async () => {
+      rejectSecond(new Error("still missing"));
+    });
+    await flushRejection();
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(unhandled.unhandled).toEqual([]);
+    expect(ui.text()).toContain("Mirror isn’t available");
+    expect(ui.button("Back")!.disabled).toBe(false);
+    expect(state.stageMounts).toBe(0);
+
+    // The second rejection released the press too: a background return stays
+    // on the panel instead of admitting it as a resume.
+    state.appState = "background";
+    act(() => {
+      for (const listener of state.appListeners) listener("background");
+    });
+    state.appState = "active";
+    act(() => {
+      for (const listener of state.appListeners) listener("active");
+    });
+    expect(state.stageMounts).toBe(0);
+    expect(ui.text()).toContain("Mirror isn’t available");
+  } finally {
+    warn.mockRestore();
+    unhandled.stop();
+    await ui.dispose();
+  }
+});
+
+it.each(["resolve", "reject"] as const)(
+  "ignores a stale %s from an earlier ask after a fresh press takes over",
+  async (outcome) => {
+    reset();
+    state.pending = selection;
+    let settleFirst!: (available: boolean) => void;
+    let rejectFirst!: (error: unknown) => void;
+    state.mirrorAvailable = new Promise<boolean>((resolve, reject) => {
+      settleFirst = resolve;
+      rejectFirst = reject;
+    });
+    const unhandled = captureUnhandled();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const ui = await mount();
+    try {
+      // Replace the press without blurring: the effect cleanup, not the blur
+      // listener, must retire the earlier ask.
+      const secondPress = { macId: "mac-1", revision: "r1", press: 2 };
+      state.pending = secondPress;
+      let resolveSecond!: (available: boolean) => void;
+      state.mirrorAvailable = new Promise<boolean>((resolve) => {
+        resolveSecond = resolve;
+      });
+      await ui.rerender(secondPress);
+      expect(state.availableCalls).toBe(2);
+      expect(ui.text()).toContain("Checking Mirror availability");
+
+      await act(async () => {
+        if (outcome === "resolve") settleFirst(true);
+        else rejectFirst(new Error("stale rejection"));
+      });
+      await flushRejection();
+      // The earlier ask can neither admit its press, clear the fresh claim,
+      // log, nor leak its rejection.
+      expect(warn).not.toHaveBeenCalled();
+      expect(unhandled.unhandled).toEqual([]);
+      expect(ui.text()).toContain("Checking Mirror availability");
+      expect(state.stageMounts).toBe(0);
+
+      await act(async () => resolveSecond(true));
+      expect(state.stageMounts).toBe(1);
+    } finally {
+      warn.mockRestore();
+      unhandled.stop();
+      await ui.dispose();
+    }
+  },
+);
+
+it("ignores a successful availability result that lands after blur or unmount", async () => {
+  reset();
+  state.pending = selection;
+  state.mirrorAvailable = new Promise((resolve) => {
+    state.resolveMirror = resolve;
+  });
+  const ui = await mount();
+  try {
+    expect(ui.text()).toContain("Checking Mirror availability");
+    act(() => {
+      for (const listener of state.blurListeners) listener();
+    });
+    expect(ui.text()).toContain("Mirror isn’t available");
+    await act(async () => state.resolveMirror!(true));
+    expect(ui.text()).toContain("Mirror isn’t available");
+    expect(state.stageMounts).toBe(0);
+  } finally {
+    await ui.dispose();
+  }
+
+  reset();
+  state.pending = selection;
+  state.mirrorAvailable = new Promise((resolve) => {
+    state.resolveMirror = resolve;
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const second = await mount();
+  await second.dispose();
+  try {
+    await act(async () => state.resolveMirror!(true));
+    expect(warn).not.toHaveBeenCalled();
+    expect(second.container.innerHTML).toBe("");
+  } finally {
+    warn.mockRestore();
+  }
+});
