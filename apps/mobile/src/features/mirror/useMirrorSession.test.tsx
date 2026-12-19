@@ -3074,8 +3074,15 @@ it("re-arms the returned window when the replaced link drops its held share", as
   await resolveSnapshot({ api: harness.api });
   harness.api.live.connection = connectedA;
 
-  // The Mac still shares the window when the app comes back: the return is
-  // satisfied without asking.
+  // The Mac still shares the window when the app comes back. The share event
+  // is only taken beside a window publication, and it satisfies the return
+  // without asking.
+  await act(async () =>
+    harness.api.emit("onSourcesChanged", {
+      screen: { offered: false, displays: [], canControl: false },
+      window: { offered: true },
+    }),
+  );
   await act(async () =>
     harness.api.emit("onShareStateChanged", {
       phase: "sharing",
@@ -3085,10 +3092,13 @@ it("re-arms the returned window when the replaced link drops its held share", as
       picture: { width: 800, height: 600 },
     }),
   );
+  // Taken, not dropped: the held share clears the resume for now.
+  expect(harness.latest().share).toMatchObject({ phase: "sharing", target: "window" });
+  expect(harness.latest().windowResuming).toBe(false);
   expect(harness.api.windowRequests).toHaveLength(0);
 
   // The link the return replaced drops that share. It is not an end the Mac
-  // chose, so the remembered window is asked for again on the fresh link.
+  // chose, so the remembered window is armed again, not consumed.
   await act(async () =>
     harness.api.emit("onConnectionStateChanged", {
       phase: "closed",
@@ -3096,6 +3106,7 @@ it("re-arms the returned window when the replaced link drops its held share", as
       reason: "networkLost",
     }),
   );
+  expect(harness.latest().windowResuming).toBe(true);
   await act(async () => harness.api.emit("onConnectionStateChanged", connectedA));
   await act(async () => harness.api.emit("onShareStateChanged", { phase: "none" }));
   await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
