@@ -79,10 +79,10 @@ if (androidJar != null) {
   sources += files(
     fileTree("${moduleRoot}/android/src/main/java/expo/modules/appsharemirror") {
       include '**/*.kt'
-      // These reach ExpoModulesCore or the Terminal view; the session
-      // reaches them only through the doubles below.
+      // These reach ExpoModulesCore, the Terminal view or ML Kit; the
+      // session reaches them only through the doubles below.
       exclude 'AppShareMirrorModule.kt', 'AppShareMirrorView.kt', 'HomeTerminalView.kt',
-        'MirrorControlInputConnection.kt'
+        'MirrorControlInputConnection.kt', 'MlKitTextRecognizer.kt'
     },
     file('stub/ExpoStubs.kt'),
     file('stub/ViewStubs.kt'),

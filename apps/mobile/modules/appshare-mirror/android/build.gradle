@@ -19,6 +19,8 @@ dependencies {
   // The shipped native terminal renderer (T3TerminalView) used by HomeTerminal.
   implementation project(':t3tools-mobile-terminal-native')
   implementation 'com.facebook.react:react-android'
+  // Select text on the Mirror picture: the on-device Latin text recognizer.
+  implementation 'com.google.mlkit:text-recognition:16.0.1'
   implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
   testImplementation 'junit:junit:4.13.2'
   testImplementation 'org.robolectric:robolectric:4.16.1'

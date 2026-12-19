@@ -2,6 +2,7 @@ package expo.modules.appsharemirror
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.os.Build
@@ -280,6 +281,17 @@ internal class MirrorSurfaceController(
   fun showPicture(show: Boolean) {
     cancelHold()
     texture.alpha = if (show && !stopped) 1f else 0f
+  }
+
+  /**
+   * The drawn picture for Select text, at this view's size: the same pixels
+   * the person sees, copied once into a bitmap that the caller owns. Null
+   * before the first frame; nothing is kept here.
+   */
+  fun capturePicture(): Bitmap? {
+    if (stopped || !texture.isAvailable) return null
+    if (texture.width <= 0 || texture.height <= 0) return null
+    return texture.getBitmap(texture.width, texture.height)
   }
 
   private fun cancelHold() {

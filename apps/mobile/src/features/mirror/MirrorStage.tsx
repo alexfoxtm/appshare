@@ -797,7 +797,8 @@ export function MirrorStage(props: {
     if (!chooserShowing) setChooserSearching(false);
   }, [chooserShowing]);
   const MirrorView = useMemo(getOptionalAppShareMirrorView, []);
-  // Select text is a native still on iOS only; elsewhere the row never exists.
+  // Select text is the native still (VisionKit on iOS, ML Kit on Android);
+  // an older native build leaves the row out entirely.
   const textSelectionSupported = useMemo(() => isMirrorTextSelectionAvailable(), []);
   /**
    * The bar owns its controls whenever chrome shows: opening a picker or menu

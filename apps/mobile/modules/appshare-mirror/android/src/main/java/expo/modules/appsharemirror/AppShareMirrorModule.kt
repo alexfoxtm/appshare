@@ -549,13 +549,26 @@ class AppShareMirrorModule : Module() {
       qualityAnswerPayload(session.changeQualityField(exact, value))
     }.runOnQueue(Queues.MAIN)
 
+    // MARK: - Select text
+
+    // The still is native-only: JavaScript asks whether this device can show
+    // it, then shows it on the live view. The frame itself never crosses.
+    Function("isTextSelectionSupported") { true }
+
+    AsyncFunction("beginTextSelection").Coroutine { ->
+      AppShareMirrorView.beginLiveTextSelection()
+    }.runOnQueue(Queues.MAIN)
+
     // MARK: - View (§4.4)
 
     View(AppShareMirrorView::class) {
       // JavaScript requests the view as `Mirror`, as on iOS.
       Name("Mirror")
 
-      Events("onViewportChange", "onPictureReady", "onTakeControl", "onDropFiles", "onNotice")
+      Events(
+        "onViewportChange", "onPictureReady", "onTakeControl", "onDropFiles", "onNotice",
+        "onTextSelectionChange",
+      )
 
       Prop("startAt") { view: AppShareMirrorView, startAt: String? ->
         view.startAt = startAt ?: "fit"
@@ -899,6 +912,8 @@ class AppShareMirrorModule : Module() {
       val changing = (source as? Activity)?.isChangingConfigurations == true
       if (endsFilesSendOnStop(event, changing) && lifetime.isModule(owner)) {
         clearStopWatch()
+        // A stopped app never keeps the frozen still: its frame goes with it.
+        AppShareMirrorView.endLiveTextSelection()
         // Fence unopened admissions, then let an opened Terminal suspend its exact owner.
         HomeTerminalAdmission.setForeground(owner, false)
         lifetime.pause(owner)
