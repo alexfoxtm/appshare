@@ -6,12 +6,23 @@
 
 import { Image } from "expo-image";
 import { msg, part, plural, useGT, useMessages } from "gt-react-native";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-// oxlint-disable-next-line eslint/no-restricted-imports -- this fork pruned the shared ui/RefreshControl wrapper; the chooser is a full-screen stage, not a bottom sheet, so the pull cannot fight a sheet.
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, View } from "react-native";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  // oxlint-disable-next-line eslint/no-restricted-imports -- this fork pruned the shared ui/RefreshControl wrapper; the chooser is a full-screen stage, not a bottom sheet, so the pull cannot fight a sheet.
+  RefreshControl,
+  ScrollView,
+  View,
+} from "react-native";
 
 import { AppText, AppTextInput } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { Button } from "../../components/ui/Button";
+import { ListSection } from "../../components/ui/ListSection";
+import { RowPressable } from "../../components/ui/RowPressable";
+import { cn } from "../../lib/cn";
 import {
   getAppShareMirror,
   windowArtworkUri,
@@ -20,6 +31,7 @@ import {
   type WindowChoice,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { mirrorStatusCopy } from "./mirrorCopy.ts";
+import { MIRROR_CHROME_BODY, MIRROR_CHROME_TITLE } from "./mirrorChromeTokens.ts";
 import { MirrorInstalledApps } from "./MirrorInstalledApps.tsx";
 import {
   windowAppFilters,
@@ -38,6 +50,26 @@ import { useWindowArtwork, type WindowArtworkStore } from "./useWindowArtwork.ts
 const SLOW_LIST_HINT_MS = 8_000;
 
 const HORIZONTAL_PAD = 16;
+
+/** One list row's text inset, matching the grouped list's leading rail. */
+const LIST_INSET = 16;
+
+const android = Platform.OS === "android";
+
+/**
+ * The chooser's color layer. Android rides the Material theme roles; the iOS
+ * chooser stays the always-dark Neon chrome, whose fixed pairs live in
+ * mirrorChromeTokens.ts because the light theme's foreground measures ~1:1
+ * on it.
+ */
+const CHROME_SURFACE = android ? "bg-screen" : "bg-black";
+const CHROME_TITLE = android ? "text-foreground" : undefined;
+const CHROME_TITLE_STYLE = android ? undefined : { color: MIRROR_CHROME_TITLE };
+const CHROME_BODY = android ? "text-foreground-muted" : undefined;
+const CHROME_BODY_STYLE = android ? undefined : { color: MIRROR_CHROME_BODY };
+/** A filter chip: Material's tonal card when idle, the primary fill when chosen. */
+const CHIP_IDLE = android ? "border border-border bg-card" : "bg-secondary";
+const CHIP_IDLE_TEXT = android ? "text-foreground" : "text-secondary-foreground";
 
 function rowLabel(choice: WindowChoice, title: string): string {
   const detail = choice.detail?.trim() ? `, ${choice.detail.trim()}` : "";
@@ -133,6 +165,43 @@ function WindowIconSlot(props: {
           style={{ position: "absolute", width: 40, height: 40 }}
         />
       ) : null}
+    </View>
+  );
+}
+
+/**
+ * One row of the native Android list: the 40 pt slot in flow, then the
+ * numbered title and its muted second line. It stacks when the text grows, so
+ * a 200% font keeps the whole title.
+ */
+function ChooserRowContent(props: {
+  readonly leading: ReactNode;
+  readonly title: string;
+  readonly subtitle: string | null;
+  readonly stacked: boolean;
+}) {
+  return (
+    <View
+      className={cn(
+        "min-h-14 gap-3 py-2.5 pr-4",
+        props.stacked ? "items-start" : "flex-row items-center",
+      )}
+      style={{ paddingLeft: LIST_INSET }}
+    >
+      {props.leading}
+      <View className={cn("min-w-0 gap-0.5", !props.stacked && "flex-1")}>
+        <AppText
+          numberOfLines={props.stacked ? 3 : 2}
+          className="text-base font-t3-medium text-foreground"
+        >
+          {props.title}
+        </AppText>
+        {props.subtitle !== null ? (
+          <AppText numberOfLines={1} className="text-sm text-foreground-muted">
+            {props.subtitle}
+          </AppText>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -298,14 +367,13 @@ export function MirrorWindowChooser(props: {
   const refreshControl =
     canRefresh || props.restarting ? (
       <RefreshControl
-        colors={["white"]}
         onRefresh={() => {
           if (props.restarting || !canRefresh) return;
           props.onRestart();
         }}
-        progressBackgroundColor="#1F2024"
         refreshing={props.restarting}
-        tintColor="white"
+        // Android's pull takes the theme's own accent; the iOS chooser is dark chrome.
+        {...(android ? {} : { tintColor: MIRROR_CHROME_TITLE })}
       />
     ) : undefined;
 
@@ -314,29 +382,26 @@ export function MirrorWindowChooser(props: {
     const name = filter === null ? gt`All` : filter.app;
     const chipCount = filter === null ? choices.length : filter.count;
     return (
-      <Pressable
+      <RowPressable
         key={filter?.app ?? "all"}
         accessibilityRole="button"
         accessibilityLabel={`${name}, ${chipCount}`}
         accessibilityState={{ selected }}
-        hitSlop={{ top: 4, bottom: 4 }}
         onPress={() => setApp(selected ? null : (filter?.app ?? null))}
-        className={
-          selected
-            ? "min-h-[44px] android:min-h-[48px] flex-row items-center justify-center rounded-full bg-primary px-3 py-1.5"
-            : "min-h-[44px] android:min-h-[48px] flex-row items-center justify-center rounded-full bg-secondary px-3 py-1.5"
-        }
+        className={cn(
+          "min-h-[44px] flex-row items-center justify-center rounded-full px-3 py-1.5 android:min-h-[48px]",
+          selected ? "bg-primary" : CHIP_IDLE,
+        )}
       >
         <AppText
-          className={
-            selected
-              ? "text-sm font-t3-medium text-primary-foreground"
-              : "text-sm font-t3-medium text-secondary-foreground"
-          }
+          className={cn(
+            "text-sm font-t3-medium",
+            selected ? "text-primary-foreground" : CHIP_IDLE_TEXT,
+          )}
         >
           {name} ({chipCount})
         </AppText>
-      </Pressable>
+      </RowPressable>
     );
   };
 
@@ -344,7 +409,7 @@ export function MirrorWindowChooser(props: {
     <View
       // Opaque even while a pick opens: a window switch closes the connection
       // first, so there is never a held picture under this wait to show.
-      className="absolute inset-0 bg-black"
+      className={cn("absolute inset-0", CHROME_SURFACE)}
       style={{
         paddingTop: props.padding.top,
         paddingLeft: props.padding.left,
@@ -365,52 +430,28 @@ export function MirrorWindowChooser(props: {
         <AppText
           accessibilityRole="header"
           accessibilityLiveRegion="polite"
-          className={
-            stacked
-              ? "text-lg font-t3-medium text-white"
-              : "flex-1 text-lg font-t3-medium text-white"
-          }
+          className={cn("text-lg font-t3-medium", stacked ? undefined : "flex-1", CHROME_TITLE)}
+          style={CHROME_TITLE_STYLE}
         >
           {props.label}
         </AppText>
         {props.state === "choices" || props.restarting ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={resolve(msg("Refresh"))}
+          <Button
+            label={resolve(msg("Refresh"))}
             disabled={props.restarting}
-            className="min-h-[48px] items-center justify-center rounded-full bg-secondary px-4"
             onPress={props.onRestart}
-          >
-            <AppText className="text-base font-t3-medium text-secondary-foreground">
-              {resolve(msg("Refresh"))}
-            </AppText>
-          </Pressable>
+          />
         ) : props.state === "failed" ||
           props.state === "empty" ||
           props.state === "denied" ||
           props.state === "closed" ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={resolve(msg("Try again"))}
-            className="min-h-[48px] items-center justify-center rounded-full bg-secondary px-4"
-            onPress={props.onRestart}
-          >
-            <AppText className="text-base font-t3-medium text-secondary-foreground">
-              {resolve(msg("Try again"))}
-            </AppText>
-          </Pressable>
+          <Button label={resolve(msg("Try again"))} onPress={props.onRestart} />
         ) : null}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={resolve(msg("Cancel"))}
+        <Button
+          label={resolve(msg("Cancel"))}
           disabled={props.disconnecting}
           onPress={props.onCancel}
-          className="min-h-[48px] min-w-[48px] items-center justify-center rounded-full bg-secondary px-4"
-        >
-          <AppText className="text-base font-t3-medium text-secondary-foreground">
-            {resolve(msg("Cancel"))}
-          </AppText>
-        </Pressable>
+        />
       </View>
       <ScrollView
         className="flex-1"
@@ -470,68 +511,96 @@ export function MirrorWindowChooser(props: {
           </ScrollView>
         ) : null}
         {countLine !== null ? (
-          <AppText accessibilityLiveRegion="polite" className="px-1 text-sm text-white/70">
+          <AppText
+            accessibilityLiveRegion="polite"
+            className={cn("px-1 text-sm", CHROME_BODY)}
+            style={CHROME_BODY_STYLE}
+          >
             {countLine}
           </AppText>
         ) : null}
         {listable ? (
           shown.length > 0 ? (
-            <View className="flex-row flex-wrap" style={{ gap: WINDOW_CHOOSER_GAP }}>
-              {shown.map((row) => (
-                <Pressable
-                  key={row.choice.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={rowLabel(row.choice, row.title)}
-                  disabled={props.disconnecting}
-                  onPress={() => {
-                    pickedRef.current = true;
-                    setPickedUri(windowArtworkUri(artwork.pictures(), choices, row.choice));
-                    props.onChoose(row.choice.id);
-                  }}
-                  style={{ width: rowWidth, minHeight: 48 }}
-                  className={
-                    stacked
-                      ? "gap-2 rounded-2xl bg-secondary px-3 py-3 active:opacity-70"
-                      : "flex-row items-center gap-3 rounded-2xl bg-secondary px-3 py-2.5 active:opacity-70"
-                  }
-                >
-                  <WindowIconSlot
-                    artwork={artwork}
-                    choices={choices}
-                    choice={row.choice}
-                    offerId={props.artworkOfferId}
-                  />
-                  <View className={stacked ? "gap-0.5" : "flex-1 gap-0.5"}>
-                    <AppText
-                      numberOfLines={stacked ? 3 : 2}
-                      className="text-base font-t3-medium text-secondary-foreground"
-                    >
-                      {row.title}
-                    </AppText>
-                    {row.subtitle !== null ? (
-                      <AppText numberOfLines={1} className="text-sm text-foreground-muted">
-                        {row.subtitle}
+            android ? (
+              <ListSection>
+                {shown.map((row, index) => (
+                  <RowPressable
+                    key={row.choice.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={rowLabel(row.choice, row.title)}
+                    accessibilityState={{ disabled: props.disconnecting }}
+                    disabled={props.disconnecting}
+                    onPress={() => {
+                      pickedRef.current = true;
+                      setPickedUri(windowArtworkUri(artwork.pictures(), choices, row.choice));
+                      props.onChoose(row.choice.id);
+                    }}
+                    className={cn(index > 0 && "border-t border-border-subtle")}
+                  >
+                    <ChooserRowContent
+                      leading={
+                        <WindowIconSlot
+                          artwork={artwork}
+                          choices={choices}
+                          choice={row.choice}
+                          offerId={props.artworkOfferId}
+                        />
+                      }
+                      title={row.title}
+                      subtitle={row.subtitle}
+                      stacked={stacked}
+                    />
+                  </RowPressable>
+                ))}
+              </ListSection>
+            ) : (
+              <View className="flex-row flex-wrap" style={{ gap: WINDOW_CHOOSER_GAP }}>
+                {shown.map((row) => (
+                  <Pressable
+                    key={row.choice.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={rowLabel(row.choice, row.title)}
+                    disabled={props.disconnecting}
+                    onPress={() => {
+                      pickedRef.current = true;
+                      setPickedUri(windowArtworkUri(artwork.pictures(), choices, row.choice));
+                      props.onChoose(row.choice.id);
+                    }}
+                    style={{ width: rowWidth, minHeight: 48 }}
+                    className={cn(
+                      "rounded-2xl bg-secondary px-3 active:opacity-70",
+                      stacked ? "gap-2 py-3" : "flex-row items-center gap-3 py-2.5",
+                    )}
+                  >
+                    <WindowIconSlot
+                      artwork={artwork}
+                      choices={choices}
+                      choice={row.choice}
+                      offerId={props.artworkOfferId}
+                    />
+                    <View className={stacked ? "gap-0.5" : "flex-1 gap-0.5"}>
+                      <AppText
+                        numberOfLines={stacked ? 3 : 2}
+                        className="text-base font-t3-medium text-secondary-foreground"
+                      >
+                        {row.title}
                       </AppText>
-                    ) : null}
-                  </View>
-                </Pressable>
-              ))}
-            </View>
+                      {row.subtitle !== null ? (
+                        <AppText numberOfLines={1} className="text-sm text-foreground-muted">
+                          {row.subtitle}
+                        </AppText>
+                      ) : null}
+                    </View>
+                  </Pressable>
+                ))}
+              </View>
+            )
           ) : needle !== "" ? (
             <View className="flex-row flex-wrap items-center gap-3 px-1 py-3">
-              <AppText className="text-sm text-white/70">
+              <AppText className={cn("text-sm", CHROME_BODY)} style={CHROME_BODY_STYLE}>
                 {gt`No windows match “${{ query: needle }}”`}
               </AppText>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={gt`Clear`}
-                className="min-h-[44px] items-center justify-center rounded-full bg-secondary px-4"
-                onPress={() => setQuery("")}
-              >
-                <AppText className="text-sm font-t3-medium text-secondary-foreground">
-                  {gt`Clear`}
-                </AppText>
-              </Pressable>
+              <Button label={gt`Clear`} onPress={() => setQuery("")} />
             </View>
           ) : null
         ) : null}
@@ -549,10 +618,16 @@ export function MirrorWindowChooser(props: {
           rowWidth={rowWidth}
         />
         {props.choosing || props.state === "pending" ? (
-          <ActivityIndicator color="white" style={{ marginTop: 16 }} />
+          <ActivityIndicator
+            color={android ? undefined : MIRROR_CHROME_TITLE}
+            style={{ marginTop: 16 }}
+          />
         ) : null}
         {slowHint ? (
-          <AppText className="px-1 text-center text-sm text-white/70">
+          <AppText
+            className={cn("px-1 text-center text-sm", CHROME_BODY)}
+            style={CHROME_BODY_STYLE}
+          >
             {gt`Check that AppShare may record the screen on your Mac.`}
           </AppText>
         ) : null}

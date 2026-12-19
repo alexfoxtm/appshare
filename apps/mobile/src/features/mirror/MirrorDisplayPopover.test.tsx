@@ -827,8 +827,23 @@ vi.mock("../../components/ui/AppText", () => ({
   ),
 }));
 vi.mock("../../components/ui/Button", () => ({
-  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
-    <button aria-label={label} onClick={onPress}>
+  Button: ({
+    label,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    onPress: () => void;
+    disabled?: boolean;
+  }) => (
+    <button
+      aria-label={label}
+      disabled={disabled}
+      onClick={onPress}
+      ref={(node) => {
+        if (node) captured.presses.set(node, onPress);
+      }}
+    >
       {label}
     </button>
   ),
