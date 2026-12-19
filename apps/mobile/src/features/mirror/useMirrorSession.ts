@@ -790,6 +790,12 @@ export function useMirrorSession(
   const windowResumeSeenRef = useRef(false);
   /** Window-list re-asks spent since the returning press lost its request. */
   const windowResumeAsksRef = useRef(0);
+  /**
+   * The return found its window still shared. That satisfies it only while
+   * the share lasts: the link the return replaces can drop it, and then the
+   * window is armed again for the fresh link instead of a blank stage.
+   */
+  const windowResumeHeldRef = useRef(false);
   const controlOpSeq = useRef(0);
   /** Fences keyboard settlements: only the newest operation may change state. */
   const keyboardOpRef = useRef(0);
@@ -2504,11 +2510,13 @@ export function useMirrorSession(
     const remembered = resumeWindowRef.current;
     if (remembered === null) return;
     if (snapshot.share?.phase === "sharing" && snapshot.share.target === "window") {
-      resumeWindowRef.current = null;
+      // Satisfied for now, not consumed: the replaced link may drop this
+      // share, and the re-arm below then attaches the window again.
+      windowResumeHeldRef.current = true;
       setWindowResume(null);
       return;
     }
-    const token = snapshot.pendingWindow;
+    const token = snapshot.pendingWindow ?? null;
     const publication = snapshot.sources;
     const offer = publication?.window.offer;
     if (token === null) {
@@ -2566,13 +2574,38 @@ export function useMirrorSession(
     windowResume,
   ]);
 
+  // A held share that is gone was dropped by a link, not ended by the Mac:
+  // its share state becomes none (or the connection retires it), while a real
+  // end is published as ended. Arm the remembered window again so the fresh
+  // link re-attaches it; a real end keeps the ordinary ended presentation.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the share the replaced link drops, which arrives outside React
+  useEffect(() => {
+    if (!windowResumeHeldRef.current || windowResume !== null) return;
+    const share = snapshot.share;
+    if (share !== null && (share.phase === "sharing" || share.phase === "starting")) return;
+    windowResumeHeldRef.current = false;
+    if (share?.phase === "ended") return;
+    const latest = recallWindow(macId);
+    if (latest === null) return;
+    resumeWindowRef.current = latest;
+    setWindowResume("pending");
+  }, [macId, snapshot.share, windowResume]);
+
   // The return's first window request can be retired by the link the return
   // replaces. Ask the Mac again on the fresh link instead of claiming the
   // share ended: its ready list still decides whether the window is there.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the reconnected link and its fresh offer, which arrive outside React
   useEffect(() => {
-    if (windowResume !== "pending" || !windowResumeSeenRef.current) return;
-    if (snapshot.pendingWindow !== null) return;
+    if (windowResume !== "pending") return;
+    // One request at a time: the first ask may still be in flight before its
+    // token renders, so the synchronous slots decide, not the snapshot alone.
+    if (
+      snapshot.pendingWindow != null ||
+      shareRef.current !== null ||
+      macWindowRef.current !== null ||
+      teardownRef.current !== null
+    )
+      return;
     if (windowResumeAsksRef.current >= WINDOW_RESUME_ASKS) return;
     if (!canRequestWindow) return;
     windowResumeAsksRef.current += 1;
