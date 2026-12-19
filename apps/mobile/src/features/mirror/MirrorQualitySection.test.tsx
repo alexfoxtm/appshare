@@ -10,7 +10,12 @@ import { expect, it, vi } from "vite-plus/test";
 
 import type { HostSettings } from "../../../modules/appshare-mirror/src/index.ts";
 
+const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
+const menuBody = isAndroid ? "text-foreground-muted" : "text-[#BFC1C7]";
+const menuDanger = isAndroid ? "text-danger-foreground" : "text-[#FF8A8D]";
+
 vi.mock("react-native", () => ({
+  Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios" },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ActivityIndicator: ({ accessibilityLabel }: { accessibilityLabel?: string }) => (
     <div role="progressbar" aria-label={accessibilityLabel} />
@@ -172,7 +177,7 @@ it("sends one preset on a pick and keeps the previous one after a refusal", asyn
     // theme's red only reaches 2.65:1 there.
     expect(
       ui.text("The Mac kept Balanced; Extreme is not supported.")?.getAttribute("data-class"),
-    ).toContain("text-[#FF8A8D]");
+    ).toContain(menuDanger);
   } finally {
     await ui.dispose();
   }
@@ -222,7 +227,7 @@ it("keeps the running stream and the away note as read-only lines", async () => 
       "Running: 1512×982 at 60 fps · 15 Mbps",
       "Sets the quality on the Mac for every device. The stream restarts for a moment.",
     ]) {
-      expect(ui.text(line)?.getAttribute("data-class"), line).toContain("text-[#BFC1C7]");
+      expect(ui.text(line)?.getAttribute("data-class"), line).toContain(menuBody);
     }
     expect(ui.text("Balanced, 15 Mbps")?.getAttribute("data-class")).toContain(
       "text-secondary-foreground",

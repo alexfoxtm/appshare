@@ -382,14 +382,15 @@ it("puts Send File to Mac in its own Files group as a full menu row", async () =
     // shared px-4 inset with the 16 pt icon column, not an inset settings card.
     expect(row!.getAttribute("role")).toBe("menuitem");
     const rowClass = row!.getAttribute("data-class") ?? "";
-    // The action carries the graphite fill across the menu; the platter's own
-    // darker surface behind it must never be the row's fill.
-    expect(rowClass).toContain("bg-[#2C2C2E]");
-    expect(rowClass).not.toContain("bg-[#1C1C1E]");
+    // The action carries the raised fill across the menu; the platter's own
+    // surface behind it must never be the row's fill. This suite pins Android.
+    expect(rowClass).toContain("bg-card-alt");
+    expect(rowClass.split(/\s+/)).not.toContain("bg-card");
+    const fillTokens = new Set(["bg-card-alt", "bg-card"]);
     const shape = (className: string) =>
       className
         .split(/\s+/)
-        .filter((part) => part !== "" && !part.startsWith("bg-[#"))
+        .filter((part) => part !== "" && !fillTokens.has(part))
         .join(" ");
     expect(shape(rowClass)).toBe(shape(ui.row("Keys")!.getAttribute("data-class") ?? ""));
     for (let node = row!.parentElement; node && node !== ui.container; node = node.parentElement) {

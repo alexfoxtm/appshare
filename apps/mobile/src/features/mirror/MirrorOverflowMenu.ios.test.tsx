@@ -11,6 +11,15 @@ import { expect, it, vi } from "vite-plus/test";
 import type { HostSettings } from "../../../modules/appshare-mirror/src/index.ts";
 
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
+const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
+// The shared chrome follows the Material roles on Android and the fixed
+// platter pairs on iOS.
+const pickedFill = isAndroid ? "bg-secondary" : "bg-white/[0.16]";
+const pickedLabel = isAndroid ? "text-secondary-foreground" : "text-white";
+const bodyText = isAndroid ? "text-foreground-muted" : "text-[#BFC1C7]";
+const bodyTint = isAndroid ? "accent-foreground-muted" : "accent-[#BFC1C7]";
+const titleText = isAndroid ? "text-foreground" : "text-[#F5F5F5]";
+
 vi.mock("react-native", () => ({
   View: ({
     children,
@@ -331,20 +340,20 @@ it("switches Input and Frame rate in one tap and ignores a tap on the current pi
       input: { mode: "touchpad", enabled: true, onChange: onInput },
       frameRate: { value: 60, disabled: false, onChange: onRate },
     });
-    // The selected segment is a light overlay on the fixed platter: its 13 pt
-    // label is white and the others use the fixed body pair.
+    // The selected segment is a tonal fill with its own label pair; the
+    // others use the body pair.
     const picked = ui.choice("Frame rate")!.segment("60 fps");
-    expect(picked.getAttribute("data-class")).toContain("bg-white/[0.16]");
+    expect(picked.getAttribute("data-class")).toContain(pickedFill);
     expect(
       [...picked.querySelectorAll("span")]
         .find((span) => span.textContent === "60 fps")!
         .getAttribute("data-class"),
-    ).toContain("text-white");
+    ).toContain(pickedLabel);
     expect(
       [...ui.choice("Frame rate")!.segment("Auto").querySelectorAll("span")]
         .find((span) => span.textContent === "Auto")!
         .getAttribute("data-class"),
-    ).toContain("text-[#BFC1C7]");
+    ).toContain(bodyText);
     await act(async () => ui.choice("Input")!.segment("Direct Touch").click());
     expect(onInput).toHaveBeenCalledExactlyOnceWith("directTouch");
     await act(async () => ui.choice("Frame rate")!.segment("60 fps").click());
@@ -373,9 +382,8 @@ it("drills into the Quality submenu (Resolution only) and back", async () => {
     await ui.render();
     await ui.press("Quality");
     expect(ui.container.textContent).toContain("Resolution");
-    // The bare caption rides the fixed menu platter in the body pair, never the
-    // light theme's muted role.
-    expect(ui.text("Resolution")?.getAttribute("data-class")).toContain("text-[#BFC1C7]");
+    // The bare caption rides the menu platter in the body pair.
+    expect(ui.text("Resolution")?.getAttribute("data-class")).toContain(bodyText);
     // Frame rate moved to the root, so the Quality page holds none of it.
     expect(ui.choice("Frame rate")).toBeNull();
     expect(ui.row("120 fps")).toBeNull();
@@ -385,10 +393,8 @@ it("drills into the Quality submenu (Resolution only) and back", async () => {
     // Back pops to the root tree; its header title and chevron are fixed pairs.
     const back = ui.container.querySelector('button[aria-label="Back"]');
     expect(back).not.toBeNull();
-    expect(back!.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(
-      "accent-[#BFC1C7]",
-    );
-    expect(ui.text("Quality")?.getAttribute("data-class")).toContain("text-[#F5F5F5]");
+    expect(back!.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(bodyTint);
+    expect(ui.text("Quality")?.getAttribute("data-class")).toContain(titleText);
     await ui.press("Back");
     expect(ui.choice("Scaling")).not.toBeNull();
     expect(ui.choice("Frame rate")).not.toBeNull();

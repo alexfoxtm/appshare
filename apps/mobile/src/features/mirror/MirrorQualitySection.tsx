@@ -6,7 +6,7 @@
  */
 
 import { useGT, useMessages } from "gt-react-native";
-import { ActivityIndicator, View } from "react-native";
+import { ActivityIndicator, Platform, View } from "react-native";
 
 import type { HostSettings, QualityField } from "../../../modules/appshare-mirror/src/index.ts";
 import { AppText } from "../../components/ui/AppText";
@@ -28,6 +28,10 @@ import {
   type QualitySelection,
 } from "./mirrorQuality.ts";
 import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
+
+// The menu platter is Material on Android and the fixed dark surface on iOS.
+const MENU_BODY = Platform.OS === "android" ? "text-foreground-muted" : "text-[#BFC1C7]";
+const MENU_DANGER = Platform.OS === "android" ? "text-danger-foreground" : "text-[#FF8A8D]";
 
 function QualityRow(props: {
   readonly label: string;
@@ -137,7 +141,7 @@ export function MirrorQualitySection(props: {
       <View className="gap-2">
         <AppText
           accessibilityRole="header"
-          className="px-2 text-xs font-t3-bold uppercase text-[#BFC1C7]"
+          className={`px-2 text-xs font-t3-bold uppercase ${MENU_BODY}`}
         >
           {scope ?? title}
         </AppText>
@@ -203,7 +207,7 @@ export function MirrorQualitySection(props: {
       <View className="flex-row items-center justify-between px-2">
         <AppText
           accessibilityRole="header"
-          className="text-xs font-t3-bold uppercase text-[#BFC1C7]"
+          className={`text-xs font-t3-bold uppercase ${MENU_BODY}`}
         >
           {gt`Quality`}
         </AppText>
@@ -249,19 +253,19 @@ export function MirrorQualitySection(props: {
       {fieldRows("captureScale")}
 
       {summary?.away ? (
-        <AppText className="px-2 text-xs text-[#BFC1C7]">{summary.away}</AppText>
+        <AppText className={`px-2 text-xs ${MENU_BODY}`}>{summary.away}</AppText>
       ) : null}
       {summary?.running ? (
-        <AppText className="px-2 text-xs text-[#BFC1C7]">
+        <AppText className={`px-2 text-xs ${MENU_BODY}`}>
           {gt`Running: ${{ running: summary.running }}`}
         </AppText>
       ) : null}
       {props.note !== null ? (
-        <AppText accessibilityLiveRegion="polite" className="px-2 text-xs text-[#FF8A8D]">
+        <AppText accessibilityLiveRegion="polite" className={`px-2 text-xs ${MENU_DANGER}`}>
           {props.note}
         </AppText>
       ) : null}
-      <AppText className="px-2 text-xs text-[#BFC1C7]">
+      <AppText className={`px-2 text-xs ${MENU_BODY}`}>
         {gt`Sets the quality on the Mac for every device. The stream restarts for a moment.`}
       </AppText>
     </View>

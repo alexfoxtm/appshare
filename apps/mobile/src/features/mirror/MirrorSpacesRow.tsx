@@ -32,6 +32,9 @@ import {
 
 const STALE_NOTE = msg`The Mac’s desktops changed. Choose the desktop again.`;
 
+/** The menu platter is Material on Android and the fixed dark surface on iOS. */
+const MENU_BODY = Platform.OS === "android" ? "text-foreground-muted" : "text-[#BFC1C7]";
+
 export function MirrorSpacesRow(props: {
   readonly spaces: Spaces | undefined;
   /** Native capability for this exact session; the row hides without it. */
@@ -77,7 +80,7 @@ export function MirrorSpacesRow(props: {
     <View accessibilityRole="radiogroup" accessibilityLabel={gt`Spaces`} className="gap-2">
       <AppText
         accessibilityRole="header"
-        className="px-2 text-xs font-t3-bold uppercase text-[#BFC1C7]"
+        className={`px-2 text-xs font-t3-bold uppercase ${MENU_BODY}`}
       >
         {gt`Spaces`}
       </AppText>
@@ -168,7 +171,7 @@ export function MirrorSpacesRow(props: {
         })}
       </ScrollView>
       {note !== null ? (
-        <AppText accessibilityLiveRegion="polite" className="px-2 text-xs text-[#BFC1C7]">
+        <AppText accessibilityLiveRegion="polite" className={`px-2 text-xs ${MENU_BODY}`}>
           {note}
         </AppText>
       ) : null}

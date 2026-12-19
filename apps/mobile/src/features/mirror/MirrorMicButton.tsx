@@ -18,8 +18,16 @@ const ROUND_SIZE = "size-11 android:size-12";
 /** Neon spec §6.1: chrome icon optical size, 22 dp Android and 18 pt iOS. */
 const ICON_SIZE = Platform.OS === "android" ? 22 : 18;
 
+const android = Platform.OS === "android";
+
 /** The on state is the chrome's active fill: M3 primary Android, iOS blue. */
 const ACTIVE_FILL = Platform.OS === "ios" ? "bg-[#0A84FF]" : "bg-primary";
+/** The rest state rides the chrome's tonal circle, Material on Android. */
+const REST_FILL = android ? "bg-card" : "bg-[#222326]";
+const GLYPH_TINT = android ? "accent-foreground" : "accent-[#F5F5F5]";
+const DISABLED_GLYPH_TINT = android ? "accent-foreground-muted" : "accent-[#F5F5F5]";
+/** See MirrorChromeSurface: the 0.38 wash cannot hold 3:1, so Android disables by tone. */
+const DISABLED_WASH = android ? "" : "opacity-[0.38]";
 
 export function MirrorMicButton(props: {
   readonly state: MicrophoneState;
@@ -40,15 +48,17 @@ export function MirrorMicButton(props: {
         HIT_TARGET,
         ROUND_SIZE,
         "items-center justify-center rounded-full",
-        on ? ACTIVE_FILL : "bg-[#222326]",
-        disabled ? "opacity-[0.38]" : "active:opacity-70",
+        on ? ACTIVE_FILL : REST_FILL,
+        disabled ? DISABLED_WASH : "active:opacity-70",
       ].join(" ")}
     >
       <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
         <SymbolView
           name="mic"
           size={ICON_SIZE}
-          tintColorClassName={on ? "accent-primary-foreground" : "accent-[#F5F5F5]"}
+          tintColorClassName={
+            on ? "accent-primary-foreground" : disabled ? DISABLED_GLYPH_TINT : GLYPH_TINT
+          }
         />
       </View>
     </Pressable>
