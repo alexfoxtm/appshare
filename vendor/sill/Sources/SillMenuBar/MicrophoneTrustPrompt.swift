@@ -77,11 +77,17 @@ package final class MicrophoneTrustPrompt {
     /// Presents the question and applies the answer: the answer, or nil if a failed save kept it
     /// open (the reason is shown in the alert). Runs a modal loop, so call it only from an AppKit
     /// action (the modal-loop rule, AppDelegate), never from a Task.
+    ///
+    /// The arm arrives from the phone while AppShare is in the background. Without activating
+    /// first the alert is visible but never key, so its buttons and Return do nothing; and plain
+    /// activate() is refused when no one has touched this app, so the ignoring form is the one
+    /// that brings the question forward (MirrorAudioPrompt shows the same way).
     @MainActor
     @discardableResult
     package func present() -> Answer? {
         guard answer == nil else { return answer }
         let question = alert
+        NSApp.activate(ignoringOtherApps: true)
         while true {
             guard question.runModal() == .alertFirstButtonReturn else {
                 refuse()
