@@ -1,29 +1,67 @@
 /**
- * The accessory's glyph-only keys (arrows, punctuation) and abbreviated keys
- * (esc, tab) must carry a spoken name of their own instead of leaning on the
- * screen reader; a route-supplied name still wins.
+ * The accessory's keys must speak their names, and a held arrow must repeat
+ * like the Mirror strip's hold: after the delay, on the interval, and never
+ * past a release, a scroll, the background, an unmount or a screen reader.
  */
 
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, test, vi } from "vite-plus/test";
+
+const appState = vi.hoisted(() => ({ listeners: new Set<(state: string) => void>() }));
+const reader = vi.hoisted(() => ({
+  enabled: false,
+  listeners: new Set<(enabled: boolean) => void>(),
+}));
+/** The live ScrollView props, so a case can drag the key row. */
+const scroll = vi.hoisted(() => ({ props: {} as { onScrollBeginDrag?: () => void } }));
 
 vi.mock("react-native", () => ({
+  AccessibilityInfo: {
+    addEventListener: (_type: string, listener: (enabled: boolean) => void) => {
+      reader.listeners.add(listener);
+      return { remove: () => reader.listeners.delete(listener) };
+    },
+    isScreenReaderEnabled: async () => reader.enabled,
+  },
+  AppState: {
+    currentState: "active",
+    addEventListener: (_type: string, listener: (state: string) => void) => {
+      appState.listeners.add(listener);
+      return { remove: () => appState.listeners.delete(listener) };
+    },
+  },
   Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  ScrollView: ({ children }: { children?: ReactNode }) => <div data-scroll="true">{children}</div>,
+  ScrollView: (props: { children?: ReactNode; onScrollBeginDrag?: () => void }) => {
+    scroll.props = props;
+    return <div data-scroll="true">{props.children}</div>;
+  },
   Pressable: ({
     children,
     accessibilityLabel,
+    accessibilityState,
     disabled,
     onPress,
+    onPressIn,
+    onPressOut,
   }: {
     children?: ReactNode;
     accessibilityLabel?: string;
+    accessibilityState?: { disabled?: boolean; selected?: boolean };
     disabled?: boolean;
     onPress?: () => void;
+    onPressIn?: () => void;
+    onPressOut?: () => void;
   }) => (
-    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
+    <button
+      aria-label={accessibilityLabel}
+      aria-selected={accessibilityState?.selected ?? false}
+      disabled={disabled}
+      onMouseDown={disabled ? undefined : onPressIn}
+      onMouseUp={disabled ? undefined : onPressOut}
+      onClick={disabled ? undefined : onPress}
+    >
       {children}
     </button>
   ),
@@ -111,6 +149,24 @@ function setup() {
   };
 }
 
+/** A finger down on the key: the hold clock starts. */
+const pressIn = async (button: HTMLButtonElement) =>
+  act(async () => {
+    button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  });
+
+/** A finger up: RN fires the press-out, then the gesture's press. */
+const release = async (button: HTMLButtonElement) =>
+  act(async () => {
+    button.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    button.click();
+  });
+
+const advance = async (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+
 it("names the punctuation keys while keeping their compact glyphs", async () => {
   const screen = setup();
   try {
@@ -147,6 +203,23 @@ it("names the arrow, Escape and Tab keys when the route supplies no names", asyn
   }
 });
 
+it("names the modifiers and Clear, and keeps the latched modifier selected", async () => {
+  const screen = setup();
+  try {
+    await screen.mount({ pendingModifier: "meta" });
+    expect(screen.button("Command key").getAttribute("aria-selected")).toBe("true");
+    expect(screen.button("Control key").getAttribute("aria-selected")).toBe("false");
+    expect(screen.hasButton("Clear")).toBe(true);
+    // Another host swaps the second modifier: Control then Option.
+    await screen.mount({ hostPlatform: "windows", pendingModifier: null });
+    expect(screen.hasButton("Command key")).toBe(false);
+    expect(screen.button("Control key").getAttribute("aria-selected")).toBe("false");
+    expect(screen.button("Option key")).toBeTruthy();
+  } finally {
+    await screen.dispose();
+  }
+});
+
 it("keeps a route-supplied key name ahead of the built-in one", async () => {
   const screen = setup();
   try {
@@ -168,5 +241,164 @@ it("keeps a route-supplied key name ahead of the built-in one", async () => {
     expect(screen.hasButton("Arrow down key")).toBe(true);
   } finally {
     await screen.dispose();
+  }
+});
+
+test("a quick arrow tap sends one key and starts no repeat", async () => {
+  vi.useFakeTimers();
+  const onPress = vi.fn();
+  const screen = setup();
+  try {
+    await screen.mount({ onPress });
+    const left = screen.button("Arrow left key");
+    await pressIn(left);
+    await advance(200);
+    await release(left);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    expect(onPress.mock.calls[0]?.[0]).toMatchObject({ key: "left" });
+    // Past the hold delay: the released tap left no timer behind.
+    await advance(2000);
+    expect(onPress).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test("a held arrow repeats after about 400 ms at about twelve a second until release", async () => {
+  vi.useFakeTimers();
+  const onPress = vi.fn();
+  const screen = setup();
+  try {
+    await screen.mount({ onPress });
+    const left = screen.button("Arrow left key");
+    await pressIn(left);
+    // A slow tap is still one press: nothing before the hold delay.
+    await advance(399);
+    expect(onPress).not.toHaveBeenCalled();
+    await advance(1);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    await advance(82);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(onPress).toHaveBeenCalledTimes(2);
+    await advance(83 * 4);
+    expect(onPress).toHaveBeenCalledTimes(6);
+    // Every repeat is the same complete key, never a held-down key.
+    expect(onPress.mock.calls.map(([action]) => (action as { key: string }).key)).toEqual(
+      Array.from({ length: 6 }, () => "left"),
+    );
+    // The release is not also a tap.
+    await release(left);
+    expect(onPress).toHaveBeenCalledTimes(6);
+    await advance(2000);
+    expect(onPress).toHaveBeenCalledTimes(6);
+  } finally {
+    await screen.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test("keys other than the arrows never repeat", async () => {
+  vi.useFakeTimers();
+  const onPress = vi.fn();
+  const screen = setup();
+  try {
+    await screen.mount({ onPress });
+    const tab = screen.button("Tab key");
+    await pressIn(tab);
+    await advance(2000);
+    expect(onPress).not.toHaveBeenCalled();
+    await release(tab);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    await advance(2000);
+    expect(onPress).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test("a held arrow stops when the row scrolls", async () => {
+  vi.useFakeTimers();
+  const onPress = vi.fn();
+  const screen = setup();
+  try {
+    await screen.mount({ onPress });
+    const left = screen.button("Arrow left key");
+    await pressIn(left);
+    await advance(400);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      scroll.props.onScrollBeginDrag?.();
+    });
+    await advance(2000);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    // The hold already repeated, so its release sends nothing either.
+    await release(left);
+    expect(onPress).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test("a held arrow stops when the app leaves the foreground or the row unmounts", async () => {
+  vi.useFakeTimers();
+  const onPress = vi.fn();
+  const screen = setup();
+  try {
+    await screen.mount({ onPress });
+    const left = screen.button("Arrow left key");
+    await pressIn(left);
+    await advance(400);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      for (const listener of appState.listeners) listener("background");
+    });
+    await advance(2000);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    // A fresh hold after returning repeats again...
+    await act(async () => {
+      for (const listener of appState.listeners) listener("active");
+    });
+    await pressIn(left);
+    await advance(400);
+    expect(onPress).toHaveBeenCalledTimes(2);
+    await release(left);
+    // ...and unmounting the row ends one mid-hold.
+    await pressIn(left);
+    await advance(400);
+    expect(onPress).toHaveBeenCalledTimes(3);
+    await screen.dispose();
+    await advance(2000);
+    expect(onPress).toHaveBeenCalledTimes(3);
+  } finally {
+    await screen.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test("a screen reader keeps every key one press at a time", async () => {
+  vi.useFakeTimers();
+  reader.enabled = true;
+  const onPress = vi.fn();
+  const screen = setup();
+  try {
+    await screen.mount({ onPress });
+    // The reader query settles after mount; flush it before the press.
+    await act(async () => {});
+    const left = screen.button("Arrow left key");
+    await pressIn(left);
+    await advance(2000);
+    expect(onPress).not.toHaveBeenCalled();
+    await release(left);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    await advance(2000);
+    expect(onPress).toHaveBeenCalledTimes(1);
+  } finally {
+    reader.enabled = false;
+    await screen.dispose();
+    vi.useRealTimers();
   }
 });
