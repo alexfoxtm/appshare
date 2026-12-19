@@ -28,6 +28,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { alert } from "../../components/ui/Dialog";
 import { useDuoEdgeRailInset } from "../../components/ui/DuoEdgeRail";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetOpenContext, SheetRetiredContext } from "../../components/ui/SheetOpenContext";
@@ -49,10 +50,20 @@ import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { createApprovalPromptQueue } from "./approvalPromptQueue";
 import { ConnectionScrollView } from "./ConnectionScrollView";
+import { confirmForgetSavedMac, forgetSavedMacResultText } from "./forgetSavedMac";
 import { HomeDiscoverySection } from "./HomeDiscoverySection";
 import { PairingAnchor, isPairingAnchorTag, newMountToken } from "./PairingAnchor";
 import { PairingScanCard } from "./PairingScanCard";
-import { appSharePairingErrorText, isPairingPathToggleDisabled } from "./pairing";
+import {
+  appSharePairingErrorText,
+  isPairingPathToggleDisabled,
+  rePairRequiredMessage,
+  savedMacPairingAction,
+  savedMacPairingActionLabel,
+  savedMacPairingMessages,
+  type SavedMacPairingAction,
+} from "./pairing";
+import { beginSavedMacIntent, savedMacForRefusal } from "./savedMacs";
 
 const isAppShareError = Schema.is(AppShareConnection.AppShareError);
 
@@ -68,6 +79,8 @@ type SheetError = {
   readonly text: string;
   readonly attempt: symbol | null;
   readonly settings?: boolean;
+  /** The native refusal, so a saved-Mac one can offer its action. */
+  readonly code?: string;
 };
 
 type PairingRoute = "local" | "network";
@@ -136,9 +149,13 @@ function SettingsNotice({
 function PairingError({
   error,
   pendingRef,
+  onAction,
+  actionDisabled,
 }: {
   readonly error: SheetError;
   readonly pendingRef: RefObject<symbol | null>;
+  readonly onAction: (action: SavedMacPairingAction) => void;
+  readonly actionDisabled: boolean;
 }) {
   const open = use(SheetOpenContext);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- deliver once after the error commits, even if the sheet stays mounted while closing
@@ -149,11 +166,22 @@ function PairingError({
       AccessibilityInfo.announceForAccessibility(error.text);
     }
   }, [error, open, pendingRef]);
+  const action = error.code === undefined ? null : savedMacPairingAction(error.code);
 
   return (
-    <Text accessibilityLiveRegion="polite" className="text-sm text-danger-foreground">
-      {error.text}
-    </Text>
+    <View className="gap-2">
+      <Text accessibilityLiveRegion="polite" className="text-sm text-danger-foreground">
+        {error.text}
+      </Text>
+      {action ? (
+        <Button
+          label={savedMacPairingActionLabel(action)}
+          disabled={actionDisabled}
+          onPress={() => onAction(action)}
+          fullWidth
+        />
+      ) : null}
+    </View>
   );
 }
 
@@ -167,6 +195,10 @@ export function PairEnvironmentSheet(props: {
   readonly onSaved: () => void;
   /** A result may have changed the saved list even when the pairing did not complete. */
   readonly onDevicesMayHaveChanged?: () => void;
+  /** Show Saved Macs, with the Mac from the error selected when the list can name it. */
+  readonly onShowSavedMac?: () => void;
+  /** Open AppShare Network settings; the pairing sheet steps aside first. */
+  readonly onOpenAppShareNetwork?: () => void;
   /**
    * On the Duo, draw the form as a page of the window instead of a system sheet:
    * a sheet spans the fold in both postures, while a page keeps to one side of
@@ -233,6 +265,11 @@ export function PairEnvironmentSheet(props: {
   const settingsFailure = gt`Couldn’t open Settings. Open your device settings and choose AppShare.`;
   const activitySubscription = useRef<EventSubscription | null>(null);
   const pendingAnnouncement = useRef<symbol | null>(null);
+  // A saved-Mac action reads the list first; a second press must not start twice.
+  const actingRef = useRef(false);
+  const [acting, setActing] = useState(false);
+  // The network screen opens only after the native sheet has dismissed.
+  const openNetworkAfterClose = useRef(false);
 
   const presentRef = useRef<
     (prompt: PairingPrompt, answer: (outcome: "done" | "retry" | "later") => void) => void
@@ -266,6 +303,7 @@ export function PairEnvironmentSheet(props: {
     mountedRef.current = true;
     const close = () => {
       pendingAnnouncement.current = null;
+      openNetworkAfterClose.current = false;
       mountedRef.current = false;
       retireRequest();
       queue.drop(() => true);
@@ -435,8 +473,8 @@ export function PairEnvironmentSheet(props: {
       locked: gt`Unlock this device and try again.`,
       unavailable: gt`Wi-Fi pairing is unavailable. Try again later.`,
       unconfirmed: copy.unconfirmed,
-      duplicate: gt`Check Saved Macs for this Mac.`,
-      "re-pair-required": gt`Forget the old pairing on this device before pairing again.`,
+      duplicate: m(savedMacPairingMessages.duplicate),
+      "re-pair-required": m(savedMacPairingMessages["re-pair-required"]),
       "route-lost": gt`Lost contact with the Mac. Find it again on the same Wi-Fi.`,
     };
     const attempt =
@@ -446,6 +484,7 @@ export function PairEnvironmentSheet(props: {
       text: messages[result.code],
       attempt,
       settings: checkNearby || result.code === "local-denied" || result.code === "camera-denied",
+      code: result.code,
     });
   };
 
@@ -464,8 +503,8 @@ export function PairEnvironmentSheet(props: {
     const attempt =
       activitySubscription.current !== null && AppState.currentState === "active" ? Symbol() : null;
     pendingAnnouncement.current = attempt;
-    const showError = (text: string, announce = true) =>
-      setNetworkError({ text, attempt: announce ? attempt : null });
+    const showError = (text: string, code?: string, announce = true) =>
+      setNetworkError({ text, attempt: announce ? attempt : null, code });
     // Captured once: a tag that is lost mid-flight must not be reused.
     const anchorTagForCall = anchorTag;
     setNetworkError(null);
@@ -545,6 +584,7 @@ export function PairEnvironmentSheet(props: {
       if (text !== null) {
         showError(
           text,
+          cause.code,
           cause.code === "anchor-required" ||
             cause.code === "anchor-unavailable" ||
             cause.code === "not-presentable" ||
@@ -556,7 +596,7 @@ export function PairEnvironmentSheet(props: {
       }
       return;
     }
-    showError(m(msg("Pairing didn't finish. Try again.")), false);
+    showError(m(msg("Pairing didn't finish. Try again.")), undefined, false);
   };
 
   // The trigger is disabled while the scanner owns the sheet; focus returns once it settles.
@@ -622,6 +662,111 @@ export function PairEnvironmentSheet(props: {
     queue.offer([{ pairingLinkId: newMountToken(), route }]);
   };
 
+  /** The saved row a native refusal is about, when the list can name exactly one. */
+  const refusalRow = async (code: "duplicate" | "re-pair-required") => {
+    try {
+      const snapshot = await home.listHomeMacs();
+      return snapshot.status === "ready" ? savedMacForRefusal(code, snapshot.rows) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const goToSavedMacs = () => {
+    if (!beginClose()) return;
+    props.onShowSavedMac?.();
+    // A page has no native dismissal to report back, so it closes itself.
+    if (pageMode) props.onClose();
+  };
+
+  const showSavedMac = async () => {
+    if (actingRef.current || !mountedRef.current || busyRef.current) return;
+    actingRef.current = true;
+    setActing(true);
+    try {
+      const row = await refusalRow("duplicate");
+      if (!mountedRef.current) return;
+      if (row !== null) {
+        beginSavedMacIntent({ kind: "show", macId: row.macId, revision: row.revision });
+      }
+      goToSavedMacs();
+    } finally {
+      actingRef.current = false;
+      if (mountedRef.current) setActing(false);
+    }
+  };
+
+  const openAppShareNetwork = () => {
+    if (!props.onOpenAppShareNetwork) {
+      goToSavedMacs();
+      return;
+    }
+    if (pageMode) {
+      if (!beginClose()) return;
+      props.onClose();
+      props.onOpenAppShareNetwork();
+      return;
+    }
+    openNetworkAfterClose.current = true;
+    beginClose();
+  };
+
+  const forgetOldPairing = async () => {
+    if (actingRef.current || !mountedRef.current || busyRef.current) return;
+    actingRef.current = true;
+    setActing(true);
+    try {
+      const row = await refusalRow("re-pair-required");
+      if (!mountedRef.current) return;
+      if (row === null) {
+        alert(gt`Open Saved Macs to forget this Mac`, m(rePairRequiredMessage), [
+          { text: gt`Cancel`, style: "cancel" },
+          { text: gt`Show Saved Mac`, onPress: goToSavedMacs },
+        ]);
+        return;
+      }
+      if (row.source === "network") {
+        alert(
+          gt`Manage this Mac in AppShare Network`,
+          gt`This Mac is managed by AppShare Network, so it has no local pairing to forget.`,
+          [
+            { text: gt`Cancel`, style: "cancel" },
+            { text: gt`Open AppShare Network`, onPress: openAppShareNetwork },
+          ],
+        );
+        return;
+      }
+      confirmForgetSavedMac({
+        label: row.name,
+        onConfirm: async () => {
+          const result = await home.forgetHomeMac(row.macId, row.revision);
+          if (!mountedRef.current) return;
+          // The saved list may have changed even when the removal did not finish.
+          props.onDevicesMayHaveChanged?.();
+          if (result.status === "forgotten") {
+            setError(null);
+            setNetworkError(null);
+            if (AppState.currentState === "active") {
+              AccessibilityInfo.announceForAccessibility(
+                gt`Old pairing forgotten. You can pair again.`,
+              );
+            }
+            return;
+          }
+          alert(gt`Couldn't forget the old pairing`, forgetSavedMacResultText(result.status));
+        },
+      });
+    } finally {
+      actingRef.current = false;
+      if (mountedRef.current) setActing(false);
+    }
+  };
+
+  const runSavedMacAction = (action: SavedMacPairingAction) => {
+    if (action === "show-saved") void showSavedMac();
+    else void forgetOldPairing();
+  };
+
   const showNetworkHelp =
     local && pending !== "local" && !error?.settings && (access === "denied" || discoveryDenied);
 
@@ -674,7 +819,14 @@ export function PairEnvironmentSheet(props: {
               </Pressable>
             </>
           )}
-          {error ? <PairingError error={error} pendingRef={pendingAnnouncement} /> : null}
+          {error ? (
+            <PairingError
+              error={error}
+              pendingRef={pendingAnnouncement}
+              onAction={runSavedMacAction}
+              actionDisabled={acting || scanning || closing}
+            />
+          ) : null}
           {showNetworkHelp ? <SettingsNotice text={networkHelp} /> : null}
           {showNetworkHelp || error?.settings ? (
             <PermissionSettings
@@ -710,7 +862,12 @@ export function PairEnvironmentSheet(props: {
             {gt`Scanning connects to the Mac that shows the code. Allow camera access first.`}
           </Text>
           {networkError ? (
-            <PairingError error={networkError} pendingRef={pendingAnnouncement} />
+            <PairingError
+              error={networkError}
+              pendingRef={pendingAnnouncement}
+              onAction={runSavedMacAction}
+              actionDisabled={acting || scanning || closing}
+            />
           ) : null}
           <PairingScanCard
             ref={scanButton}
@@ -784,6 +941,10 @@ export function PairEnvironmentSheet(props: {
         retireRequest();
         queue.drop(() => true);
         props.onClose();
+        if (openNetworkAfterClose.current) {
+          openNetworkAfterClose.current = false;
+          props.onOpenAppShareNetwork?.();
+        }
       }}
       onAndroidCloseRequest={requestClose}
       onDuoHeaderCloseRequest={requestClose}

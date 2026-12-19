@@ -880,11 +880,14 @@ public final class AppShareMirrorModule: Module {
 
     AsyncFunction("pickHomeFiles") { (owner: Double, kind: String, promise: Promise) in
       Task { @MainActor in
-        guard let number = Self.ownerNumber(owner),
-          kind == "photos" || kind == "files",
-          let presenter = HomeFilesPicker.presenter()
-        else {
-          promise.resolve(["added": 0, "refused": 0])
+        guard let number = Self.ownerNumber(owner), kind == "photos" || kind == "files" else {
+          let failure = MirrorModuleError.notOffered
+          promise.reject(failure.code, failure.message)
+          return
+        }
+        guard let presenter = HomeFilesPicker.presenter() else {
+          let failure = MirrorModuleError.busy
+          promise.reject(failure.code, failure.message)
           return
         }
         let presented = HomeFileCenter.shared.pick(
@@ -892,7 +895,12 @@ public final class AppShareMirrorModule: Module {
         ) { outcome in
           promise.resolve(["added": outcome.added, "refused": outcome.refused])
         }
-        if !presented { promise.resolve(["added": 0, "refused": 0]) }
+        if !presented {
+          // Already open, or no room left: nothing was shown, so say so
+          // instead of answering as if a pick had run and taken nothing.
+          let failure = MirrorModuleError.busy
+          promise.reject(failure.code, failure.message)
+        }
       }
     }
 

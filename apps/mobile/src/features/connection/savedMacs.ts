@@ -143,6 +143,41 @@ export function isOnlineNow(
   return row.state === "saved" && row.peer !== undefined && online !== null && online.has(row.peer);
 }
 
+/**
+ * The saved Mac a native refusal is about, when the list can name exactly one:
+ * a duplicate is an existing saved row, a re-pair is a retired one. An
+ * ambiguous list names none rather than guessing; the person still lands on
+ * Saved Macs.
+ */
+export function savedMacForRefusal(
+  code: "duplicate" | "re-pair-required",
+  rows: readonly Row[],
+): Row | null {
+  const state = code === "duplicate" ? "saved" : "re-pair-required";
+  const matching = rows.filter((row) => row.state === state);
+  return matching.length === 1 ? (matching[0] ?? null) : null;
+}
+
+/** A saved row a pairing error asks the list to reveal once it has read it. */
+export type SavedMacIntent = {
+  readonly kind: "show";
+  readonly macId: string;
+  readonly revision: string;
+};
+
+let pendingIntent: SavedMacIntent | null = null;
+
+export function beginSavedMacIntent(intent: SavedMacIntent): SavedMacIntent {
+  pendingIntent = intent;
+  return intent;
+}
+
+export function takeSavedMacIntent(): SavedMacIntent | null {
+  const current = pendingIntent;
+  pendingIntent = null;
+  return current;
+}
+
 // Navigation preserves the nested object. Restored parameters and links cannot recreate its identity.
 let pending: HomeSelection | null = null;
 let presses = 0;
