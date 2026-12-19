@@ -1,9 +1,9 @@
 import { useGT } from "gt-react-native";
-import { useEffect, useRef, type ComponentRef } from "react";
+import { useEffect, useRef, useState, type ComponentRef } from "react";
 import {
   AccessibilityInfo,
-  BackHandler,
   findNodeHandle,
+  Platform,
   Pressable,
   ScrollView,
   useWindowDimensions,
@@ -12,7 +12,11 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { ListRowLayout } from "../../components/ui/ListRowLayout";
+import { ListSection } from "../../components/ui/ListSection";
 import { OverlayPortal } from "../../components/ui/OverlayPortal";
+import { RowPressable } from "../../components/ui/RowPressable";
+import { Sheet } from "../../components/ui/Sheet";
 import type { SavedMacsPalette } from "./savedMacs";
 
 /** One labelled action in a saved Mac's menu; the same callbacks the row uses. */
@@ -23,18 +27,88 @@ export type SavedMacMenuAction = {
   readonly run: () => void;
 };
 
-/**
- * The row's actions as a menu, for the inputs a swipe cannot serve: long press
- * on touch or a pointer, and a screen reader's custom action. Rows are ordinary
- * buttons, so a switch, voice control or a screen reader reaches each one once
- * the menu is open. The last row is always Cancel.
- */
-export function SavedMacActionsMenu(props: {
+type SavedMacActionsMenuProps = {
   readonly label: string;
   readonly actions: readonly SavedMacMenuAction[];
   readonly palette: SavedMacsPalette;
   readonly onClose: () => void;
-}) {
+};
+
+/**
+ * The row's actions as a menu, for the inputs a swipe cannot serve: long press
+ * on touch or a pointer, and a screen reader's custom action. Android presents
+ * the actions in T3's native sheet; iOS keeps the in-window card, where the
+ * screen reader can still reach every row once the menu is open.
+ */
+export function SavedMacActionsMenu(props: SavedMacActionsMenuProps) {
+  return Platform.OS === "android" ? (
+    <SavedMacActionsSheet {...props} />
+  ) : (
+    <SavedMacActionsCard {...props} />
+  );
+}
+
+/**
+ * Android's bottom-sheet dialog: the Mac name is the title, the rows are
+ * ordinary buttons, and Back or a tap outside dismisses it without an action.
+ */
+function SavedMacActionsSheet(props: SavedMacActionsMenuProps) {
+  const insets = useSafeAreaInsets();
+  const [closing, setClosing] = useState(false);
+  // The action runs after the native dismissal, so a confirmation or a route
+  // never presents underneath a sheet that is still on screen.
+  const pending = useRef<(() => void) | null>(null);
+  const run = (action: SavedMacMenuAction) => {
+    if (closing) return;
+    pending.current = action.run;
+    setClosing(true);
+  };
+  const finish = () => {
+    const action = pending.current;
+    pending.current = null;
+    props.onClose();
+    action?.();
+  };
+
+  return (
+    <Sheet
+      title={props.label}
+      closing={closing}
+      onClose={finish}
+      onAndroidCloseRequest={() => setClosing(true)}
+    >
+      <ScrollView
+        className="flex-1 bg-sheet-solid"
+        contentContainerClassName="p-4"
+        contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
+      >
+        <ListSection>
+          {props.actions.map((action, index) => (
+            <RowPressable
+              key={action.id}
+              accessibilityRole="button"
+              accessibilityLabel={action.label}
+              onPress={() => run(action)}
+              className={index > 0 ? "border-t border-border-subtle" : undefined}
+            >
+              <ListRowLayout
+                label={action.label}
+                tone={action.destructive ? "danger" : "default"}
+              />
+            </RowPressable>
+          ))}
+        </ListSection>
+      </ScrollView>
+    </Sheet>
+  );
+}
+
+/**
+ * The in-window card iOS keeps: rows are ordinary buttons, so a switch, voice
+ * control or a screen reader reaches each one once the menu is open. The last
+ * row is always Cancel.
+ */
+function SavedMacActionsCard(props: SavedMacActionsMenuProps) {
   const gt = useGT();
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
@@ -52,16 +126,6 @@ export function SavedMacActionsMenu(props: {
       AccessibilityInfo.setAccessibilityFocus(tag);
     }
   }, []);
-
-  // Android Back closes the menu instead of leaving the screen under it.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the platform Back handler while the menu is open
-  useEffect(() => {
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      close();
-      return true;
-    });
-    return () => subscription.remove();
-  });
 
   const rowStyle = ({ pressed }: { readonly pressed: boolean }) => ({
     minHeight: 48,

@@ -10,6 +10,8 @@ import { deviceFavoriteKey } from "./savedMacs";
 import { home } from "../../connection/homePairing";
 import { confirm } from "../../components/ui/Dialog";
 
+const android = process.env.T3_MOBILE_TEST_PLATFORM === "android";
+
 /** The Pressable mock keeps each render's exact onPress closure on the node. */
 type CapturedButton = HTMLButtonElement & { readonly press?: () => void };
 
@@ -74,8 +76,13 @@ const harness = vi.hoisted(() => ({
   panHandlers: {} as Record<string, (...args: never[]) => void>,
   /** A finger is down: the next click is a touch release, not an activation. */
   touchHeld: false,
-  /** Platform Back listeners registered while a menu is open. */
-  backHandlers: [] as Array<() => boolean>,
+  /** The native sheet the Android menu presents, while it is mounted. */
+  sheet: null as null | {
+    readonly title: string;
+    readonly closing?: boolean;
+    readonly onClose: () => void;
+    readonly onAndroidCloseRequest?: () => void;
+  },
   /** The optional native module this build links; null is a build without it. */
   nativeModule: null as unknown,
 }));
@@ -106,16 +113,6 @@ vi.mock("react-native", async () => {
   let nodeTag = 0;
   return {
     AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
-    BackHandler: {
-      addEventListener: (_event: string, handler: () => boolean) => {
-        harness.backHandlers.push(handler);
-        return {
-          remove: () => {
-            harness.backHandlers = harness.backHandlers.filter((entry) => entry !== handler);
-          },
-        };
-      },
-    },
     AccessibilityInfo: {
       addEventListener: () => ({ remove: () => {} }),
       isReduceMotionEnabled: async () => false,
@@ -144,7 +141,9 @@ vi.mock("react-native", async () => {
       }),
     },
     Pressable: (props: {
-      readonly children?: React.ReactNode;
+      readonly children?:
+        | React.ReactNode
+        | ((state: { readonly pressed: boolean }) => React.ReactNode);
       readonly accessibilityLabel?: string;
       readonly accessibilityState?: { readonly selected?: boolean; readonly busy?: boolean };
       readonly onPressIn?: () => void;
@@ -155,7 +154,9 @@ vi.mock("react-native", async () => {
         readonly nativeEvent: { readonly actionName: string };
       }) => void;
     }) => {
-      if (!props.accessibilityLabel) return React.createElement("div", null, props.children);
+      const children =
+        typeof props.children === "function" ? props.children({ pressed: false }) : props.children;
+      if (!props.accessibilityLabel) return React.createElement("div", null, children);
       const hasAction = (name: string) =>
         props.accessibilityActions?.some((action) => action.name === name) === true;
       const customAction = (name: string) =>
@@ -211,7 +212,7 @@ vi.mock("react-native", async () => {
               if (node) (node as HTMLButtonElement & { press?: () => void }).press = props.onPress;
             },
           },
-          props.children,
+          children,
         ),
         deleteAction,
         moreAction,
@@ -219,7 +220,9 @@ vi.mock("react-native", async () => {
         longPress,
       );
     },
-    Platform: { OS: "ios" },
+    Platform: {
+      OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
+    },
     ScrollView: (props: { readonly children?: React.ReactNode }) =>
       React.createElement("div", null, props.children),
     useWindowDimensions: () => harness.dimensions,
@@ -273,9 +276,22 @@ vi.mock("react-native-gesture-handler", () => {
       return pan;
     };
   }
+  // Hover only feeds a pressable's hover tint; the swipe tests own the pan record.
+  const hover: Record<string, () => unknown> = {};
+  for (const method of [
+    "manualActivation",
+    "enabled",
+    "cancelsTouchesInView",
+    "runOnJS",
+    "onBegin",
+    "onFinalize",
+  ]) {
+    hover[method] = () => hover;
+  }
   return {
-    Gesture: { Pan: () => pan },
+    Gesture: { Pan: () => pan, Hover: () => hover },
     GestureDetector: (props: { readonly children?: React.ReactNode }) => props.children,
+    PointerType: { MOUSE: "mouse", STYLUS: "stylus", TOUCH: "touch" },
   };
 });
 
@@ -311,6 +327,38 @@ vi.mock("../../components/ui/OverlayPortal", async () => {
   return {
     OverlayPortal: (props: { readonly children?: React.ReactNode }) =>
       React.createElement(React.Fragment, null, props.children),
+  };
+});
+vi.mock("../../components/ui/Sheet", async () => {
+  const React = await import("react");
+  return {
+    // The native sheet owns presentation and dismissal; this stand-in keeps
+    // its contract: `closing` starts the dismissal, and onClose reports it.
+    Sheet: (props: {
+      readonly title: string;
+      readonly children?: React.ReactNode;
+      readonly onClose: () => void;
+      readonly closing?: boolean;
+      readonly onAndroidCloseRequest?: () => void;
+    }) => {
+      harness.sheet = props;
+      React.useEffect(() => {
+        if (props.closing) props.onClose();
+      }, [props.closing]);
+      return React.createElement(
+        "section",
+        { "data-sheet": props.title },
+        React.createElement("button", {
+          "aria-label": `Close ${props.title}`,
+          onClick: () => props.onAndroidCloseRequest?.(),
+        }),
+        React.createElement("button", {
+          "aria-label": `Dismiss ${props.title}`,
+          onClick: props.onClose,
+        }),
+        props.children,
+      );
+    },
   };
 });
 vi.mock("../../components/ui/Button", async () => {
@@ -448,6 +496,12 @@ async function setup(
   };
 }
 
+/** Whether the row's action menu is open in this platform's presentation. */
+const menuOpen = (container: HTMLElement) =>
+  android
+    ? container.querySelector("[data-sheet]") !== null
+    : container.querySelector('button[aria-label="Cancel"]') !== null;
+
 afterEach(() => {
   clearMacBusy(studio.macId);
   clearMacBusy(mini.macId);
@@ -481,7 +535,7 @@ afterEach(() => {
   harness.onLayout = null;
   harness.panHandlers = {};
   harness.touchHeld = false;
-  harness.backHandlers = [];
+  harness.sheet = null;
   vi.mocked(home.forgetHomeMac).mockReset();
   vi.mocked(confirm).mockReset();
 });
@@ -1369,16 +1423,17 @@ it("opens every row action from a long press and keeps Forget behind its confirm
   // Nothing is revealed until the row is asked for its actions.
   expect(section.labelled("Forget")).toBeNull();
   await act(async () => section.labelled("Start screen mirror · Mac Studio long press")?.click());
-  // Focus moves into the menu, and every action the row has is named there.
-  expect(harness.focus).toHaveBeenCalledOnce();
+  // Every action the row has is named in the menu. The card moves focus into
+  // itself; the Android sheet is a native presentation that owns focus.
+  if (!android) expect(harness.focus).toHaveBeenCalledOnce();
   expect(section.labelled("Start screen mirror")).not.toBeNull();
   expect(section.labelled("Open Terminal")).not.toBeNull();
   expect(section.labelled("Add to Favorites")).not.toBeNull();
-  expect(section.labelled("Cancel")).not.toBeNull();
+  expect(menuOpen(section.container)).toBe(true);
 
   await act(async () => section.labelled("Forget")?.click());
   // The menu closes and the confirmation opens; the pairing is still there.
-  expect(section.labelled("Cancel")).toBeNull();
+  expect(menuOpen(section.container)).toBe(false);
   expect(confirm).toHaveBeenCalledOnce();
   expect(home.forgetHomeMac).not.toHaveBeenCalled();
   await act(async () => {
@@ -1424,20 +1479,27 @@ it("keeps Forget for a legacy pairing row", async () => {
   expect(home.forgetHomeMac).toHaveBeenCalledWith(studio.macId, studio.revision);
 });
 
-it("opens the same menu from the More actions action and closes it on Back", async () => {
+it("opens the same menu from the More actions action and closes it without an action", async () => {
   harness.rows = [studio];
   using section = await setup({ layout: "list" });
 
   await act(async () => section.labelled("Start screen mirror · Mac Studio more")?.click());
-  expect(section.labelled("Cancel")).not.toBeNull();
+  expect(menuOpen(section.container)).toBe(true);
 
   harness.focus.mockClear();
-  await act(async () => {
-    harness.backHandlers.at(-1)?.();
-  });
-  expect(section.labelled("Cancel")).toBeNull();
+  if (android) {
+    // Back and a tap outside are the native sheet's own dismissal.
+    await act(async () => section.labelled("Dismiss Mac Studio")?.click());
+  } else {
+    await act(async () => section.labelled("Cancel")?.click());
+  }
+  expect(menuOpen(section.container)).toBe(false);
   // Focus goes back to the row the menu belonged to, not nowhere.
   expect(harness.focus).toHaveBeenCalledOnce();
+  // Dismissing is not choosing: no row action ran.
+  expect(harness.navigation.navigate).not.toHaveBeenCalled();
+  expect(harness.toggleFavorite).not.toHaveBeenCalled();
+  expect(confirm).not.toHaveBeenCalled();
 });
 
 it("retires the menu when the tab under it changes", async () => {
@@ -1445,10 +1507,10 @@ it("retires the menu when the tab under it changes", async () => {
   using section = await setup({ layout: "list" });
 
   await act(async () => section.labelled("Start screen mirror · Mac Studio long press")?.click());
-  expect(section.labelled("Cancel")).not.toBeNull();
+  expect(menuOpen(section.container)).toBe(true);
 
   await section.rerender({ layout: "list", tab: "windows" });
-  expect(section.labelled("Cancel")).toBeNull();
+  expect(menuOpen(section.container)).toBe(false);
   expect(section.labelled("Choose a window · Mac Studio")).not.toBeNull();
 });
 
@@ -1460,7 +1522,7 @@ it("offers Send files only when the build can open a run, from the menu and the 
     await act(async () => section.labelled("Start screen mirror · Mac Studio long press")?.click());
     // A build without openHomeFiles gets no dead entry.
     expect(section.labelled("Send files…")).toBeNull();
-    expect(section.labelled("Cancel")).not.toBeNull();
+    expect(menuOpen(section.container)).toBe(true);
   }
 
   harness.nativeModule = {
@@ -1498,4 +1560,40 @@ it("offers Send files only when the build can open a run, from the menu and the 
     expect(harness.navigation.navigate).toHaveBeenCalledOnce();
     expect(harness.navigation.navigate.mock.calls[0]?.[0]).toBe("SendFiles");
   }
+});
+
+it.skipIf(!android)("runs each action id exactly once through the native sheet", async () => {
+  harness.rows = [studio];
+  harness.nativeModule = {
+    openHomeFiles: vi.fn(),
+    pickHomeFiles: vi.fn(),
+    removeHomeFile: vi.fn(),
+    sendHomeFiles: vi.fn(),
+    stopHomeFiles: vi.fn(),
+    closeHomeFiles: vi.fn(),
+    addListener: vi.fn(() => ({ remove: vi.fn() })),
+  };
+  vi.mocked(harness.savePreferences).mockResolvedValue(AsyncResult.success({}));
+  // Each entry is one row of the menu and the callback that row owns.
+  const cases = [
+    { label: "Start screen mirror", fired: () => harness.navigation.navigate },
+    { label: "Open Terminal", fired: () => harness.launchTerminal },
+    { label: "Send files…", fired: () => harness.navigation.navigate },
+    { label: "Add to Favorites", fired: () => harness.toggleFavorite },
+    { label: "Forget", fired: () => vi.mocked(confirm) },
+  ] as const;
+  for (const entry of cases) {
+    harness.navigation.navigate.mockClear();
+    harness.launchTerminal.mockClear();
+    harness.toggleFavorite.mockClear();
+    vi.mocked(confirm).mockClear();
+    using section = await setup({ layout: "list" });
+    await act(async () => section.labelled("Start screen mirror · Mac Studio long press")?.click());
+    expect(harness.sheet?.title).toBe("Mac Studio");
+    expect(menuOpen(section.container)).toBe(true);
+    await act(async () => section.labelled(entry.label)?.click());
+    expect(entry.fired()).toHaveBeenCalledOnce();
+    expect(menuOpen(section.container)).toBe(false);
+  }
+  harness.nativeModule = null;
 });
