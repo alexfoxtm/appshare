@@ -296,50 +296,33 @@ function TerminalBarButton(props: {
   );
 }
 
-/** Text size: one native menu on iOS, the two size buttons on Android. */
+/** Text size: one native menu on every platform, with the same actions throughout. */
 function TerminalOptionsControl(props: { fontMenu: ReturnType<typeof useTerminalFontMenu> }) {
   const gt = useGT();
+  if (!("items" in props.fontMenu)) return null;
   return (
-    <>
-      {Platform.OS === "ios" && "items" in props.fontMenu ? (
-        <Menu
-          accessibilityRole="button"
-          accessibilityLabel={gt`Terminal options`}
-          accessible
-          actions={menuActionsFromAppBarItems(props.fontMenu.items)}
-          onPressAction={({ nativeEvent }) => {
-            const item = findAppBarMenuItem([props.fontMenu], nativeEvent.event);
-            if (item && !item.disabled) item.onPress();
-          }}
-        >
-          <View
-            pointerEvents="none"
-            style={{
-              width: TERMINAL_BUTTON_SIZE,
-              height: TERMINAL_BUTTON_SIZE,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <SymbolView name="terminal" size={24} tintColorClassName="accent-foreground" />
-          </View>
-        </Menu>
-      ) : "items" in props.fontMenu ? (
-        props.fontMenu.items.map((item) =>
-          "onPress" in item ? (
-            <TerminalBarButton
-              key={item.id}
-              icon={
-                item.id === "font-decrease" ? "textformat.size.smaller" : "textformat.size.larger"
-              }
-              label={item.title}
-              onPress={item.onPress}
-              disabled={item.disabled}
-            />
-          ) : null,
-        )
-      ) : null}
-    </>
+    <Menu
+      accessibilityRole="button"
+      accessibilityLabel={gt`Terminal options`}
+      accessible
+      actions={menuActionsFromAppBarItems(props.fontMenu.items)}
+      onPressAction={({ nativeEvent }) => {
+        const item = findAppBarMenuItem([props.fontMenu], nativeEvent.event);
+        if (item && !item.disabled) item.onPress();
+      }}
+    >
+      <View
+        pointerEvents="none"
+        style={{
+          width: TERMINAL_BUTTON_SIZE,
+          height: TERMINAL_BUTTON_SIZE,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <SymbolView name="terminal" size={24} tintColorClassName="accent-foreground" />
+      </View>
+    </Menu>
   );
 }
 
