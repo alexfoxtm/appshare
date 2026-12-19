@@ -38,12 +38,18 @@ export function MirrorSystemBar(
      * the Mac's aspect differs from the picture area's by more than 10%.
      */
     readonly match?: { readonly onPress: () => void } | null;
+    /** Every rail press restarts the rail's idle wait. */
+    readonly onInteract?: () => void;
   },
 ) {
   const gt = useGT();
   const { keyboard, inputMode } = props;
   const trackpad = inputMode?.mode === "touchpad";
   const inert = props.inert === true;
+  const act = (run: () => void) => () => {
+    props.onInteract?.();
+    run();
+  };
   return (
     <>
       <NativeStackScreenOptions
@@ -61,7 +67,7 @@ export function MirrorSystemBar(
           close={{
             icon: "xmark",
             label: gt`Disconnect`,
-            onPress: props.onDisconnect,
+            onPress: act(props.onDisconnect),
             disabled: inert,
             visibilityPriority: "high",
           }}
@@ -69,14 +75,14 @@ export function MirrorSystemBar(
             {
               icon: "desktopcomputer",
               label: gt`Open display options`,
-              onPress: props.onOpenDisplay,
+              onPress: act(props.onOpenDisplay),
               disabled: props.displayDisabled || inert,
             },
             props.match
               ? {
                   icon: "iphone",
                   label: gt`Match this device`,
-                  onPress: props.match.onPress,
+                  onPress: act(props.match.onPress),
                   disabled: inert,
                 }
               : null,
@@ -84,7 +90,7 @@ export function MirrorSystemBar(
               ? {
                   icon: trackpad ? "computermouse" : "hand.point.up.left",
                   label: trackpad ? gt`Switch to Direct Touch` : gt`Switch to Trackpad`,
-                  onPress: () => inputMode.onSelect(trackpad ? "directTouch" : "touchpad"),
+                  onPress: act(() => inputMode.onSelect(trackpad ? "directTouch" : "touchpad")),
                   disabled: inputMode.disabled || inert,
                   ...(trackpad ? { variant: "prominent" as const, tintColor: ON_TINT } : {}),
                 }
@@ -100,7 +106,7 @@ export function MirrorSystemBar(
                       : keyboard.checked
                         ? gt`Hide keyboard`
                         : gt`Show keyboard`,
-                  onPress: keyboard.onToggle,
+                  onPress: act(keyboard.onToggle),
                   disabled: keyboard.disabled || inert,
                   visibilityPriority: "high",
                 }
@@ -109,7 +115,7 @@ export function MirrorSystemBar(
           more={{
             icon: "ellipsis",
             label: gt`More options`,
-            onPress: props.onOverflow,
+            onPress: act(props.onOverflow),
             disabled: inert,
           }}
         />

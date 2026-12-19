@@ -13,3 +13,10 @@ export const MIRROR_DOCKED_TOP_PAD = 12;
 
 /** Duration the floating chrome waits before collapsing to a handle. */
 export const MIRROR_CAPSULE_IDLE_MS = 4000;
+
+/**
+ * The Duo rail's wait. A person reading the rail and aiming at a button needs
+ * longer than a glance at the top strip, and every press on the rail restarts
+ * it, so the rail never leaves mid-reach.
+ */
+export const MIRROR_RAIL_IDLE_MS = 8000;
