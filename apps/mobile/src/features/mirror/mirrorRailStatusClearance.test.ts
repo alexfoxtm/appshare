@@ -1,10 +1,8 @@
 /**
- * The Duo rail never draws under the system status pill (#491). The pill's
- * frame and the rail's top come from the same native report: the status
- * occlusion (with the safe inset and UIKit's bar limit) and the rail lane that
- * reads it. The three screens share the one rail, so each is checked against
- * the same pill in every posture: flat (inner display, landscape), book (inner
- * display, upright, rail on the other edge) and folded (cover, horizontal bar).
+ * The Duo rail never draws under the system status pill: the pill's frame and
+ * the rail's top come from the same native report, and the three screens share
+ * the one rail in every posture - flat, book (rail on the other edge) and the
+ * folded cover's horizontal bar.
  */
 
 import { describe, expect, test } from "vite-plus/test";
@@ -49,11 +47,9 @@ const insets = (top: number, right: number, bottom: number, left = 0): Insets =>
 });
 
 /**
- * The postures' reports. The flat numbers are the photographed inner display
- * (951 x 669 pt, an 84 pt trailing band, a 204 pt status pill). Book is the
- * same device half-open with the rail on the leading edge, and folded is the
- * cover's 466 x 678 pt portrait window with the status block across the top.
- * The pill is a report, not a constant: each posture states its own.
+ * The postures' reports: flat is the photographed inner display (951 x 669,
+ * an 84 pt trailing band, a 204 pt pill), book the same device half-open with
+ * the rail leading, folded the 466 x 678 cover. Each states its own pill.
  */
 const POSTURES: ReadonlyArray<Posture> = [
   {
@@ -147,20 +143,18 @@ function pillFrame(posture: Posture): MirrorRect {
 }
 
 describe("the Duo rail clears the status pill", () => {
-  for (const posture of POSTURES) {
-    for (const screen of SCREENS) {
-      test(`${screen.name} in ${posture.name}`, () => {
-        const pill = pillFrame(posture);
-        // The pill is the reported frame, never a guessed constant.
-        expect(pill.y + pill.height).toBeGreaterThanOrEqual(posture.pill.y + posture.pill.height);
-        const rail = screen.frame(posture);
-        expect(
-          overlap(rail, pill),
-          `rail ${JSON.stringify(rail)} pill ${JSON.stringify(pill)}`,
-        ).toBe(false);
-      });
-    }
-  }
+  const CASES = POSTURES.flatMap((posture) =>
+    SCREENS.map((screen) => ({ label: `${screen.name} in ${posture.name}`, posture, screen })),
+  );
+  test.each(CASES)("$label", ({ posture, screen }) => {
+    const pill = pillFrame(posture);
+    // The pill is the reported frame, never a guessed constant.
+    expect(pill.y + pill.height).toBeGreaterThanOrEqual(posture.pill.y + posture.pill.height);
+    const rail = screen.frame(posture);
+    expect(overlap(rail, pill), `rail ${JSON.stringify(rail)} pill ${JSON.stringify(pill)}`).toBe(
+      false,
+    );
+  });
 
   test("the rail's top is the pill's own lower edge when the pill is in its band", () => {
     for (const posture of POSTURES.filter((entry) => entry.verticalBarEdge !== "none")) {
@@ -170,30 +164,27 @@ describe("the Duo rail clears the status pill", () => {
     }
   });
 
-  test("the key row clears a trailing rail in flat posture", () => {
+  test("the key row ends at a trailing rail in flat posture", () => {
     const posture = POSTURES.find((entry) => entry.name === "flat")!;
     const chrome = mirrorChrome(posture, 200);
     expect(chrome.keysStrip).not.toBeNull();
+    // The row stops where the rail's column starts: nothing of it runs under
+    // the rail, so the old trailing pad is gone.
+    expect(chrome.keysStrip!.x + chrome.keysStrip!.width).toBe(chrome.sideBar!.x);
     const clearance = mirrorKeyRowClearance({ strip: chrome.keysStrip, rail: chrome.sideBar });
-    expect(clearance).toEqual({ left: 0, right: 84 });
-    // At rest the row's last key ends left of the rail's column.
-    expect(chrome.keysStrip!.x + chrome.keysStrip!.width - clearance.right).toBeLessThanOrEqual(
-      chrome.sideBar!.x,
-    );
+    expect(clearance).toEqual({ left: 0, right: 0 });
   });
 
-  test("the key row clears a leading rail in book posture", () => {
+  test("the key row starts at a leading rail in book posture", () => {
     // The reviewed book report: 678 x 466, a 180 pt pill, a 200 pt keyboard.
     const posture = POSTURES.find((entry) => entry.name === "book")!;
     const chrome = mirrorChrome(posture, 200);
-    expect(chrome.keysStrip).toEqual({ x: 0, y: 222, width: 678, height: 44 });
+    expect(chrome.keysStrip).toEqual({ x: 56, y: 222, width: 622, height: 44 });
     expect(chrome.sideBarItems).toEqual({ x: 0, y: 180, width: 56, height: 266 });
+    // The rail is on the leading edge: the row begins at its right edge, so
+    // the first key is never under it and no leading pad is needed either.
+    expect(chrome.keysStrip!.x).toBe(chrome.sideBar!.x + chrome.sideBar!.width);
     const clearance = mirrorKeyRowClearance({ strip: chrome.keysStrip, rail: chrome.sideBar });
-    // The rail is on the leading edge: the FIRST key must start to its right,
-    // not the last one stopping short of it on the other side.
-    expect(clearance).toEqual({ left: 56, right: 0 });
-    expect(chrome.keysStrip!.x + clearance.left).toBeGreaterThanOrEqual(
-      chrome.sideBar!.x + chrome.sideBar!.width,
-    );
+    expect(clearance).toEqual({ left: 0, right: 0 });
   });
 });
