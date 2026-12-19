@@ -3120,6 +3120,148 @@ it("re-arms the returned window when the replaced link drops its held share", as
   await harness.dispose();
 });
 
+async function heldReturnedWindow() {
+  const harness = setup({ resume: true });
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "w1", app: "Notes", title: "Note" });
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () =>
+    harness.api.emit("onSourcesChanged", {
+      screen: { offered: false, displays: [], canControl: false },
+      window: { offered: true },
+    }),
+  );
+  await act(async () =>
+    harness.api.emit("onShareStateChanged", {
+      phase: "sharing",
+      target: "window",
+      app: "Notes",
+      title: "Note",
+      picture: { width: 800, height: 600 },
+    }),
+  );
+  expect(harness.latest().windowResuming).toBe(false);
+  return { harness, memory };
+}
+
+it("re-arms a held window dropped to none once and keeps it attached", async () => {
+  const { harness } = await heldReturnedWindow();
+  await act(async () => harness.api.emit("onShareStateChanged", { phase: "none" }));
+  expect(harness.latest().windowResuming).toBe(true);
+  expect(harness.latest().windowResumeNote).toBeNull();
+  // A repeated drop does not arm the same resume twice.
+  await act(async () => harness.api.emit("onShareStateChanged", { phase: "none" }));
+  expect(harness.latest().windowResuming).toBe(true);
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+  expect(harness.api.windowRequests).toHaveLength(1);
+
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer));
+    await Promise.resolve();
+  });
+  expect(harness.api.choiceCalls).toEqual([{ offerId: "offer-1", choiceId: "w1" }]);
+  expect(harness.latest().windowResuming).toBe(false);
+  expect(harness.api.windowRequests).toHaveLength(1);
+  // Attaching the window clears the held arm: a later link replacement and
+  // drop must not re-arm it or ask the Mac again.
+  await act(async () =>
+    harness.api.emit("onConnectionStateChanged", {
+      phase: "closed",
+      macId: MAC_A,
+      reason: "networkLost",
+    }),
+  );
+  expect(harness.latest().windowResuming).toBe(false);
+  await act(async () => harness.api.emit("onConnectionStateChanged", connectedA));
+  await act(async () => harness.api.emit("onShareStateChanged", { phase: "none" }));
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+  expect(harness.latest().windowResuming).toBe(false);
+  expect(harness.api.windowRequests).toHaveLength(1);
+  await harness.dispose();
+});
+
+it("keeps a held window waiting while the replacement share is starting", async () => {
+  const { harness } = await heldReturnedWindow();
+  await act(async () =>
+    harness.api.emit("onShareStateChanged", { phase: "starting", target: "window" }),
+  );
+  expect(harness.latest().share).toEqual({ phase: "starting", target: "window" });
+  expect(harness.latest().windowResuming).toBe(false);
+  expect(harness.api.windowRequests).toHaveLength(0);
+
+  // Once that start drops, the held window is still armed and asks again.
+  await act(async () => harness.api.emit("onShareStateChanged", { phase: "none" }));
+  expect(harness.latest().windowResuming).toBe(true);
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+  expect(harness.api.windowRequests).toHaveLength(1);
+  await harness.dispose();
+});
+
+it("leaves a real ended share alone and forgets the remembered window", async () => {
+  const { harness, memory } = await heldReturnedWindow();
+  await act(async () =>
+    harness.api.emit("onShareStateChanged", { phase: "ended", reason: "stopped" }),
+  );
+  expect(harness.latest().share).toEqual({ phase: "ended", reason: "stopped" });
+  expect(harness.latest().windowResuming).toBe(false);
+  expect(harness.latest().windowResumeNote).toBeNull();
+  expect(memory.recallWindow(MAC_A)).toBeNull();
+
+  // A fresh link and picker publication never re-arm the ended window.
+  await act(async () => harness.api.emit("onShareStateChanged", { phase: "none" }));
+  await act(async () =>
+    harness.api.emit("onConnectionStateChanged", {
+      phase: "closed",
+      macId: MAC_A,
+      reason: "networkLost",
+    }),
+  );
+  await act(async () => harness.api.emit("onConnectionStateChanged", connectedA));
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+  expect(harness.latest().windowResuming).toBe(false);
+  expect(harness.api.windowRequests).toHaveLength(0);
+  await harness.dispose();
+});
+
+it("does not spend the re-ask budget while the return's first ask is in flight", async () => {
+  const harness = setup({ resume: true });
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "w1", app: "Notes", title: "Note" });
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+  expect(harness.api.windowRequests).toHaveLength(1);
+  // The replaced link retires that request twice before any list arrives.
+  for (const expected of [2, 3]) {
+    await act(async () =>
+      harness.api.emit("onConnectionStateChanged", {
+        phase: "closed",
+        macId: MAC_A,
+        reason: "networkLost",
+      }),
+    );
+    await act(async () => harness.api.emit("onConnectionStateChanged", connectedA));
+    await act(async () => harness.api.emit("onShareStateChanged", { phase: "none" }));
+    await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+    expect(harness.api.windowRequests).toHaveLength(expected);
+    expect(harness.latest().windowResumeNote).toBeNull();
+  }
+
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer));
+    await Promise.resolve();
+  });
+  expect(harness.api.choiceCalls).toEqual([{ offerId: "offer-1", choiceId: "w1" }]);
+  expect(harness.latest().windowResuming).toBe(false);
+  await harness.dispose();
+});
+
 it("resumes a remembered window after a manual opening, not only a window intent", async () => {
   // The person opened Mirror from the Mac row and picked a window there:
   // the return still reattaches it instead of opening the chooser in silence.
