@@ -25,6 +25,7 @@ const reactTests = [
   "src/features/mirror/useStartingWait.test.tsx",
   "src/features/connection/ConnectionEnvironmentRow.test.tsx",
   "src/features/connection/ConnectionScrollView.test.tsx",
+  "src/features/connection/ConnectionDiagnosisDetails.test.tsx",
   "src/features/connection/HomeDiscoverySection.test.tsx",
   "src/features/connection/EnvironmentConnectionNotice.test.tsx",
   "src/features/connection/PairEnvironmentSheet.test.tsx",
