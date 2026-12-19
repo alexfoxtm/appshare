@@ -39,10 +39,10 @@ describe("projectAutoMonogram", () => {
     readonly [title: string, expected: ReturnType<typeof projectAutoMonogram>]
   > = [
     ["", null],
-    [" ", null],
+    ["   ", null],
     ["a", { kind: "monogram", text: projectMonogram("a"), color: "emerald" }],
     ["My Project", myProject],
-    [" My Project ", myProject],
+    ["  My Project  ", myProject],
   ];
 
   it.each(cases)("%j", (title, expected) => {
