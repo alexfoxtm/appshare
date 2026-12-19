@@ -311,6 +311,9 @@ vi.mock("../../components/ui/ListToggleRow", () => ({ ListToggleRow: () => null 
 vi.mock("../../components/ui/OverlayPortal", () => ({
   OverlayPortal: ({ children }: { children?: ReactNode }) => children,
 }));
+// The themed list rows read their ripple color through uniwind; its runtime
+// needs a native appearance this harness does not mock.
+vi.mock("uniwind", () => ({ useResolveClassNames: () => ({}) }));
 vi.mock("../../components/ui/Sheet", () => ({
   Sheet: ({ children, title }: { children?: ReactNode; title?: string }) => (
     <section aria-label={title}>{children}</section>

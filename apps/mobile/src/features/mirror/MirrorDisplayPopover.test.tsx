@@ -686,7 +686,19 @@ vi.mock("../../components/ui/AppSymbol", () => ({
   ),
 }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+  AppText: ({
+    children,
+    className,
+    accessibilityRole,
+  }: {
+    children: ReactNode;
+    className?: string;
+    accessibilityRole?: string;
+  }) => (
+    <span role={accessibilityRole} data-class={className}>
+      {children}
+    </span>
+  ),
   AppTextInput: ({
     accessibilityLabel,
     onChangeText,
@@ -750,6 +762,9 @@ vi.mock("../../components/ui/ListToggleRow", () => ({ ListToggleRow: () => null 
 vi.mock("../../components/ui/OverlayPortal", () => ({
   OverlayPortal: ({ children }: { children: ReactNode }) => children,
 }));
+// The themed list rows read their ripple color through uniwind; its runtime
+// needs a native appearance this harness does not mock.
+vi.mock("uniwind", () => ({ useResolveClassNames: () => ({}) }));
 vi.mock("../../components/ui/Sheet", () => ({
   Sheet: ({
     children,
@@ -2355,6 +2370,10 @@ it("shows the Mac's own note when it refused with one", async () => {
   expect(ui.card()!.textContent).toContain(
     "The video encoder stopped. Choose Full Screen Mirror to try again.",
   );
+  // The iOS card is always dark, so its notice stays white; the Android sheet
+  // follows the theme.
+  const alert = ui.card()!.querySelector('[role="alert"]');
+  expect(alert?.getAttribute("data-class")).toContain(isAndroid ? "text-foreground" : "text-white");
   expect(displayButton(ui, "Studio")?.disabled).toBe(false);
 });
 
@@ -3424,9 +3443,11 @@ it("draws the Display picker as an anchored menu, never a centered modal", async
   const card = ui.card()!;
   if (isAndroid) {
     // The Galaxy gets T3's native sheet: the platform's own modal dialog,
-    // with no hand-anchored menu card left underneath it.
+    // with no hand-anchored menu card left underneath it, and the screen
+    // choices are one labelled radio group.
     expect(card.getAttribute("role")).toBe("dialog");
     expect(ui.container.querySelector('[role="menu"]')).toBeNull();
+    expect(card.querySelector('[role="radiogroup"]')).not.toBeNull();
     return;
   }
   // A dropdown anchored under its trigger: menu semantics, no modal dialog.
@@ -3480,6 +3501,11 @@ it("preselects the remembered display without sharing on open", async () => {
   );
   expect(readsSelected(displayButton(ui, "Desk"))).toBe(true);
   expect(displayButton(ui, "Desk")?.textContent).toContain("Last used");
+  // The sheet announces the remembered pick through the row's hint; the card
+  // carries it as the accessibility value.
+  if (isAndroid) {
+    expect(displayButton(ui, "Desk")?.getAttribute("aria-description")).toBe("Last used");
+  }
   expect(readsSelected(displayButton(ui, "Studio"))).toBe(false);
   // Preselection is paint only: opening the card shares nothing.
   expect(native.shareRoute).not.toHaveBeenCalled();

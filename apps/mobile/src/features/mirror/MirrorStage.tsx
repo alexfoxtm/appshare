@@ -1949,16 +1949,17 @@ export function MirrorStage(props: {
         ? isDeckPanelReachable(layout.deck)
         : popoverSlot !== null;
   // The exact reasons the opening guard below refuses: a pending window share
-  // and a pane with no room for the card. The Display button reads the same
-  // condition, so it is never announced enabled while a press can do nothing.
+  // and, where the surface is an anchored card, a pane with no room for it.
+  // The Display button reads the same condition, so it is never announced
+  // enabled while a press can do nothing.
   const displayOpeningBlocked = isDisplayOpeningBlocked(waitingForWindow, panelReachable);
 
   const openPopover = (
     origin: RefObject<ElementRef<typeof Pressable> | null> = displayRef,
     kind: "screens" | "windows" = "screens",
   ): boolean => {
-    // A pending window share, or a pane with no room for the card, would
-    // orphan or hide it; the deck plan and the rail slot both refuse it,
+    // A pending window share, or a pane with no room for the anchored card,
+    // would orphan or hide it; the deck plan and the rail slot both refuse it,
     // before any side effect.
     if (displayOpeningBlocked) return false;
     // A held Spaces shortcut or closed-state toggle must not orphan a newer
@@ -2275,7 +2276,8 @@ export function MirrorStage(props: {
     // Clamp to the space above the control anchor so a long list never
     // extends past the safe top, in landscape or with the keyboard up.
     if (popoverSlot === null) {
-      // The mount gate refuses this opening, so this style is never drawn.
+      // Android draws its native sheet here; elsewhere the mount gate refuses
+      // this opening, so this style is never drawn.
       return { position: "absolute", left: 0, width: 0, maxHeight: 0 };
     }
     if (popoverSlot.kind === "sheet") {

@@ -14,10 +14,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
+import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { ListSection } from "../../components/ui/ListSection";
 import { OverlayPortal } from "../../components/ui/OverlayPortal";
-import { RadioIndicator } from "../../components/ui/RadioIndicator";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { Sheet } from "../../components/ui/Sheet";
 import type { Sources } from "../../../modules/appshare-mirror/src/index.ts";
@@ -130,7 +130,7 @@ function useDisplayModel(props: MirrorDisplayPopoverProps) {
       const matched = display.id === MATCHED_DISPLAY_ID;
       const number = matched
         ? undefined
-        : (/(\d{1,2})\)$/.exec(label)?.[1] ?? /^(\d{1,2})\. /.exec(label)?.[1]);
+        : (/\((\d{1,2})\)$/.exec(label)?.[1] ?? /^(\d{1,2})\. /.exec(label)?.[1]);
       rows.push({
         key: display.id,
         icon: matched ? "iphone" : "desktopcomputer",
@@ -209,7 +209,7 @@ function MirrorDisplayCard(props: MirrorDisplayPopoverProps) {
           style={{ flexShrink: 1 }}
           contentContainerStyle={{ paddingVertical: 4 }}
         >
-          <DisplayNotices notice={model.displayNotice} screensOnly={model.screensOnly} />
+          <DisplayNotices notice={model.displayNotice} screensOnly={model.screensOnly} onDark />
           {props.unavailableNotice ? (
             <AppText className="px-3 py-2 text-sm text-white/75">{props.unavailableNotice}</AppText>
           ) : model.screensOnly ? (
@@ -295,6 +295,8 @@ function MirrorDisplaySheet(props: MirrorDisplayPopoverProps) {
   const insets = useSafeAreaInsets();
   const [closing, setClosing] = useState(false);
   const title = model.screensOnly ? gt`Display options` : gt`Window`;
+  const actionRows = model.rows.filter((row) => !row.display);
+  const choiceRows = model.rows.filter((row) => row.display);
   return (
     <Sheet
       title={title}
@@ -313,13 +315,31 @@ function MirrorDisplaySheet(props: MirrorDisplayPopoverProps) {
         ) : model.screensOnly ? (
           model.rows.length > 0 ? (
             <ListSection footer={model.ruleNote ?? undefined}>
-              {model.rows.map((row) =>
-                row.display ? (
-                  <DisplayChoice key={row.key} row={row} />
-                ) : (
-                  <DisplayAction key={row.key} row={row} />
-                ),
-              )}
+              {actionRows.map((row) => (
+                <DisplayAction key={row.key} row={row} />
+              ))}
+              <View accessibilityRole="radiogroup" accessibilityLabel={gt`Displays`}>
+                {choiceRows.map((row, index) => (
+                  <ListChoiceRow
+                    key={row.key}
+                    label={row.label}
+                    description={row.lastUsed ? gt`Last used` : undefined}
+                    leading={
+                      <SymbolView
+                        name={row.icon}
+                        size={22}
+                        tintColorClassName="accent-icon"
+                        type="monochrome"
+                      />
+                    }
+                    selected={row.selected}
+                    // The start action above is a row too: separate from it.
+                    separated={index > 0 || actionRows.length > 0}
+                    disabled={row.disabled}
+                    onPress={() => row.onPress?.()}
+                  />
+                ))}
+              </View>
               {model.layout ? (
                 <View className="border-t border-border-subtle">
                   <LayoutAction action={model.layout} />
@@ -368,35 +388,6 @@ function MirrorDisplaySheet(props: MirrorDisplayPopoverProps) {
   );
 }
 
-/** One display as a Material radio row: the platform's ripple and check mark. */
-function DisplayChoice(props: { readonly row: DisplayRowModel }) {
-  const gt = useGT();
-  const { row } = props;
-  return (
-    <RowPressable
-      accessibilityRole="radio"
-      accessibilityLabel={row.label}
-      accessibilityState={{ checked: row.selected, disabled: row.disabled }}
-      disabled={row.disabled}
-      onPress={() => row.onPress?.()}
-    >
-      <ListRowLayout
-        leading={
-          <SymbolView
-            name={row.icon}
-            size={22}
-            tintColorClassName="accent-icon"
-            type="monochrome"
-          />
-        }
-        label={row.label}
-        description={row.lastUsed ? gt`Last used` : undefined}
-        accessory={<RadioIndicator selected={row.selected} />}
-      />
-    </RowPressable>
-  );
-}
-
 /** A one-shot action row: start the mirror, or open the window chooser. */
 function DisplayAction(props: { readonly row: DisplayRowModel }) {
   const { row } = props;
@@ -436,10 +427,18 @@ function LayoutAction(props: { readonly action: DisplayLayoutModel }) {
 }
 
 /** The action notice the Display surface owns, above the list. */
-function DisplayNotices(props: { readonly notice?: string | null; readonly screensOnly: boolean }) {
+function DisplayNotices(props: {
+  readonly notice?: string | null;
+  readonly screensOnly: boolean;
+  /** The iOS card is always dark; the Android sheet follows the theme. */
+  readonly onDark?: boolean;
+}) {
   if (!props.screensOnly || !props.notice) return null;
   return (
-    <AppText accessibilityRole="alert" className="text-sm text-foreground">
+    <AppText
+      accessibilityRole="alert"
+      className={props.onDark ? "px-3 py-2 text-sm text-white" : "text-sm text-foreground"}
+    >
       {props.notice}
     </AppText>
   );
