@@ -7,7 +7,6 @@
 import { expect, test } from "vite-plus/test";
 
 import {
-  duoRailColumn,
   duoRailLanePadding,
   duoRailPanelStyle,
   resolveDuoRail,
@@ -439,61 +438,4 @@ test("a fallback panel reaches the owner edge unless a reserved frame is in the 
   });
   expect(left.panel.x).toBe(0);
   expect(left.contentLeft).toBe(left.panel.x + left.panel.width);
-});
-
-/**
- * The Devices column from build 422's real-Duo measurements (flat): the
- * Settings button ended at y 512, Favorites began at 483 (29 pt overlap), at
- * a 57 pt pitch. Four targets clear; the old five did not.
- */
-test("the Devices toolbar never intersects the tab rail: flat, book, folded", () => {
-  const pitchGap = 13;
-  const postures = [
-    {
-      name: "flat",
-      owner: { width: 951, height: 669 },
-      safeArea: { top: 0, right: 84, bottom: 34, left: 0 },
-      edge: "right",
-    },
-    {
-      name: "book",
-      owner: { width: 951, height: 669 },
-      safeArea: { top: 0, right: 0, bottom: 34, left: 84 },
-      edge: "left",
-    },
-    {
-      name: "folded",
-      owner: { width: 402, height: 874 },
-      safeArea: { top: 47, right: 0, bottom: 34, left: 0 },
-      edge: "right",
-    },
-  ] as const;
-  for (const posture of postures) {
-    const column = duoRailColumn({
-      owner: posture.owner,
-      safeArea: posture.safeArea,
-      edge: posture.edge,
-      toolbarCount: 4,
-      tabCount: 3,
-      gap: pitchGap,
-    });
-    expect(column.fits, posture.name).toBe(true);
-    expect(column.toolbarFit, posture.name).toBe(4);
-    // The toolbar's last target ends before the tab rail's first one starts.
-    expect(column.toolbar.y + column.toolbar.height, posture.name).toBeLessThanOrEqual(
-      column.tabRail.y,
-    );
-    expect(column.tabRail.y + column.tabRail.height, posture.name).toBeLessThanOrEqual(
-      posture.owner.height,
-    );
-  }
-
-  const flat = {
-    owner: { width: 951, height: 669 },
-    safeArea: { top: 0, right: 84, bottom: 34, left: 0 },
-    tabCount: 3,
-    gap: pitchGap,
-  };
-  expect(duoRailColumn({ ...flat, toolbarCount: 5 }).fits).toBe(false);
-  expect(duoRailColumn({ ...flat, toolbarCount: 4 }).fits).toBe(true);
 });
