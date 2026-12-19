@@ -15,6 +15,8 @@ const SELECTED = android ? "bg-secondary" : "bg-white/[0.16]";
 const SEGMENT_PRESS = android ? "active:bg-subtle-strong" : "active:bg-white/10";
 const LABEL_ON = android ? "text-secondary-foreground" : "text-white";
 const LABEL_OFF = android ? "text-foreground-muted" : "text-[#BFC1C7]";
+/** See MirrorChromeSurface: the 0.38 wash cannot hold 3:1, so Android uses the muted label. */
+const DISABLED_WASH = android ? "" : "opacity-[0.38]";
 
 export function MirrorSegmentedControl(
   props: MirrorSegmentedControlProps & { readonly columns?: number },
@@ -55,7 +57,7 @@ export function MirrorSegmentedControl(
                     ? "basis-[45%] grow"
                     : "basis-[30%] grow",
               on ? SELECTED : off ? "" : SEGMENT_PRESS,
-              off && props.disabled !== true ? "opacity-[0.38]" : "",
+              off && props.disabled !== true ? DISABLED_WASH : "",
             ].join(" ")}
           >
             <AppText

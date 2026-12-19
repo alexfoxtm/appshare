@@ -346,6 +346,8 @@ const chromeBorder = isAndroid ? "border-border" : "border-white/[0.08]";
 const pillPress = isAndroid ? "active:bg-row-hover" : "active:bg-[#1F2024]";
 const avatarSurface = isAndroid ? "bg-card-alt" : "bg-[#282A2E]";
 const selectedRowSurface = isAndroid ? "bg-secondary" : `bg-[${MIRROR_CHROME_SELECTED_ROW}]`;
+const selectedRowText = isAndroid ? "text-secondary-foreground" : titleText;
+const selectedRowTint = isAndroid ? "accent-secondary-foreground" : titleTint;
 const rowPress = isAndroid ? "active:bg-subtle-strong" : "active:bg-white/10";
 const choiceFill = isAndroid ? "bg-secondary" : "bg-white/[0.16]";
 const choiceLabel = isAndroid ? "text-secondary-foreground" : "text-white";
@@ -897,13 +899,20 @@ test("overflow rows paint rest, selected and disabled per the state matrix", asy
     const checks = [...selected.querySelectorAll("[data-symbol]")].map((icon) =>
       icon.getAttribute("data-tint"),
     );
-    expect(checks).toContain(titleTint);
-    expect(textNode(selected, "Keys").getAttribute("data-class")).toContain(titleText);
+    expect(checks).toContain(selectedRowTint);
+    expect(textNode(selected, "Keys").getAttribute("data-class")).toContain(selectedRowText);
 
-    // Disabled: the 0.38 wash with no press feedback.
+    // Disabled: no press feedback, and the iOS wash or Android's muted role.
     const locked = screen.button("Locked");
     expect(locked.getAttribute("aria-disabled")).toBe("true");
-    expect(screen.cls(locked)).toContain("opacity-[0.38]");
+    if (disabledWash === "") {
+      expect(screen.cls(locked)).not.toContain("opacity-[0.38]");
+      expect(textNode(locked, "Locked").getAttribute("data-class")).toContain(
+        "text-foreground-muted",
+      );
+    } else {
+      expect(screen.cls(locked)).toContain(disabledWash);
+    }
     expect(screen.cls(locked)).not.toContain("active:");
 
     // Destructive keeps its rose meaning on the fixed platter; it never
@@ -1198,8 +1207,16 @@ test("a disabled choice dims the control but keeps its reason readable", async (
       ).toBeGreaterThanOrEqual(4.5);
     }
     expect(noteOpacity).toBe(1);
-    // The control itself still reads as disabled: same wash, no action.
-    expect(effectiveOpacity(textNode(screen.container, "Frame rate"))).toBeCloseTo(0.38);
+    // The control itself still reads as disabled: the iOS wash or Android's
+    // muted role, and no action.
+    if (isAndroid) {
+      expect(effectiveOpacity(textNode(screen.container, "Frame rate"))).toBe(1);
+      expect(textNode(screen.container, "Frame rate").getAttribute("data-class")).toContain(
+        "text-foreground-muted",
+      );
+    } else {
+      expect(effectiveOpacity(textNode(screen.container, "Frame rate"))).toBeCloseTo(0.38);
+    }
     for (const segment of group.querySelectorAll('button[role="radio"]')) {
       expect((segment as HTMLButtonElement).disabled).toBe(true);
       expect(segment.getAttribute("aria-disabled")).toBe("true");
@@ -1233,10 +1250,15 @@ test("a single disabled choice keeps its own wash while the row stays active", a
       [...group.querySelectorAll('button[role="radio"]')].find(
         (candidate) => candidate.getAttribute("aria-label") === label,
       )!;
-    // Only the unavailable segment is washed; the row itself is not.
-    expect(screen.cls(segment("Fill screen"))).toContain("opacity-[0.38]");
+    // Only the unavailable segment is dimmed; the row itself is not.
+    if (isAndroid) {
+      expect(screen.cls(segment("Fill screen"))).not.toContain("opacity-[0.38]");
+      expect(effectiveOpacity(segment("Fill screen"))).toBe(1);
+    } else {
+      expect(screen.cls(segment("Fill screen"))).toContain("opacity-[0.38]");
+      expect(effectiveOpacity(segment("Fill screen"))).toBeCloseTo(0.38);
+    }
     expect(screen.cls(segment("Fit screen"))).not.toContain("opacity-[0.38]");
-    expect(effectiveOpacity(segment("Fill screen"))).toBeCloseTo(0.38);
   } finally {
     await screen.dispose();
   }

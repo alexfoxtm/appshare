@@ -121,13 +121,7 @@ const ANDROID_PAIRS: ReadonlyArray<{
     min: ICON,
   },
   {
-    what: "selected row title",
-    fg: "--color-foreground",
-    bg: "--color-secondary",
-    min: SMALL_TEXT,
-  },
-  {
-    what: "selected segment label",
+    what: "selected row and segment",
     fg: "--color-secondary-foreground",
     bg: "--color-secondary",
     min: SMALL_TEXT,

@@ -106,9 +106,13 @@ const DISABLED_ICON_TINT = android ? "accent-foreground-muted" : "accent-[#8E8E9
 /**
  * The 0.38 wash is an iOS treatment: at that opacity no pair reaches 3:1 on
  * any surface, and the issue keeps disabled Android icons at 3:1. Android
- * disables with the muted role and no press feedback instead.
+ * disables with the muted roles, as T3's Button does, and no press feedback.
  */
 const DISABLED_WASH = android ? "" : "opacity-[0.38]";
+const DISABLED_TEXT = android ? "text-foreground-muted" : "";
+/** A checked row's own pair on its tonal fill, matching the segmented control. */
+const SELECTED_ROW_TEXT = android ? "text-secondary-foreground" : CHROME_TITLE_TEXT;
+const SELECTED_ROW_TINT = android ? "accent-secondary-foreground" : CHROME_TITLE_TINT;
 
 /** Neon spec §3.1: bar edge inset — 12 dp Android, 16 pt iPad. */
 const BAR_INSET = Platform.OS === "ios" ? "px-4" : "px-3";
@@ -355,7 +359,7 @@ function DisplayButton(
         HIT_TARGET,
         "h-11 shrink flex-row items-center rounded-full",
         props.compact === true ? "gap-1 px-1.5" : "gap-1.5 px-2",
-        props.displayDisabled ? "opacity-[0.38]" : CHROME_PILL_PRESS,
+        props.displayDisabled ? DISABLED_WASH : CHROME_PILL_PRESS,
       ].join(" ")}
     >
       <HiddenIcon>
@@ -371,7 +375,7 @@ function DisplayButton(
         <AppText
           numberOfLines={1}
           ellipsizeMode="middle"
-          className={`max-w-[240px] min-w-0 shrink text-[15px] font-t3-medium ${CHROME_TITLE_TEXT}`}
+          className={`max-w-[240px] min-w-0 shrink text-[15px] font-t3-medium ${CHROME_TITLE_TEXT} ${props.displayDisabled ? DISABLED_TEXT : ""}`}
         >
           {props.displayName}
         </AppText>
@@ -722,18 +726,24 @@ export function MirrorMenuRow(props: {
         props.filled === true ? FILLED_ROW_FILL : "",
         // The selected radio/toggle row carries its subtle tonal fill.
         props.checked === true ? `${SELECTED_ROW_FILL} rounded-xl` : "",
-        props.disabled ? (props.value ? "" : "opacity-[0.38]") : CHROME_ROW_PRESS,
+        props.disabled ? (props.value ? "" : DISABLED_WASH) : CHROME_ROW_PRESS,
       ].join(" ")}
     >
       <HiddenIcon>
         <SymbolView
           name={props.icon}
           size={MENU_ICON_SIZE}
-          tintColorClassName={props.destructive ? DESTRUCTIVE_ICON_TINT : CHROME_BODY_TINT}
+          tintColorClassName={
+            props.destructive
+              ? DESTRUCTIVE_ICON_TINT
+              : props.disabled === true && android
+                ? DISABLED_ICON_TINT
+                : CHROME_BODY_TINT
+          }
         />
       </HiddenIcon>
       <AppText
-        className={`shrink flex-1 text-[15px] font-t3-medium ${CHROME_TITLE_TEXT} ${props.disabled && props.value ? "opacity-[0.38]" : ""}`}
+        className={`shrink flex-1 text-[15px] font-t3-medium ${props.checked === true ? SELECTED_ROW_TEXT : CHROME_TITLE_TEXT} ${props.disabled === true ? DISABLED_TEXT : ""} ${props.disabled === true && props.value !== undefined && !android ? "opacity-[0.38]" : ""}`}
       >
         {props.title}
       </AppText>
@@ -746,7 +756,7 @@ export function MirrorMenuRow(props: {
       ) : null}
       {props.checked === true ? (
         <HiddenIcon>
-          <SymbolView name="checkmark" size={16} tintColorClassName={CHROME_TITLE_TINT} />
+          <SymbolView name="checkmark" size={16} tintColorClassName={SELECTED_ROW_TINT} />
         </HiddenIcon>
       ) : null}
       {props.chevron === true ? (
@@ -783,17 +793,21 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
   const columns = props.columns ?? props.choices.length;
   return (
     <View className="gap-2 px-4 py-2">
-      {/* The disabled wash dims the control, never the reason it cannot act. */}
-      <View className={["gap-2", props.disabled ? "opacity-[0.38]" : ""].join(" ")}>
+      {/* The disabled treatment dims the control, never the reason it cannot act. */}
+      <View className={["gap-2", props.disabled ? DISABLED_WASH : ""].join(" ")}>
         <View className="flex-row items-center gap-3">
           <HiddenIcon>
             <SymbolView
               name={props.icon}
               size={MENU_ICON_SIZE}
-              tintColorClassName={CHROME_BODY_TINT}
+              tintColorClassName={
+                props.disabled === true && android ? DISABLED_ICON_TINT : CHROME_BODY_TINT
+              }
             />
           </HiddenIcon>
-          <AppText className={`shrink flex-1 text-[15px] font-t3-medium ${CHROME_TITLE_TEXT}`}>
+          <AppText
+            className={`shrink flex-1 text-[15px] font-t3-medium ${props.disabled ? DISABLED_TEXT : CHROME_TITLE_TEXT}`}
+          >
             {props.title}
           </AppText>
         </View>
