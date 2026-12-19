@@ -394,7 +394,7 @@ enum LockPolicy {
             case .display: return !allowed(r).display
             case .window, .verifiedSurface, .mirror: return true
             }
-        case .thumbnail, .appIcon, .appList, .audio, .clipboard, .cursorShape, .cursorKind, .macPointer:
+        case .thumbnail, .appIcon, .appList, .audio, .clipboard, .cursorShape, .cursorKind, .macPointer, .textInputFocus:
             return true
         default:
             return false
@@ -405,7 +405,7 @@ enum LockPolicy {
     /// cursor shape; every picture (a window's, the display's, the placeholder's) and the catalog go.
     static func viewWithholds(_ kind: StreamMessageKind) -> Bool {
         switch kind {
-        case .audio, .clipboard, .cursorShape, .cursorKind, .macPointer: return true
+        case .audio, .clipboard, .cursorShape, .cursorKind, .macPointer, .textInputFocus: return true
         default: return false
         }
     }

@@ -289,7 +289,7 @@ final class ScopedPublication: @unchecked Sendable {
     private func allowsPrimaryLocked(_ kind: StreamMessageKind, grant: Grant, generation: UUID?) -> Bool {
         if grant.singleWindowID != nil {
             return grant.generation == generation && (kind == .frame || kind == .parameterSets || kind == .windowList
-                || kind == .captureGeometry || kind == .sharedWindowWait)
+                || kind == .captureGeometry || kind == .sharedWindowWait || kind == .textInputFocus)
         }
         if grant.mirrorDisplay != nil {
             if kind == .audio { return grant.appAudio && grant.generation == generation && listening?.generation == generation }
@@ -297,11 +297,11 @@ final class ScopedPublication: @unchecked Sendable {
             // The settings answer (kind 16) to a kind-17 change the mirror grant permits.
             if kind == .hostSettings { return grant.generation == generation }
             return grant.generation == generation && (kind == .frame || kind == .parameterSets || kind == .windowList
-                || kind == .captureGeometry || kind == .sharedWindowWait)
+                || kind == .captureGeometry || kind == .sharedWindowWait || kind == .textInputFocus)
         }
         switch kind {
         case .frame, .parameterSets, .windowList, .captureGeometry, .sharedWindowWait,
-             .hostSettings, .macMenu, .scopedFieldEdit, .inlineFieldEdit:
+             .hostSettings, .macMenu, .scopedFieldEdit, .inlineFieldEdit, .textInputFocus:
             return grant.generation == generation
         case .sessionCheck, .sessionThumbnail:
             return grant.generation == generation
