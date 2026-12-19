@@ -1,8 +1,9 @@
 /**
  * The Connection diagnosis details' copy feedback and screen reader labels:
- * a successful copy says Copied for two seconds and announces it, every hop
- * speaks its result instead of its glyph, repeated steps keep both rows, and a
- * failed copy keeps its message and still hands over the diagnostics.
+ * a successful copy says Copied for two seconds and announces it, a repeat
+ * press restarts that window, every hop speaks its result instead of its glyph
+ * or raw code, repeated steps keep both rows, and a failed copy keeps its
+ * message and still hands over the diagnostics.
  */
 
 import type { ConnectionDiagnosis } from "@t3tools/client-runtime/connection";
@@ -16,6 +17,8 @@ const harness = vi.hoisted(() => ({
   copySucceeds: true,
   copies: [] as string[],
   fallbackCopies: [] as string[],
+  holdCopy: false,
+  releaseCopy: null as (() => void) | null,
   announce: vi.fn(),
 }));
 
@@ -67,6 +70,11 @@ vi.mock("../../connection/catalog", () => ({ environmentCatalog: {} }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({
   tryCopyTextWithHaptic: async (value: string) => {
     harness.copies.push(value);
+    if (harness.holdCopy) {
+      await new Promise<void>((resolve) => {
+        harness.releaseCopy = resolve;
+      });
+    }
     return harness.copySucceeds;
   },
   copyTextWithHaptic: (value: string) => {
@@ -75,20 +83,27 @@ vi.mock("../../lib/copyTextWithHaptic", () => ({
 }));
 
 vi.mock("../observability/appReportExport", () => ({
-  createAppObservabilityReportExport: (options: { write: (text: string) => Promise<void> }) => ({
-    exportReport: async () => {
-      try {
-        await options.write("Observability report");
-        return { report: null, failure: null, exporting: false };
-      } catch (error) {
-        return {
-          report: null,
-          failure: error instanceof Error ? error.message : String(error),
-          exporting: false,
-        };
-      }
-    },
-  }),
+  createAppObservabilityReportExport: (options: { write: (text: string) => Promise<void> }) => {
+    let exporting = false;
+    return {
+      exportReport: async () => {
+        if (exporting) return { report: null, failure: null, exporting: true };
+        exporting = true;
+        try {
+          await options.write("Observability report");
+          return { report: null, failure: null, exporting: false };
+        } catch (error) {
+          return {
+            report: null,
+            failure: error instanceof Error ? error.message : String(error),
+            exporting: false,
+          };
+        } finally {
+          exporting = false;
+        }
+      },
+    };
+  },
 }));
 
 const diagnosis: ConnectionDiagnosis = {
@@ -111,6 +126,10 @@ function setup(details: ConnectionDiagnosis = diagnosis) {
   return {
     container,
     text: () => container.textContent ?? "",
+    hopLabels: () =>
+      [...container.querySelectorAll("span[aria-label]")].map(
+        (element) => element.getAttribute("aria-label") ?? "",
+      ),
     button: () => {
       const found = container.querySelector("button");
       if (!found) throw new Error("The copy button was not rendered");
@@ -124,6 +143,8 @@ afterEach(() => {
   harness.copySucceeds = true;
   harness.copies.length = 0;
   harness.fallbackCopies.length = 0;
+  harness.holdCopy = false;
+  harness.releaseCopy = null;
   harness.announce.mockReset();
 });
 
@@ -139,23 +160,107 @@ it("shows Copied for two seconds after a successful copy and announces it", asyn
     expect(details.button().textContent).toBe("Copied");
     expect(harness.announce).toHaveBeenCalledWith("Copied");
 
-    act(() => vi.advanceTimersByTime(2_000));
+    act(() => vi.advanceTimersByTime(1_999));
+    expect(details.button().textContent).toBe("Copied");
+
+    act(() => vi.advanceTimersByTime(1));
     expect(details.button().textContent).toBe("Copy diagnostics");
   } finally {
     vi.useRealTimers();
   }
 });
 
-it("names each hop's result for the screen reader instead of its glyph", () => {
-  using details = setup();
-  const labels = [...details.container.querySelectorAll("[aria-label]")].map(
-    (element) => element.getAttribute("aria-label") ?? "",
-  );
-  expect(labels).toContain("This iPad · Passed");
-  expect(labels).toContain("Relay · Failed");
-  expect(labels).toContain("Tunnel · Not checked");
+const RAW_HOP_CODES = ["ok", "failed", "unchecked", "device", "relay", "tunnel", "server"] as const;
+
+const hopCases: ReadonlyArray<{
+  readonly name: string;
+  readonly hops: ConnectionDiagnosis["hops"];
+  readonly expectedLabels: readonly string[];
+}> = [
+  {
+    name: "an ok hop",
+    hops: [{ hop: "device", label: "This iPad", result: "ok" }],
+    expectedLabels: ["This iPad · Passed"],
+  },
+  {
+    name: "a failed hop",
+    hops: [{ hop: "relay", label: "Relay", result: "failed" }],
+    expectedLabels: ["Relay · Failed"],
+  },
+  {
+    name: "an unchecked hop",
+    hops: [{ hop: "tunnel", label: "Tunnel", result: "unchecked" }],
+    expectedLabels: ["Tunnel · Not checked"],
+  },
+  {
+    name: "an empty hop list",
+    hops: [],
+    expectedLabels: [],
+  },
+];
+
+it.each(hopCases)("speaks $name without glyphs or raw codes", ({ hops, expectedLabels }) => {
+  using details = setup({ ...diagnosis, hops });
+  const labels = details.hopLabels();
+  expect(labels).toEqual(expectedLabels);
   for (const label of labels) {
     expect(label).not.toMatch(/[✓✕–]/);
+    for (const code of RAW_HOP_CODES) {
+      expect(label, code).not.toContain(code);
+    }
+  }
+});
+
+it("restarts the Copied window when copy is pressed again", async () => {
+  vi.useFakeTimers();
+  try {
+    using details = setup();
+    act(() => details.button().click());
+    await act(async () => {});
+    expect(details.button().textContent).toBe("Copied");
+
+    act(() => vi.advanceTimersByTime(1_500));
+    expect(details.button().textContent).toBe("Copied");
+
+    act(() => details.button().click());
+    await act(async () => {});
+
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(details.button().textContent).toBe("Copied");
+
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(details.button().textContent).toBe("Copy diagnostics");
+    expect(harness.announce).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not confirm Copied for a press that joins an export still in flight", async () => {
+  vi.useFakeTimers();
+  try {
+    harness.holdCopy = true;
+    using details = setup();
+
+    act(() => details.button().click());
+    act(() => details.button().click());
+    await act(async () => {});
+
+    expect(harness.copies).toHaveLength(1);
+    expect(details.button().textContent).toBe("Copy diagnostics");
+    expect(harness.announce).not.toHaveBeenCalled();
+
+    await act(async () => {
+      harness.releaseCopy?.();
+    });
+    await act(async () => {});
+
+    expect(details.button().textContent).toBe("Copied");
+    expect(harness.announce).toHaveBeenCalledTimes(1);
+  } finally {
+    harness.holdCopy = false;
+    harness.releaseCopy = null;
+    vi.useRealTimers();
   }
 });
 
