@@ -37,15 +37,22 @@ enum LANRoute {
         #endif
     }
 
-    /// Whether a path can carry pairing on this build. On device the monitor
-    /// above already filtered to Wi-Fi, so a satisfied path is enough exactly
-    /// as before; the Simulator accepts its Wi-Fi or wired host interface.
+    /// Whether a live path can carry pairing on this build.
     static func isPairingPath(_ path: NWPath) -> Bool {
-        guard path.status == .satisfied else { return false }
-        #if targetEnvironment(simulator)
-        return path.availableInterfaces.contains { isPairingInterface($0.type) }
-        #else
-        return true
-        #endif
+        isPairingPath(satisfied: path.status == .satisfied,
+                      usesWifi: path.usesInterfaceType(.wifi),
+                      usesWiredEthernet: path.usesInterfaceType(.wiredEthernet))
+    }
+
+    /// Pure path policy: a device requires a satisfied Wi-Fi path (its
+    /// monitor is Wi-Fi-filtered), while the Simulator, which has no Wi-Fi
+    /// radio, also accepts the host's wired Ethernet. `simulator` is
+    /// `isSimulator` at every production call site; the offline proofs pass
+    /// both values to pin the device and Simulator builds.
+    static func isPairingPath(satisfied: Bool, usesWifi: Bool, usesWiredEthernet: Bool,
+                              simulator: Bool = isSimulator) -> Bool {
+        guard satisfied else { return false }
+        if usesWifi { return true }
+        return simulator && usesWiredEthernet
     }
 }
