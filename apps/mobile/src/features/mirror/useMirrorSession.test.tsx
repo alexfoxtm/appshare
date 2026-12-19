@@ -166,7 +166,7 @@ function makeApi() {
       nextAttempt = null;
       return attempt;
     }),
-    connectRoute: async (_macId: string, attempt: string) => {
+    connectRoute: vi.fn(async (_macId: string, attempt: string, _macName?: string) => {
       calls.push("connect");
       currentAttempt = attempt;
       if (holdConnect.value) await gates.connect.promise;
@@ -177,7 +177,7 @@ function makeApi() {
           listener({ ...connectedA, owner: attempt } as never);
       }
       return { macId: MAC_A, macName: "Studio" };
-    },
+    }),
     releaseRoute: async (attempt: string) => {
       attemptCalls.push(`release:${attempt}`);
       if (attempt === currentAttempt) currentAttempt = null;
@@ -368,6 +368,7 @@ function setup(options: { posture?: boolean; resume?: boolean; manualResume?: bo
       { maxFrameRate: 0, maxStreamLongEdge: 0 },
       undefined,
       options.resume === true,
+      "Studio",
     );
   function PlainProbe() {
     latest = open();
@@ -432,6 +433,15 @@ async function resolveSnapshot(input: {
     await act(async () => api.emit("onConnectionStateChanged", connectedA));
   }
 }
+
+it("connects with the saved Mac's name, never its raw id", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  expect(harness.api.connectRoute).toHaveBeenCalledWith(MAC_A, "attempt-a", "Studio");
+  await harness.dispose();
+});
 
 it("keeps explicit teardown reachable while a share request awaits its first frame", async () => {
   const harness = setup();

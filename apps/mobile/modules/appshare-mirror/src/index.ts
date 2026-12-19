@@ -134,7 +134,11 @@ export type AppShareMirrorModule = {
   disconnect: () => Promise<void>;
   prepareRoute: (macId: string) => Promise<string>;
   prepareHomeRoute: (macId: string, revision: string) => Promise<string>;
-  connectRoute: (macId: string, attempt: string) => Promise<{ macId: string; macName: string }>;
+  connectRoute: (
+    macId: string,
+    attempt: string,
+    macName?: string,
+  ) => Promise<{ macId: string; macName: string }>;
   currentHomeRouteFailure?: HomeFailureReader | undefined;
   currentMirrorStartOutcome?:
     | ((macId: string, attempt: string) => MirrorStartOutcome | null)
@@ -411,7 +415,8 @@ export function getAppShareMirror(): AppShareMirrorModule {
     disconnect: () => invoke("disconnect"),
     prepareRoute: (macId) => invoke("prepareRoute", [macId]),
     prepareHomeRoute: (macId, revision) => invoke("prepareHomeRoute", [macId, revision]),
-    connectRoute: (macId, attempt) => invoke("connectRoute", [macId, attempt]),
+    connectRoute: (macId, attempt, macName) =>
+      invoke("connectRoute", [macId, attempt, macName ?? null]),
     releaseRoute: (attempt) => invoke("releaseRoute", [attempt]),
     beginRouteFocus: (macId) => optionalNativeModule()?.beginRouteFocus?.(macId) ?? undefined,
     endRouteFocus: (focus) => optionalNativeModule()?.endRouteFocus?.(focus),

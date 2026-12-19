@@ -680,8 +680,9 @@ class MirrorSession internal constructor(
     }
 
   internal suspend fun connectRoute(
-    macId: String, attempt: String, admitted: MirrorModuleLifetime.Foreground,
-  ): Map<String, String> = connect(macId, macId, admitted, attempt)
+    macId: String, attempt: String, admitted: MirrorModuleLifetime.Foreground, macName: String? = null,
+  ): Map<String, String> =
+    connect(macId, macName?.trim()?.takeIf { it.isNotEmpty() } ?: macId, admitted, attempt)
 
   private suspend fun connect(
     macId: String, macName: String, admitted: MirrorModuleLifetime.Foreground?, routeAttempt: String?,

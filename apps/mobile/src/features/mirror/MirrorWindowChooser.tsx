@@ -269,9 +269,11 @@ export function MirrorWindowChooser(props: {
   })();
 
   // Only the live phase may say Connected: a list from the Mac is not proof
-  // that the link is up now, and a name is only known while it is.
+  // that the link is up now, and a name is only known while it is. A Mac that
+  // sends no name is still named by its id, never left blank.
   const connection = props.connection;
-  const macName = connection?.phase === "connected" ? connection.macName.trim() : "";
+  const macName =
+    connection?.phase === "connected" ? connection.macName.trim() || connection.macId : "";
   const connectionText =
     connection?.phase === "connected"
       ? resolve(msg("Connected"))

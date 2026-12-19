@@ -314,6 +314,8 @@ function buildMicrophoneControl(input: {
 
 export function MirrorStage(props: {
   readonly macId: string;
+  /** The saved Mac's display name from the press; the chooser header labels the connection with it. */
+  readonly macName?: string;
   readonly revision: string;
   /** The saved-Mac press asked for this target; absent opens manual selection. */
   readonly intent?: ViewIntent | undefined;
@@ -458,6 +460,7 @@ export function MirrorStage(props: {
       ? { retry: preferencesLoadState.canRetry ? retryPreferencesLoad : undefined }
       : undefined,
     props.resuming === true,
+    props.macName,
   );
   const actionable =
     session.connection !== null &&

@@ -141,7 +141,7 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
-    AsyncFunction("connectRoute") { (macId: String, attempt: String, promise: Promise) in
+    AsyncFunction("connectRoute") { (macId: String, attempt: String, macName: String?, promise: Promise) in
       let requested = Self.lifecycle.admission(for: self.ownerID)
       Task { @MainActor in
         do {
@@ -152,7 +152,8 @@ public final class AppShareMirrorModule: Module {
               reader = HomeReader(owner: self.ownerID, session: session, admission: admission)
             }
           }
-          let result = try await session.connectRoute(macId: macId, attempt: attempt, admission: admission)
+          let result = try await session.connectRoute(
+            macId: macId, attempt: attempt, macName: macName, admission: admission)
           promise.resolve(result)
         } catch {
           let failure = MirrorModuleError.connectFailure(error)

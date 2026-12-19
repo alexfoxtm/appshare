@@ -24,7 +24,12 @@ const row = {
 
 it("consumes the displayed revision once, never a restored route", () => {
   const selection = beginView(row, "screen");
-  expect(selection).toMatchObject({ macId: row.macId, revision: "r1", intent: "screen" });
+  expect(selection).toMatchObject({
+    macId: row.macId,
+    revision: "r1",
+    macName: "Studio",
+    intent: "screen",
+  });
   expect(consumeView({ ...selection })).toBe(false);
   expect(consumeView(selection)).toBe(true);
   expect(consumeView(selection)).toBe(false);
