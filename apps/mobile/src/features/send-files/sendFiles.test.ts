@@ -410,6 +410,28 @@ describe("what the screen shows", () => {
     expect(shown.buttons).toEqual(["send", "add-more"]);
   });
 
+  test.each<[number, string]>([
+    [999_499, "999 KB"],
+    [999_500, "1 MB"],
+    [999_600, "1 MB"],
+    [0, "0 KB"],
+    [9_950_000, "10 MB"],
+  ])("a total of %i bytes reads %s", (bytes, label) => {
+    const model = receive(
+      createSendFilesModel(OWNER),
+      event({ items: [item({ id: "a", bytes })] }),
+    );
+    expect(view(model).total).toBe(`1 item · ${label}`);
+  });
+
+  test("a total of known sizes that sums to zero reads 0 KB", () => {
+    const model = receive(
+      createSendFilesModel(OWNER),
+      event({ items: [item({ id: "a", bytes: 0 }), item({ id: "b", bytes: 0 })] }),
+    );
+    expect(view(model).total).toBe("2 items · 0 KB");
+  });
+
   test("one file that can't go never hides Send for the rest", () => {
     const shown = view(
       receive(
