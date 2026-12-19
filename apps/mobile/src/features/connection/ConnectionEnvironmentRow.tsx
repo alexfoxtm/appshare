@@ -75,7 +75,7 @@ export function ConnectionEnvironmentRow(props: {
     () => () => {
       latestSave.current++;
     },
-    [props.environment.isRelayManaged],
+    [props.environment.isRelayManaged], // oxlint-disable-line react/exhaustive-effect-dependencies -- isRelayManaged is the reset trigger, not a value read here
   );
   const pinError = props.pinFailed
     ? props.environment.isPinned
@@ -143,6 +143,17 @@ export function ConnectionEnvironmentRow(props: {
     : props.expanded
       ? gt`Collapse details for ${{ environment: props.environment.environmentLabel }}`
       : gt`Expand details for ${{ environment: props.environment.environmentLabel }}`;
+  const retryText =
+    diagnosis && connectionState.phase !== "offline" && connectionState.attempt > 0
+      ? gt`Retrying · attempt ${{ attempt: connectionState.attempt }}`
+      : null;
+  const freezeText = freeze ? `${freeze.title}. ${freeze.description}` : null;
+  // An explicit label replaces the Pressable's children, so the status lines
+  // below it are only announced when they are part of the label.
+  const spokenStatus = [diagnosis?.headline ?? statusLabel, retryText, freezeText]
+    .filter((part): part is string => Boolean(part))
+    .join(". ");
+  const rowLabel = spokenStatus ? `${toggleLabel}. ${spokenStatus}` : toggleLabel;
 
   return (
     <View className="bg-grouped-card">
@@ -150,7 +161,7 @@ export function ConnectionEnvironmentRow(props: {
         <Pressable
           className="min-w-0 flex-1 gap-0.5 active:opacity-70"
           accessibilityRole="button"
-          accessibilityLabel={toggleLabel}
+          accessibilityLabel={rowLabel}
           // iOS announces the expanded state on its own. Android would
           // advertise separate expand/collapse actions that must do what the
           // press does, so they are declared explicitly here.
@@ -200,10 +211,8 @@ export function ConnectionEnvironmentRow(props: {
           {diagnosis ? (
             <>
               <Text className="text-xs text-danger-foreground">{diagnosis.headline}</Text>
-              {connectionState.phase !== "offline" && connectionState.attempt > 0 ? (
-                <Text className="text-xs text-foreground-muted">
-                  {gt`Retrying · attempt ${{ attempt: connectionState.attempt }}`}
-                </Text>
+              {retryText ? (
+                <Text className="text-xs text-foreground-muted">{retryText}</Text>
               ) : null}
             </>
           ) : statusLabel ? (
@@ -230,7 +239,7 @@ export function ConnectionEnvironmentRow(props: {
               className="text-xs text-warning-foreground"
               numberOfLines={props.expanded ? undefined : 1}
             >
-              {`${freeze.title}. ${freeze.description}`}
+              {freezeText}
             </Text>
           ) : null}
         </Pressable>
@@ -336,14 +345,14 @@ export function ConnectionEnvironmentRow(props: {
                 </View>
               )}
               <IconButton
-                accessibilityLabel={gt`Reconnect environment`}
+                accessibilityLabel={gt`Reconnect ${{ environment: props.environment.environmentLabel }}`}
                 icon="arrow.clockwise"
                 variant="tonal"
                 disabled={!enabled}
                 onPress={() => props.onReconnect(props.environment.environmentId)}
               />
               <IconButton
-                accessibilityLabel={gt`Remove environment`}
+                accessibilityLabel={gt`Remove ${{ environment: props.environment.environmentLabel }}`}
                 icon="trash"
                 variant="danger"
                 onPress={() => props.onRemove(props.environment.environmentId)}
@@ -371,7 +380,7 @@ export function ConnectionEnvironmentRow(props: {
 
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={gt`Reconnect environment`}
+                accessibilityLabel={gt`Reconnect ${{ environment: props.environment.environmentLabel }}`}
                 accessibilityState={{ disabled: !enabled }}
                 className="h-11 w-11 android:h-12 android:w-12 items-center justify-center rounded-[14px] border border-input-border bg-input active:opacity-70 disabled:opacity-40"
                 disabled={!enabled}
@@ -387,7 +396,7 @@ export function ConnectionEnvironmentRow(props: {
 
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={gt`Remove environment`}
+                accessibilityLabel={gt`Remove ${{ environment: props.environment.environmentLabel }}`}
                 className="h-11 w-11 android:h-12 android:w-12 items-center justify-center rounded-[14px] border border-danger-border bg-danger active:opacity-70"
                 onPress={() => props.onRemove(props.environment.environmentId)}
               >

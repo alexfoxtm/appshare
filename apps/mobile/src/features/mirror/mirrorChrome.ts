@@ -8,6 +8,7 @@
 import { MIRROR_DOCKED_TOP_PAD } from "./mirrorCapsuleMetrics.ts";
 import { resolvedKeyboardTop } from "./mirrorInsets.ts";
 import { bookControlsSide, type MirrorHinge, type MirrorRect } from "./mirrorLayout.ts";
+import { deriveSharedTopBand } from "../../lib/reserved-regions.ts";
 import { deriveWindowSizeClass } from "../../lib/window-size-class";
 import type { DuoRailRegion } from "../../lib/duoRail.ts";
 
@@ -572,7 +573,21 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   }
 
   const iphone = device === "iphone";
-  const topBarHeight = android ? GALAXY_BAR_HEIGHT : 52;
+  // The Duo's status block covers one end of the top band: share that band,
+  // as Safari does, instead of drawing controls under system chrome. A frame
+  // from another host size (a fold page, a stale report) cannot place it.
+  const sharedBand = deriveSharedTopBand(
+    input.metrics !== null &&
+      input.metrics !== undefined &&
+      Math.abs(input.metrics.width - w) <= 0.5
+      ? input.metrics
+      : null,
+  );
+  const topBarHeight = sharedBand
+    ? Math.max(sharedBand.height, android ? GALAXY_BAR_HEIGHT : 52)
+    : android
+      ? GALAXY_BAR_HEIGHT
+      : 52;
   const round = android ? GALAXY_TARGET : 44;
   const edgeInset = android ? GALAXY_INSET : 16;
   // A compact-height window has no room for the resting corner band.
@@ -582,12 +597,24 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   // A windowed iPad keeps the system's window buttons clear on the leading
   // edge and a 12 pt trailing margin; full screen keeps the plain safe area.
   const windowedBar = device === "ipad" && input.windowed === true;
-  const bar = mirrorTopBarInsets({ windowed: windowedBar, safeArea: safe });
+  const bar = sharedBand
+    ? {
+        leading: Math.max(safe.left, sharedBand.left),
+        trailing: Math.max(safe.right, sharedBand.right),
+      }
+    : mirrorTopBarInsets({ windowed: windowedBar, safeArea: safe });
   const barWidth = Math.max(0, w - bar.leading - bar.trailing);
   // The iPhone bar sits 4 pt under the real safe top in both orientations:
   // landscape has no Dynamic Island to reserve for. The iPad keeps its 24 pt
-  // pill reservation; Android's bar starts at the safe top.
-  const topBarY = iphone ? safe.top + 4 : android ? safe.top : Math.max(safe.top, 24) + 4;
+  // pill reservation; Android's bar starts at the safe top. A shared band is
+  // drawn from its own top edge, beside the status block.
+  const topBarY = sharedBand
+    ? 0
+    : iphone
+      ? safe.top + 4
+      : android
+        ? safe.top
+        : Math.max(safe.top, 24) + 4;
   const topBar: MirrorRect = {
     x: bar.leading,
     y: topBarY,
