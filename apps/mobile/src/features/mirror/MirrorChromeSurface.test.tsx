@@ -964,7 +964,7 @@ test("the session microphone keeps one icon at any phone width and announces eac
 
     // Each Mac fallback is announced once, and a held notice is not repeated.
     const notices = [
-      ["needsTrust", "Allow microphone access on the Mac"],
+      ["needsTrust", "The Mac needs microphone permission"],
       ["denied", "Microphone access was denied"],
       ["stopped", "Phone microphone stopped"],
       ["replaced", "Another phone took the microphone"],

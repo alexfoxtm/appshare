@@ -375,6 +375,18 @@ describe("what the screen shows", () => {
     expect(link("closed")).toBe("closed");
   });
 
+  test("not-allowed sends nobody to a Mac setting that no longer exists", () => {
+    const shown = view(receive(createSendFilesModel(OWNER), event({ link: "not-allowed" })));
+    expect(shown.state).toBe("not-allowed");
+    expect(shown.sentence).toBe(
+      "Studio isn't accepting files from this device. Update AppShare on Studio, or pair it again.",
+    );
+    expect(shown.sentence).not.toContain("Settings → Devices");
+    expect(shown.sentence).not.toContain("Allow sending files");
+    expect(shown.detail).toBeNull();
+    expect(shown.buttons).toEqual([]);
+  });
+
   test("ready shows the Mac's folder and both pickers", () => {
     const shown = view(
       receive(createSendFilesModel(OWNER), event({ folder: "Downloads/AppShare" })),

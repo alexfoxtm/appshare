@@ -51,7 +51,7 @@ On a Galaxy in split screen, you can also drag files from My Files or Photos ont
 
 Sending stops when AppShare leaves the screen. Come back and tap **Send Remaining** to continue; files already sent stay on the Mac. A file that may already have arrived is marked unconfirmed, and only its own **Send Again** sends it a second time.
 
-Mirror, Terminal and Send files share one connection to the Mac, so close Mirror or end Terminal first if either is open. If the Mac is locked or doesn't allow sending files from this device, the screen says what to do.
+Mirror, Terminal and Send files share one connection to the Mac, so close Mirror or end Terminal first if either is open. If the Mac is locked, the screen says so. Otherwise, update AppShare on the Mac or pair this device with it again.
 
 ## Picture size and quality
 

@@ -497,9 +497,9 @@ function sentenceFor(
     case "not-allowed":
       return {
         sentence: m(
-          msg`On ${{ macName }}, open AppShare Settings → Devices and turn on “Allow sending files to this Mac”.`,
+          msg`${{ macName }} isn't accepting files from this device. Update AppShare on ${{ macName }}, or pair it again.`,
         ),
-        detail: m(msg`Already on? Check Sharing → Received Files.`),
+        detail: null,
       };
     case "locked":
       return {
