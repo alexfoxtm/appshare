@@ -61,9 +61,9 @@ The Mac now watches the focused UI element through Accessibility and sends every
 
 - `Tests/checks/text-input-focus`: the wire (kind 225, exact JSON keys, bounds, round trip), what
   takes text, the frame mapping, the message, and the debounce, with mutants.
-- `swift build -c release` (the Mac side) succeeds.
+- `swift build` (the Mac side) succeeds.
 - `Tests/checks/run-all.sh` for the affected checks: compatibility, pointer-control, lock-policy,
-  scoped-share, capture-geometry and text-input-focus pass.
+  scoped-share, capture-geometry, display-wake and text-input-focus pass.
 
 ## Untested for Noah
 
