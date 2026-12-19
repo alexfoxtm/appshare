@@ -6,6 +6,7 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import java.time.Duration
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -200,5 +201,26 @@ class TerminalCanvasViewTest {
   fun canvasIsClickableForAccessibility() {
     val view = TerminalCanvasView(RuntimeEnvironment.getApplication())
     assertTrue(view.isClickable)
+  }
+
+  // The hint reaches TalkBack through the node the platform builds for the
+  // view, so read it there rather than from the delegate that sets it.
+  private fun TerminalCanvasView.hintText(): CharSequence? =
+    createAccessibilityNodeInfo().hintText
+
+  @Test
+  fun nativeInputNamesTheGridAndExplainsTheKeyboard() {
+    val view = TerminalCanvasView(RuntimeEnvironment.getApplication())
+
+    // TalkBack hears one stop for the grid: the same name and hint VoiceOver
+    // gets on iOS, not the input surface's implementation name.
+    view.labelAsTerminalGrid()
+    assertEquals("Terminal", view.contentDescription)
+    assertEquals("Double-tap to show or hide the keyboard.", view.hintText()?.toString())
+
+    // Leaving the native terminal leaves nothing behind.
+    view.clearTerminalGridLabel()
+    assertNull(view.contentDescription)
+    assertNull(view.hintText())
   }
 }

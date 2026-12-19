@@ -18,6 +18,9 @@ import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
 import android.widget.OverScroller
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import com.facebook.react.common.assets.ReactFontManager
 import kotlin.math.ceil
 import kotlin.math.max
@@ -149,6 +152,33 @@ internal class TerminalCanvasView(context: Context) : View(context) {
    * Terminal) Copy is not offered and the clipboard is never written.
    */
   var copyEnabled: Boolean = true
+
+  /**
+   * The one TalkBack stop for the grid while the native terminal takes input,
+   * named and explained exactly as VoiceOver hears it on iOS. The hint needs
+   * an accessibility delegate because View has no hint setter.
+   */
+  fun labelAsTerminalGrid() {
+    contentDescription = "Terminal"
+    ViewCompat.setAccessibilityDelegate(
+      this,
+      object : AccessibilityDelegateCompat() {
+        override fun onInitializeAccessibilityNodeInfo(
+          host: View,
+          info: AccessibilityNodeInfoCompat
+        ) {
+          super.onInitializeAccessibilityNodeInfo(host, info)
+          info.hintText = "Double-tap to show or hide the keyboard."
+        }
+      },
+    )
+  }
+
+  /** Back to the ordinary canvas, leaving no label or hint behind. */
+  fun clearTerminalGridLabel() {
+    contentDescription = null
+    ViewCompat.setAccessibilityDelegate(this, null)
+  }
 
   private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
   private var selectionActive = false

@@ -337,7 +337,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     }
     container.addView(nativeInputView, FrameLayout.LayoutParams(1, 1))
     // One labeled action for the grid; the invisible editor is not a second stop.
-    terminalCanvas.contentDescription = "Terminal keyboard"
+    terminalCanvas.labelAsTerminalGrid()
     nativeInputView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     applyGrid()
   }
@@ -354,7 +354,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     nativeInputView.enabledForInput = false
     nativeInputView.clearComposition()
     container.removeView(nativeInputView)
-    terminalCanvas.contentDescription = null
+    terminalCanvas.clearTerminalGridLabel()
     terminalCanvas.copyEnabled = true
     if (inputView.parent == null) container.addView(inputView, FrameLayout.LayoutParams(1, 1))
   }
