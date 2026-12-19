@@ -8,7 +8,7 @@
 import { describe, expect, test } from "vite-plus/test";
 
 import { duoStatusPillFrame, resolveDuoRail, type DuoRailRegion } from "../../lib/duoRail.ts";
-import { deriveMirrorChrome, mirrorKeyRowClearance } from "./mirrorChrome.ts";
+import { deriveMirrorChrome, KEY_ROW_CONTROL_GAP, mirrorKeyRowClearance } from "./mirrorChrome.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
 
 const overlap = (a: MirrorRect, b: MirrorRect): boolean =>
@@ -172,7 +172,11 @@ describe("the Duo rail clears the status pill", () => {
     // the rail, so the old trailing pad is gone.
     expect(chrome.keysStrip!.x + chrome.keysStrip!.width).toBe(chrome.sideBar!.x);
     const clearance = mirrorKeyRowClearance({ strip: chrome.keysStrip, rail: chrome.sideBar });
-    expect(clearance).toEqual({ left: 0, right: 0 });
+    // The row ends at the rail's column: reserve the one visible gap.
+    expect(clearance).toEqual({ left: 0, right: KEY_ROW_CONTROL_GAP });
+    expect(chrome.keysStrip!.x + chrome.keysStrip!.width - clearance.right).toBeLessThanOrEqual(
+      chrome.sideBar!.x - KEY_ROW_CONTROL_GAP,
+    );
   });
 
   test("the key row starts at a leading rail in book posture", () => {
@@ -185,6 +189,10 @@ describe("the Duo rail clears the status pill", () => {
     // the first key is never under it and no leading pad is needed either.
     expect(chrome.keysStrip!.x).toBe(chrome.sideBar!.x + chrome.sideBar!.width);
     const clearance = mirrorKeyRowClearance({ strip: chrome.keysStrip, rail: chrome.sideBar });
-    expect(clearance).toEqual({ left: 0, right: 0 });
+    // The row starts at the rail's right edge: reserve the one visible gap.
+    expect(clearance).toEqual({ left: KEY_ROW_CONTROL_GAP, right: 0 });
+    expect(chrome.keysStrip!.x + clearance.left).toBeGreaterThanOrEqual(
+      chrome.sideBar!.x + chrome.sideBar!.width + KEY_ROW_CONTROL_GAP,
+    );
   });
 });

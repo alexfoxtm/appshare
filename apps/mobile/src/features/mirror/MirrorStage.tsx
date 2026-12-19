@@ -203,6 +203,12 @@ import {
 const MATCH_DISPLAY_ID = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
 /** One item of the system's vertical bar, for anchoring a card beside it. */
 const BAR_SLOT = 44;
+/**
+ * How long the picture stays deaf after an overlay, menu or rail control
+ * leaves: the tap that dismissed it must never also click the Mac window
+ * underneath. Short enough that the next deliberate touch is unaffected.
+ */
+export const MIRROR_POINTER_GUARD_MS = 180;
 
 /**
  * The device's Local Network answer, read from the existing native getter and
@@ -547,6 +553,27 @@ export function MirrorStage(props: {
   const leavingRef = useRef(false);
   /** One dropped file set at a time: a second drop during the leave is closed. */
   const dropInFlightRef = useRef(false);
+  /**
+   * A menu, sheet or rail control just left. Until the guard expires the
+   * picture refuses touches, so the dismissing tap cannot also reach the Mac.
+   */
+  const [pictureGuarded, setPictureGuarded] = useState(false);
+  const pointerGuardTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const holdPicturePointer = useCallback(() => {
+    setPictureGuarded(true);
+    if (pointerGuardTimer.current !== null) clearTimeout(pointerGuardTimer.current);
+    pointerGuardTimer.current = setTimeout(() => {
+      pointerGuardTimer.current = null;
+      setPictureGuarded(false);
+    }, MIRROR_POINTER_GUARD_MS);
+  }, []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer outside React must not outlive the stage
+  useEffect(
+    () => () => {
+      if (pointerGuardTimer.current !== null) clearTimeout(pointerGuardTimer.current);
+    },
+    [],
+  );
 
   /**
    * The opening loses authority without a person dismissal: a blur, AppState
@@ -559,7 +586,8 @@ export function MirrorStage(props: {
     openingRef.current = retire(current);
     pendingFocusRef.current = null;
     setPicker(null);
-  }, []);
+    holdPicturePointer();
+  }, [holdPicturePointer]);
 
   // One token per opening: the session's own retireRouteFocus bumps the
   // generation on the same events, so the opening must retire with it rather
@@ -1835,13 +1863,17 @@ export function MirrorStage(props: {
    * one can neither dismiss nor focus a newer one. Focus returns only after the card is gone, to
    * the same opening, while its connection and Display button still hold.
    */
-  const closePopover = useCallback((opening: PopoverOpening) => {
-    if (!isLiveOpening(openingRef.current, opening)) return;
-    const result = requestDismissal(opening);
-    openingRef.current = result.opening;
-    if (result.dismissal !== null) pendingFocusRef.current = result.dismissal;
-    setPicker(null);
-  }, []);
+  const closePopover = useCallback(
+    (opening: PopoverOpening) => {
+      if (!isLiveOpening(openingRef.current, opening)) return;
+      const result = requestDismissal(opening);
+      openingRef.current = result.opening;
+      if (result.dismissal !== null) pendingFocusRef.current = result.dismissal;
+      setPicker(null);
+      holdPicturePointer();
+    },
+    [holdPicturePointer],
+  );
 
   // The restore waits one frame: by then the overlay host has rendered the
   // removed entry, so focus never targets a card that is still present. Every
@@ -1971,6 +2003,7 @@ export function MirrorStage(props: {
    */
   const closeHelp = useCallback(() => {
     setHelpOpen(false);
+    holdPicturePointer();
     const origin = helpOriginRef.current;
     requestAnimationFrame(() => {
       const target = origin === "help" && helpButtonVisible ? helpRef : overflowRef;
@@ -1987,7 +2020,7 @@ export function MirrorStage(props: {
         // Best effort: no focus API, no trap.
       }
     });
-  }, [helpButtonVisible]);
+  }, [helpButtonVisible, holdPicturePointer]);
 
   /** Open Help and remember which control did it, for the focus restore. */
   const openHelp = (origin: "help" | "more") => {
@@ -2011,6 +2044,9 @@ export function MirrorStage(props: {
   }, [helpOpen, showChrome, isRouteActive, closeHelp]);
 
   const interact = () => {
+    // The reveal handle and the tucked rail's tap guard sit over the picture:
+    // the press that brings the controls back must not also click the Mac.
+    if (chromeTucked) holdPicturePointer();
     dispatchChrome({ event: { type: "interact" }, env: chromeEnvRef.current, now: Date.now() });
   };
 
@@ -2157,7 +2193,8 @@ export function MirrorStage(props: {
     openingRef.current = retired;
     pendingFocusRef.current = null;
     setPicker(null);
-  }, [unreachableOpening]);
+    holdPicturePointer();
+  }, [unreachableOpening, holdPicturePointer]);
   const toggleDisplay = makeToggle(() => openingRef.current, held);
   // Same condition as the opening guard, except that an open card can always be
   // closed from the button that opened it.
@@ -2400,7 +2437,7 @@ export function MirrorStage(props: {
             <MirrorTouchpad
               rect={flexTouchpad}
               forward={zoom.trackpadEvent}
-              disabled={dropdownOpen}
+              disabled={dropdownOpen || pictureGuarded}
             />
           ) : null}
 
@@ -2741,14 +2778,16 @@ export function MirrorStage(props: {
           >
             <MirrorRegion
               region="trackpad"
-              pointerEvents={dropdownOpen || waitingForWindow ? "none" : "box-none"}
+              pointerEvents={
+                dropdownOpen || waitingForWindow || pictureGuarded ? "none" : "box-none"
+              }
             >
               {/* oxlint-disable-next-line react/static-components -- getOptionalAppShareMirrorView returns the one native view, memoized for the stage's life */}
               <MirrorView
                 key={zoom.key}
                 ref={zoom.ref}
                 startAt="auto"
-                pointerEvents={dropdownOpen || waitingForWindow ? "none" : "auto"}
+                pointerEvents={dropdownOpen || waitingForWindow || pictureGuarded ? "none" : "auto"}
                 pinchEnabled
                 {...streamPreferences}
                 matchRequestSize={matchSize ?? undefined}
@@ -2835,6 +2874,18 @@ export function MirrorStage(props: {
             onExit={props.onClose}
           />
         )}
+        {pictureGuarded ? (
+          // The dismissed overlay's tap has already ended; this catches any
+          // second touch or delayed up that would otherwise click the Mac.
+          <View
+            testID="mirror-pointer-guard"
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            onStartShouldSetResponder={() => true}
+            onResponderRelease={() => {}}
+            style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
+          />
+        ) : null}
       </MirrorRegion>
 
       {(waitingForWindow || windowRestart !== null) &&

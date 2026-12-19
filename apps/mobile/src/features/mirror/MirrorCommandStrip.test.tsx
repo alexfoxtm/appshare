@@ -10,6 +10,11 @@ import { expect, test, vi } from "vite-plus/test";
 
 const clipboardRead = vi.hoisted(() => vi.fn<() => Promise<string>>());
 const appState = vi.hoisted(() => ({ listeners: new Set<(state: string) => void>() }));
+/** Press-feedback timings the key buttons start, and the platform's motion ask. */
+const pressMotion = vi.hoisted(() => ({
+  reduce: false,
+  timings: [] as { toValue: number; duration: number }[],
+}));
 /** The live ScrollView props, so a case can drive its layout and scroll events. */
 const scrollHandlers = vi.hoisted(() => ({
   props: {} as {
@@ -21,6 +26,30 @@ const scrollHandlers = vi.hoisted(() => ({
 }));
 vi.mock("expo-clipboard", () => ({ getStringAsync: () => clipboardRead() }));
 vi.mock("react-native", () => ({
+  Animated: {
+    createAnimatedComponent: <T,>(component: T) => component,
+    Value: class {
+      current: number;
+      constructor(initial: number) {
+        this.current = initial;
+      }
+      setValue(value: number) {
+        this.current = value;
+      }
+      stopAnimation() {}
+      interpolate() {
+        return {};
+      }
+    },
+    timing: (_value: unknown, config: { toValue: number; duration: number }) => ({
+      start: () => pressMotion.timings.push({ toValue: config.toValue, duration: config.duration }),
+    }),
+  },
+  Easing: { out: (easing: unknown) => easing, quad: "quad" },
+  AccessibilityInfo: {
+    isReduceMotionEnabled: async () => pressMotion.reduce,
+    addEventListener: () => ({ remove() {} }),
+  },
   AppState: {
     currentState: "active",
     addEventListener: (_type: string, listener: (state: string) => void) => {
@@ -159,6 +188,36 @@ const advance = async (ms: number) =>
   act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
+
+test("a key press shrinks over 140 ms and leaves at once under reduced motion", async () => {
+  pressMotion.reduce = false;
+  pressMotion.timings.length = 0;
+  const screen = setup();
+  try {
+    await screen.mount();
+    const command = screen.button("Command key");
+    await pressIn(command);
+    expect(pressMotion.timings).toEqual([{ toValue: 0.96, duration: 140 }]);
+    await release(command);
+    expect(pressMotion.timings[1]).toEqual({ toValue: 1, duration: 140 });
+  } finally {
+    await screen.dispose();
+  }
+  // Reduced motion keeps the instant tint only: no timing is ever started.
+  pressMotion.reduce = true;
+  pressMotion.timings.length = 0;
+  const still = setup();
+  try {
+    await still.mount();
+    const command = still.button("Command key");
+    await pressIn(command);
+    await release(command);
+    expect(pressMotion.timings).toEqual([]);
+  } finally {
+    await still.dispose();
+    pressMotion.reduce = false;
+  }
+});
 
 test("latches modifiers onto exactly one key and clears them", async () => {
   const onPress = vi.fn();
