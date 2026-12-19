@@ -1940,7 +1940,14 @@ export function MirrorStage(props: {
   // One reachability gate for every real Display action, not only the docked dock.
   // The vertical side bar owns its card: it never docks into the tabletop deck.
   const deckDocked = !controlsColumn && layout.capsule.mode === "docked";
-  const panelReachable = deckDocked ? isDeckPanelReachable(layout.deck) : popoverSlot !== null;
+  // Android's native sheet is not anchored to the bar or the deck, so it needs
+  // no slot: a fold, split, keyboard or deck cannot leave it nowhere to draw.
+  const panelReachable =
+    Platform.OS === "android"
+      ? true
+      : deckDocked
+        ? isDeckPanelReachable(layout.deck)
+        : popoverSlot !== null;
   // The exact reasons the opening guard below refuses: a pending window share
   // and a pane with no room for the card. The Display button reads the same
   // condition, so it is never announced enabled while a press can do nothing.
@@ -2778,12 +2785,16 @@ export function MirrorStage(props: {
 
         {pickerOpen && chromeInForeground && panelReachable && opening !== null ? (
           <>
-            <MirrorDismissLayer
-              testID="mirror-display-scrim"
-              onDismiss={() => {
-                if (opening !== null) closePopover(opening);
-              }}
-            />
+            {/* The Android sheet is its own modal: a scrim would only stack a
+                second dismissal layer under the platform's. */}
+            {Platform.OS === "android" ? null : (
+              <MirrorDismissLayer
+                testID="mirror-display-scrim"
+                onDismiss={() => {
+                  if (opening !== null) closePopover(opening);
+                }}
+              />
+            )}
             <MirrorDisplayPopover
               key={opening.id}
               picker={picker}

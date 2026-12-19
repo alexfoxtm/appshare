@@ -751,9 +751,21 @@ vi.mock("../../components/ui/OverlayPortal", () => ({
   OverlayPortal: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock("../../components/ui/Sheet", () => ({
-  Sheet: ({ children, onClose }: { children: ReactNode; onClose: () => void }) => {
+  Sheet: ({
+    children,
+    onClose,
+    title,
+  }: {
+    children: ReactNode;
+    onClose: () => void;
+    title?: string;
+  }) => {
     captured.dismiss(onClose);
-    return <section role="dialog">{children}</section>;
+    return (
+      <section role="dialog" aria-label={title}>
+        {children}
+      </section>
+    );
   },
 }));
 vi.mock("./useMirrorKeyboard", () => ({
@@ -970,9 +982,13 @@ async function openPopover(options: PopoverEnvironment = {}) {
       handler(actionName);
     });
   const dismissPicker = () =>
-    act(async () =>
-      container.querySelector<HTMLElement>('[data-testid="mirror-display-scrim"]')!.click(),
-    );
+    isAndroid
+      ? // The native sheet dismisses from its own presentation; the mock
+        // delivers that as the onClose it was rendered with.
+        act(async () => captured.dismiss.mock.lastCall![0]())
+      : act(async () =>
+          container.querySelector<HTMLElement>('[data-testid="mirror-display-scrim"]')!.click(),
+        );
   const openWindow = async () => {
     await press("More options");
     await press("Window");
@@ -1059,6 +1075,23 @@ const confirmLast = () =>
 
 const overlaps = (a: MirrorRect, b: MirrorRect) =>
   a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+/**
+ * A display row by its accessible name: the iOS card appends ", selected" to
+ * the active one, while Android's sheet keeps the plain name and marks the
+ * choice with the platform's checked state.
+ */
+const displayButton = (
+  ui: Awaited<ReturnType<typeof openPopover>>,
+  name: string,
+  selected = true,
+) => ui.button(isAndroid || !selected ? name : `${name}, selected`);
+
+/** Whether a display row reads as the active choice in its platform's surface. */
+const readsSelected = (button: HTMLElement | null) =>
+  isAndroid
+    ? button?.getAttribute("aria-checked") === "true"
+    : button?.getAttribute("aria-selected") === "true";
 
 /** Bring a mounted stage to a live picture and one viewport report. */
 async function showPicture(ui: Awaited<ReturnType<typeof openPopover>>, next: Viewport = viewport) {
@@ -1582,14 +1615,14 @@ it("keeps the accepted screen through overlapping taps and early catalog changes
   const picture = () => ui.container.querySelector('[role="img"]')?.getAttribute("aria-label");
   expect(ui.button("Open display options")?.getAttribute("aria-valuetext")).toBe("Studio");
   expect(picture()).toBe("Mac screen, Studio");
-  expect(ui.button("Studio, selected")?.getAttribute("aria-selected")).toBe("true");
+  expect(readsSelected(displayButton(ui, "Studio"))).toBe(true);
   expect(ui.container.textContent).toContain("Switching to 1. Desk…");
   expect(ui.button("Renamed")?.disabled).toBe(true);
   await act(async () => frame.resolve());
   expect(ui.button("Open display options")?.getAttribute("aria-valuetext")).toBe("1. Desk");
   expect(picture()).toBe("Mac screen, 1. Desk");
   await ui.press("Open display options");
-  expect(ui.button("Renamed, selected")?.getAttribute("aria-selected")).toBe("true");
+  expect(readsSelected(displayButton(ui, "Renamed"))).toBe(true);
   expect(ui.container.textContent).not.toContain("Switching to");
 });
 
@@ -1927,13 +1960,18 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
   expect(native.endRouteFocus).not.toHaveBeenCalled();
 
   // The hinge is real geometry: the Display card stays on its side of the
-  // crease instead of keeping the cover's full-window bounds.
+  // crease instead of keeping the cover's full-window bounds. Android's
+  // native sheet is not anchored at all, which is the point: it stays
+  // presented across the posture change.
   await ui.press("Open display options");
-  const card = ui.card()!;
-  const cardX = Number.parseFloat(card.style.left || "0");
-  const cardWidth = Number.parseFloat(card.style.width || "0");
-  expect(cardWidth).toBeGreaterThan(0);
-  expect(cardX + cardWidth).toBeLessThanOrEqual(crease.rect.x);
+  expect(ui.card()).not.toBeNull();
+  if (!isAndroid) {
+    const card = ui.card()!;
+    const cardX = Number.parseFloat(card.style.left || "0");
+    const cardWidth = Number.parseFloat(card.style.width || "0");
+    expect(cardWidth).toBeGreaterThan(0);
+    expect(cardX + cardWidth).toBeLessThanOrEqual(crease.rect.x);
+  }
   await ui.dismissPicker();
 
   // Native answers the resize with the new pane. The zoom press captured on
@@ -2297,11 +2335,11 @@ it("keeps the prior picture on rejection and admits a fresh selection", async ()
   await ui.press("2. Desk");
   expect(ui.card()!.textContent).toContain("The Mac is not offering a mirror right now.");
   expect(ui.container.textContent).not.toContain("raw");
-  expect(ui.button("Studio, selected")?.disabled).toBe(false);
+  expect(displayButton(ui, "Studio")?.disabled).toBe(false);
   await ui.press("1. Desk");
   expect(ui.card()).toBeNull();
   await ui.press("Open display options");
-  expect(ui.button("1. Desk, selected")?.disabled).toBe(false);
+  expect(displayButton(ui, "1. Desk")?.disabled).toBe(false);
 });
 
 it("shows the Mac's own note when it refused with one", async () => {
@@ -2317,7 +2355,7 @@ it("shows the Mac's own note when it refused with one", async () => {
   expect(ui.card()!.textContent).toContain(
     "The video encoder stopped. Choose Full Screen Mirror to try again.",
   );
-  expect(ui.button("Studio, selected")?.disabled).toBe(false);
+  expect(displayButton(ui, "Studio")?.disabled).toBe(false);
 });
 
 const requestWindow = "Choose a window";
@@ -3295,12 +3333,19 @@ it("keeps the Display card on its side of a book fold", async () => {
   // to one page of the fold.
   expect(controlsRect.width).toBe(328);
   expect(controlsRect.x).toBe(0);
-  // The card is the surface that still respects the fold: it stays inside the
-  // layout's chosen side, so the crease is never crossed.
-  const x = Number.parseFloat(card!.style.left || "0");
-  const width = Number.parseFloat(card!.style.width || "0");
-  expect(width).toBeGreaterThan(0);
-  expect(x + width <= 336).toBe(true);
+  // The iOS card is the surface that still respects the fold: it stays inside
+  // the layout's chosen side, so the crease is never crossed. Android's native
+  // sheet is a modal presentation, not a card placed on one side.
+  if (!isAndroid) {
+    const x = Number.parseFloat(card!.style.left || "0");
+    const width = Number.parseFloat(card!.style.width || "0");
+    expect(width).toBeGreaterThan(0);
+    expect(x + width <= 336).toBe(true);
+  } else {
+    // The native sheet has no side of the crease to keep: it presents the
+    // list (the Mac offers no displays here, so the default action shows).
+    expect(card!.textContent).toContain("Start screen mirror");
+  }
 });
 
 it("keeps the More sheet on one page of a Galaxy book fold", async () => {
@@ -3339,6 +3384,9 @@ it("keeps the More sheet on one page of a Galaxy book fold", async () => {
 });
 
 it("anchors the Display picker under the top bar, not the old rail origin", async () => {
+  // Android has no anchored picker: its list is a native sheet. This pins the
+  // iOS card's slot.
+  if (isAndroid) return;
   keyboard.visible = true;
   keyboard.height = 200;
   try {
@@ -3374,6 +3422,13 @@ it("draws the Display picker as an anchored menu, never a centered modal", async
   await using ui = await openPopover({ openDisplay: false });
   await ui.press("Open display options");
   const card = ui.card()!;
+  if (isAndroid) {
+    // The Galaxy gets T3's native sheet: the platform's own modal dialog,
+    // with no hand-anchored menu card left underneath it.
+    expect(card.getAttribute("role")).toBe("dialog");
+    expect(ui.container.querySelector('[role="menu"]')).toBeNull();
+    return;
+  }
   // A dropdown anchored under its trigger: menu semantics, no modal dialog.
   expect(card.getAttribute("role")).toBe("menu");
   expect(ui.container.querySelector('section[role="dialog"]')).toBeNull();
@@ -3385,13 +3440,13 @@ it("lists each Mac screen with a checkmark on the active one", async () => {
   await act(async () => ui.emit(screens));
   await ui.press("Studio");
   await act(async () => ui.share(sharing));
-  const active = ui.button("Studio, selected");
+  const active = displayButton(ui, "Studio");
   expect(active).not.toBeNull();
-  expect(active!.getAttribute("aria-selected")).toBe("true");
+  expect(readsSelected(active)).toBe(true);
   expect(active!.querySelector('[data-symbol="checkmark"]')).not.toBeNull();
   const inactive = ui.button("1. Desk");
   expect(inactive).not.toBeNull();
-  expect(inactive!.getAttribute("aria-selected")).toBe("false");
+  expect(readsSelected(inactive)).toBe(false);
   expect(inactive!.querySelector('[data-symbol="checkmark"]')).toBeNull();
 });
 
@@ -3399,14 +3454,14 @@ it("marks native's current display while sharing, never the remembered pick", as
   await using ui = await openPopover({ rememberedDisplayId: "a" });
   await act(async () => ui.emit(screens));
   // Before sharing, the remembered display is only a preselection.
-  expect(ui.button("Studio, selected")).not.toBeNull();
+  expect(readsSelected(displayButton(ui, "Studio"))).toBe(true);
   await act(async () => ui.share(sharing));
   await act(async () =>
     ui.emit({ ...screens, screen: { ...screens.screen, currentDisplayId: "b" } }),
   );
   // Native shares B: the remembered A must not stay marked as the active row.
-  expect(ui.button("1. Desk, selected")?.getAttribute("aria-selected")).toBe("true");
-  expect(ui.button("Studio, selected")).toBeNull();
+  expect(readsSelected(displayButton(ui, "1. Desk"))).toBe(true);
+  expect(readsSelected(displayButton(ui, "Studio"))).toBe(false);
 });
 
 it("preselects the remembered display without sharing on open", async () => {
@@ -3423,9 +3478,9 @@ it("preselects the remembered display without sharing on open", async () => {
       },
     }),
   );
-  expect(ui.button("Desk, selected")?.getAttribute("aria-selected")).toBe("true");
-  expect(ui.button("Desk, selected")?.textContent).toContain("Last used");
-  expect(ui.button("Studio, selected")).toBeNull();
+  expect(readsSelected(displayButton(ui, "Desk"))).toBe(true);
+  expect(displayButton(ui, "Desk")?.textContent).toContain("Last used");
+  expect(readsSelected(displayButton(ui, "Studio"))).toBe(false);
   // Preselection is paint only: opening the card shares nothing.
   expect(native.shareRoute).not.toHaveBeenCalled();
 });
@@ -3453,7 +3508,7 @@ it("keeps window choices and settings out of the iPhone display list", async () 
   const card = ui.card()!;
   expect(ui.button("Studio")).not.toBeNull();
   expect(ui.button("Close display options")).toBeNull();
-  expect(card.style.width).toBe("288px");
+  if (!isAndroid) expect(card.style.width).toBe("288px");
   for (const moved of ["Quality", "Keys", "Spaces", "Split at fold"]) {
     expect(card.textContent, moved).not.toContain(moved);
   }
@@ -3468,18 +3523,32 @@ it("dismisses the Display picker on an outside tap", async () => {
 
 it("dismisses the Display picker with the Back escape gesture", async () => {
   await using ui = await openPopover();
-  const card = ui.card()!;
-  await act(async () => {
-    card.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  });
+  if (isAndroid) {
+    // TalkBack's Back reaches the stage's hardware-Back listener (the native
+    // sheet dialog owns it first on a device).
+    await act(async () => {
+      captured.back.at(-1)!();
+    });
+  } else {
+    const card = ui.card()!;
+    await act(async () => {
+      card.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+  }
   expect(ui.card()).toBeNull();
 });
 
 it("keeps the bar buttons when no card or sheet can open", async () => {
-  // 200x200 is narrower than the card and sheet minimums.
-  await using ui = await openPopover({ window: { width: 200, height: 200 } });
+  // 200x200 is narrower than the anchored card's minimum.
+  await using ui = await openPopover({ openDisplay: false, window: { width: 200, height: 200 } });
   await ui.press("Open display options");
-  expect(ui.card()).toBeNull();
+  if (isAndroid) {
+    // The platform sheet needs no anchor slot, so it still presents.
+    expect(ui.card()).not.toBeNull();
+    await ui.dismissPicker();
+  } else {
+    expect(ui.card()).toBeNull();
+  }
   // The bar is persistent: the exit and the menu never disappear.
   expect(ui.button("Disconnect")).not.toBeNull();
   expect(ui.button("More options")).not.toBeNull();
@@ -3507,11 +3576,16 @@ it("keeps the bar reachable in a compact landscape pane with the IME up", async 
 });
 
 it("keeps Disconnect on the bar in a pane where no card can open", async () => {
-  // 200x200 is narrower than the card and sheet minimums: the bar still owns
+  // 200x200 is narrower than the anchored card's minimum: the bar still owns
   // the one exit, so the person is never stranded without a way out.
   await using ui = await openPopover({ window: { width: 200, height: 200 } });
   expect(ui.button("Disconnect")).not.toBeNull();
-  expect(ui.card()).toBeNull();
+  if (isAndroid) {
+    expect(ui.card()).not.toBeNull();
+    await ui.dismissPicker();
+  } else {
+    expect(ui.card()).toBeNull();
+  }
 });
 
 it("clamps a stale rail to the IME-safe rect instead of drawing the card under the keyboard", () => {
@@ -3619,20 +3693,23 @@ it("cuts the docked Display card above an input deck", async () => {
   });
   const card = ui.card();
   expect(card).not.toBeNull();
-  const cardRect = {
-    x: Number.parseFloat(card!.style.left || "0"),
-    y: Number.parseFloat(card!.style.top || "0"),
-    width: Number.parseFloat(card!.style.width || "0"),
-    height: Number.parseFloat(card!.style.maxHeight || "0"),
-  };
-  // The planned card starts at y696 with 292 of room; the deck cuts it to 104.
-  expect(cardRect).toEqual({ x: 120, y: 696, width: 288, height: 104 });
-  expect(overlaps(cardRect, inputDeck)).toBe(false);
+  if (!isAndroid) {
+    const cardRect = {
+      x: Number.parseFloat(card!.style.left || "0"),
+      y: Number.parseFloat(card!.style.top || "0"),
+      width: Number.parseFloat(card!.style.width || "0"),
+      height: Number.parseFloat(card!.style.maxHeight || "0"),
+    };
+    // The planned card starts at y696 with 292 of room; the deck cuts it to 104.
+    expect(cardRect).toEqual({ x: 120, y: 696, width: 288, height: 104 });
+    expect(overlaps(cardRect, inputDeck)).toBe(false);
+  }
 
-  // A deck over the card's head leaves nothing to open: the opening retires.
+  // A deck over the card's head leaves nothing to open: the anchored opening
+  // retires. The native sheet is not placed against the deck, so it stays.
   environment.inputDeck = { x: 0, y: 700, width: 800, height: 300 };
   await ui.rerender();
-  expect(ui.card()).toBeNull();
+  expect(ui.card() === null).toBe(!isAndroid);
 });
 
 it("keeps the Display card off a trackpad deck", async () => {
@@ -3671,9 +3748,14 @@ it("keeps the key strip and the Display card above the software keyboard", async
     const stripHeight = Number.parseFloat(strip!.style.height || "0");
     expect(stripY + stripHeight).toBeLessThanOrEqual(420 - 240);
     const card = ui.card()!;
-    expect(
-      Number.parseFloat(card.style.top) + Number.parseFloat(card.style.maxHeight),
-    ).toBeLessThanOrEqual(420 - 240);
+    expect(card).not.toBeNull();
+    // The anchored card ends above the IME; the native sheet is a dialog over
+    // the whole window and owns its own inset.
+    if (!isAndroid) {
+      expect(
+        Number.parseFloat(card.style.top) + Number.parseFloat(card.style.maxHeight),
+      ).toBeLessThanOrEqual(420 - 240);
+    }
   } finally {
     keyboard.visible = false;
     keyboard.height = 0;
@@ -4635,9 +4717,14 @@ it("closes the overflow on an outside tap one level at a time, swallowing it", a
 it("closes the Display picker and the help sheet on an outside tap", async () => {
   await using ui = await openPopover();
   expect(ui.card()).not.toBeNull();
-  await act(async () =>
-    ui.container.querySelector<HTMLElement>('[data-testid="mirror-display-scrim"]')!.click(),
-  );
+  if (isAndroid) {
+    // The native sheet dismisses from its own presentation, not a JS scrim.
+    await ui.dismissPicker();
+  } else {
+    await act(async () =>
+      ui.container.querySelector<HTMLElement>('[data-testid="mirror-display-scrim"]')!.click(),
+    );
+  }
   expect(ui.card()).toBeNull();
 
   await ui.press("Gestures and help");
@@ -5666,6 +5753,15 @@ it("announces Display disabled when the pane has no room for its card", async ()
   });
   const display = ui.button("Open display options");
   expect(display).not.toBeNull();
+  if (isAndroid) {
+    // The native sheet needs no anchor slot: the control stays enabled and
+    // the platform surface presents.
+    expect(display?.disabled).toBe(false);
+    await ui.press("Open display options");
+    expect(ui.card()).not.toBeNull();
+    await ui.dismissPicker();
+    return;
+  }
   expect(display?.disabled).toBe(true);
   expect(display?.getAttribute("aria-disabled")).toBe("true");
   await ui.press("Open display options");

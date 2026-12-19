@@ -312,7 +312,9 @@ vi.mock("../../components/ui/OverlayPortal", () => ({
   OverlayPortal: ({ children }: { children?: ReactNode }) => children,
 }));
 vi.mock("../../components/ui/Sheet", () => ({
-  Sheet: ({ children }: { children?: ReactNode }) => <section>{children}</section>,
+  Sheet: ({ children, title }: { children?: ReactNode; title?: string }) => (
+    <section aria-label={title}>{children}</section>
+  ),
 }));
 
 const stageProps = {
