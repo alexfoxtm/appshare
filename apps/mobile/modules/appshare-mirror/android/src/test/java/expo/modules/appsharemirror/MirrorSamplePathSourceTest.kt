@@ -269,6 +269,37 @@ class MirrorSamplePathSourceTest {
     assertTrue(metrics.contains("else if (redraw)"))
   }
 
+  /** A dropped file is opened natively inside the drop: JavaScript hears only its token. */
+  @Test
+  fun aDroppedFileCrossesOnlyItsTokenNeverItsUri() {
+    val view = source(androidView)
+    val drop = body(view, "private fun dropFiles(")
+    assertTrue(drop.contains("AndroidHomeFileSource.open(context, Uri.parse(uri))"))
+    assertTrue(drop.contains("onDropFiles(mapOf(\"token\" to token))"))
+    for (leak in listOf("\"uri\"", "\"uris\"", "\"path\"", "\"name\"", "\"names\"")) {
+      assertFalse("a drop must not hand JavaScript $leak", drop.contains(leak))
+    }
+  }
+
+  /**
+   * The drop's read grant belongs to the Activity, not to the view: a
+   * cross-app drag is readable only after it is requested, and a file drag
+   * that opens nothing must say so instead of looking dropped on the floor.
+   */
+  @Test
+  fun aDropKeepsItsGrantBeforeOpeningAndReportsAnEmptyOpen() {
+    val view = source(androidView)
+    val drop = body(view, "private fun dropFiles(")
+    val grant = drop.indexOf("requestDragAndDropPermissions(event)")
+    val open = drop.indexOf("AndroidHomeFileSource.open(")
+    assertTrue("the drop must request the URI grant", grant >= 0)
+    assertTrue("the grant must be requested before any open", open > grant)
+    assertTrue(
+      "a file drag that opens nothing must report it",
+      drop.contains("onDropFiles(mapOf(\"failed\" to true))"),
+    )
+  }
+
   /**
    * The app switcher never keeps a Mac picture: both native Mac surfaces hold
    * one shared Recents protection, and Android 13+ hides only the Recents

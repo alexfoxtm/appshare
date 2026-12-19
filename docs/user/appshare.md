@@ -45,6 +45,8 @@ Press and hold a saved Mac, then choose **Send files…**. A screen reader finds
 
 You can send photos and files, up to 50 at a time. Files land in the folder set under **Received Files** in the Mac's AppShare settings: **Downloads/AppShare** unless you chose another one. The Mac marks them as downloads.
 
+On a Galaxy in split screen, you can also drag files from My Files or Photos onto the Mirror: they open in Send Files and start sending. Dragged text is ignored.
+
 Sending stops when AppShare leaves the screen. Come back and tap **Send Remaining** to continue; files already sent stay on the Mac. A file that may already have arrived is marked unconfirmed, and only its own **Send Again** sends it a second time.
 
 Mirror, Terminal and Send files share one connection to the Mac, so close Mirror or end Terminal first if either is open. If the Mac is locked or doesn't allow sending files from this device, the screen says what to do.
