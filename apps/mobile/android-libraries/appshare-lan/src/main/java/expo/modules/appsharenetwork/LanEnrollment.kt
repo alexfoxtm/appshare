@@ -52,6 +52,7 @@ class LanEnrollment(context: Context) : AutoCloseable {
       override fun currentOwners() = emptyList<LanOwner>()
       override fun refreshOwners() = Unit
     }, wifiOnly = true, enrolling = true,
+    hostRoute = { EmulatorHostRoute.read(application) },
   )
 
   fun start() = browser.start { localNetworkAccess(application) == "denied" }
