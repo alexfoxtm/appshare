@@ -4982,6 +4982,25 @@ it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async (
   }
 });
 
+it("offers Keys in More on a live control grant, reading Off then On as it toggles the strip", async () => {
+  await using ui = await openPopover();
+  await startSharedControl(ui);
+  await ui.press("More options");
+  const keys = () => ui.button("Keys")!;
+  expect(keys()).not.toBeNull();
+  expect(keys().getAttribute("aria-valuetext")).toBe("Off");
+  expect(keys().getAttribute("aria-checked")).toBe("false");
+  await ui.press("Keys");
+  expect(ui.container.querySelector('[aria-label="Key row"]')).not.toBeNull();
+  // The menu row and the strip draw the same accepted state.
+  expect(keys().getAttribute("aria-valuetext")).toBe("On");
+  expect(keys().getAttribute("aria-checked")).toBe("true");
+  await ui.press("Keys");
+  expect(ui.container.querySelector('[aria-label="Key row"]')).toBeNull();
+  expect(keys().getAttribute("aria-valuetext")).toBe("Off");
+  expect(keys().getAttribute("aria-checked")).toBe("false");
+});
+
 /**
  * The stage's teardown ledger: every native listener detached, every Back
  * handler removed, the route-inactive subscription released and the delayed

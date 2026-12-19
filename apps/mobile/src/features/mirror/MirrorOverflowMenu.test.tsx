@@ -186,6 +186,65 @@ it("reads Keys On while the keyboard is up", async () => {
   }
 });
 
+const keysStates: ReadonlyArray<{
+  readonly name: string;
+  readonly keys: Omit<NonNullable<MirrorMenuProps["keys"]>, "onToggle"> | null;
+  readonly shown: boolean;
+  readonly description?: "On" | "Off";
+  readonly checked?: boolean;
+}> = [
+  { name: "no key control at all", keys: null, shown: false },
+  { name: "an unavailable key control", keys: { open: false, available: false }, shown: false },
+  {
+    name: "an unavailable key control marked open",
+    keys: { open: true, available: false },
+    shown: false,
+  },
+  {
+    name: "an available closed key control",
+    keys: { open: false, available: true },
+    shown: true,
+    description: "Off",
+    checked: false,
+  },
+  {
+    name: "an available open key control",
+    keys: { open: true, available: true },
+    shown: true,
+    description: "On",
+    checked: true,
+  },
+];
+
+it.each(keysStates)(
+  "$name: the Keys row follows availability and toggles",
+  async ({ keys, shown, description, checked }) => {
+    const ui = setup();
+    const onToggle = vi.fn();
+    try {
+      const menu = await ui.render(
+        fullProps({ keys: keys === null ? null : { ...keys, onToggle } }),
+      );
+      const row = menu.find("keys");
+      if (!shown) {
+        // No key control: no row at all, never a disabled "Unavailable" row.
+        expect(row).toBeUndefined();
+        expect(menu.keys()).not.toContain("keys");
+        return;
+      }
+      expect(row).toBeDefined();
+      expect(row!.label).toBe("Keys");
+      expect(row!.description).toBe(description);
+      expect(row!.checked).toBe(checked);
+      expect(row!.disabled).not.toBe(true);
+      act(() => row!.onPress!());
+      expect(onToggle).toHaveBeenCalledOnce();
+    } finally {
+      await ui.dispose();
+    }
+  },
+);
+
 it("keeps optional entry points away when their page would be empty", async () => {
   const ui = setup();
   try {
