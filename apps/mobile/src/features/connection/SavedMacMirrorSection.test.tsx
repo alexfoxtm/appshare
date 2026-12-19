@@ -6,7 +6,7 @@ import * as Cause from "effect/Cause";
 
 import { SavedMacMirrorSection } from "./SavedMacMirrorSection";
 import { clearMacBusy, markMacBusy } from "../mirror/macBusy";
-import { deviceFavoriteKey } from "./savedMacs";
+import { beginSavedMacIntent, deviceFavoriteKey, takeSavedMacIntent } from "./savedMacs";
 import { home } from "../../connection/homePairing";
 import { confirm } from "../../components/ui/Dialog";
 
@@ -484,6 +484,7 @@ afterEach(() => {
   harness.backHandlers = [];
   vi.mocked(home.forgetHomeMac).mockReset();
   vi.mocked(confirm).mockReset();
+  takeSavedMacIntent();
 });
 
 it("selects a Mac into a split detail at regular width instead of leaving the list", async () => {
@@ -516,6 +517,14 @@ it("keeps the card press navigating on a phone", async () => {
   expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
     selection: expect.objectContaining({ macId: studio.macId, intent: "screen" }),
   });
+});
+
+it("reveals the saved Mac a pairing error names", async () => {
+  harness.rows = [studio, mini];
+  beginSavedMacIntent({ kind: "show", macId: mini.macId, revision: mini.revision });
+  using _section = await setup({ layout: "grid" });
+  // The row opens its Forget panel, the same reveal a swipe gives.
+  expect(harness.translations).toContain(-80);
 });
 
 it("shows one instruction and Add Mac immediately below Saved Macs when nothing is saved", async () => {

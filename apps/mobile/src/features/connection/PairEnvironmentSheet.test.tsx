@@ -4,7 +4,9 @@ import { createRoot } from "react-dom/client";
 import { afterAll, afterEach, expect, it, vi } from "vite-plus/test";
 
 import { PairEnvironmentSheet } from "./PairEnvironmentSheet";
-import { home, type Copy } from "../../connection/homePairing";
+import { appSharePairingErrorText } from "./pairing";
+import { takeSavedMacIntent } from "./savedMacs";
+import { home, type Copy, type Row } from "../../connection/homePairing";
 
 const harness = vi.hoisted(() => ({
   platform: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
@@ -22,6 +24,14 @@ const harness = vi.hoisted(() => ({
   present: vi.fn(),
   cancel: vi.fn(),
   cancelNetwork: vi.fn(),
+  savedRows: [] as Array<{
+    macId: string;
+    name: string;
+    source: "wifi" | "network" | "legacy";
+    state: "saved" | "re-pair-required";
+    revision: string;
+  }>,
+  forget: vi.fn(),
   discovery: {
     listeners: [] as Array<(event: Record<string, unknown>) => void>,
     token: "",
@@ -59,6 +69,8 @@ const harness = vi.hoisted(() => ({
   }>,
 }));
 
+const dialog = vi.hoisted(() => ({ confirm: vi.fn(), alert: vi.fn() }));
+
 vi.hoisted(() => {
   // PairingAnchor looks up the Android view while its module is imported.
   vi.stubGlobal("expo", {
@@ -82,8 +94,8 @@ vi.mock("expo", async () => {
       localNetworkAccess: () => harness.access,
       presentHomePairing: harness.present,
       cancelHomePairing: harness.cancel,
-      listHomeMacs: vi.fn(),
-      forgetHomeMac: vi.fn(),
+      listHomeMacs: async () => ({ status: "ready", rows: harness.savedRows }),
+      forgetHomeMac: harness.forget,
       addListener: (_name: string, listener: (event: Record<string, unknown>) => void) => {
         harness.discovery.listeners.push(listener);
         return {
@@ -208,6 +220,8 @@ vi.mock("../../components/ui/AppText", async () => {
 });
 
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+
+vi.mock("../../components/ui/Dialog", () => dialog);
 
 vi.mock("../../components/ui/Button", async () => {
   const React = await import("react");
@@ -356,7 +370,11 @@ vi.mock("../../state/use-atom-command", () => ({
 
 function setup(
   onClose: () => void = () => {},
-  props: { readonly onDevicesMayHaveChanged?: () => void; readonly inline?: boolean } = {},
+  props: {
+    readonly onDevicesMayHaveChanged?: () => void;
+    readonly onShowSavedMac?: () => void;
+    readonly inline?: boolean;
+  } = {},
 ) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
@@ -370,6 +388,7 @@ function setup(
           onClose={onClose}
           onSaved={onSaved}
           onDevicesMayHaveChanged={props.onDevicesMayHaveChanged}
+          onShowSavedMac={props.onShowSavedMac}
         />,
       ),
     );
@@ -410,6 +429,11 @@ afterEach(() => {
   harness.present.mockReset();
   harness.cancel.mockReset();
   harness.cancelNetwork.mockReset();
+  harness.savedRows = [];
+  harness.forget.mockReset();
+  dialog.confirm.mockReset();
+  dialog.alert.mockReset();
+  takeSavedMacIntent();
   harness.discovery.listeners.length = 0;
   harness.discovery.token = "";
   harness.discovery.starts = 0;
@@ -833,6 +857,96 @@ networkTest(
     expect(sheet.text()).not.toContain("unconfirmed");
   },
 );
+
+networkTest("shows one wording for a saved or stale Mac on Find and Scan", async () => {
+  const { AppShareError } = await import("@t3tools/client-runtime/connection").then(
+    (module) => module.AppShareConnection,
+  );
+  const Cause = await import("effect/Cause");
+  harness.local = true;
+  harness.available = true;
+  harness.anchorTag = 42;
+  for (const code of ["duplicate", "re-pair-required"] as const) {
+    const label = code === "duplicate" ? "Show Saved Mac" : "Forget Old Pairing";
+    harness.present.mockResolvedValueOnce({ status: "failed", code });
+    const found = setup();
+    await found.press("Find nearby Macs");
+    expect(found.text()).toContain(appSharePairingErrorText(code)!);
+    expect(found.button(label)).not.toBeNull();
+    found[Symbol.dispose]();
+
+    harness.result = {
+      _tag: "Failure",
+      cause: Cause.fail(new AppShareError({ op: "scanAndPair", code, detail: "native text" })),
+    };
+    using scanned = setup();
+    await scanned.press("Scan to connect");
+    expect(scanned.text()).toContain(appSharePairingErrorText(code)!);
+    expect(scanned.button(label)).not.toBeNull();
+  }
+});
+
+networkTest("Show Saved Mac closes the sheet and selects the saved Mac", async () => {
+  harness.local = true;
+  harness.anchorTag = 42;
+  harness.savedRows = [
+    {
+      macId: "0123456789ABCDEF",
+      name: "Mac Studio",
+      source: "wifi",
+      state: "saved",
+      revision: "r1",
+    },
+  ];
+  harness.present.mockResolvedValueOnce({ status: "failed", code: "duplicate" });
+  const shown = vi.fn();
+  using sheet = setup(() => {}, { onShowSavedMac: shown });
+  await sheet.press("Find nearby Macs");
+  await sheet.press("Show Saved Mac");
+  expect(shown).toHaveBeenCalledOnce();
+  expect(takeSavedMacIntent()).toEqual({
+    kind: "show",
+    macId: "0123456789ABCDEF",
+    revision: "r1",
+  });
+  // The sheet retires itself; the native dismissal reports the close.
+  expect(sheet.open()).toBe(false);
+});
+
+networkTest("Forget Old Pairing confirms first, and cancelling keeps the pairing", async () => {
+  harness.local = true;
+  harness.anchorTag = 42;
+  const retired: Row = {
+    macId: "0123456789ABCDEF",
+    name: "Mac Studio",
+    source: "wifi",
+    state: "re-pair-required",
+    revision: "r1",
+  };
+  harness.savedRows = [retired];
+  harness.forget.mockResolvedValueOnce({ status: "forgotten" });
+  harness.present.mockResolvedValueOnce({ status: "failed", code: "re-pair-required" });
+  const changed = vi.fn();
+  using sheet = setup(() => {}, { onDevicesMayHaveChanged: changed });
+  await sheet.press("Find nearby Macs");
+  await sheet.press("Forget Old Pairing");
+  expect(dialog.confirm).toHaveBeenCalledOnce();
+  const cancelled = dialog.confirm.mock.calls[0]![0];
+  cancelled.onCancel?.();
+  expect(harness.forget).not.toHaveBeenCalled();
+  // The error and its Mac are still there to act on.
+  expect(sheet.text()).toContain(appSharePairingErrorText("re-pair-required")!);
+
+  await sheet.press("Forget Old Pairing");
+  const confirmed = dialog.confirm.mock.calls[1]![0];
+  await act(async () => {
+    await confirmed.onConfirm();
+  });
+  expect(harness.forget).toHaveBeenCalledWith(retired.macId, retired.revision);
+  expect(changed).toHaveBeenCalled();
+  // Forgetting the stale row returns the sheet to pairing.
+  expect(sheet.text()).not.toContain(appSharePairingErrorText("re-pair-required")!);
+});
 
 networkTest("does not let a stale completion dismiss a newer sheet", async () => {
   harness.available = true;

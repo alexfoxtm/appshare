@@ -390,18 +390,20 @@ export function ConnectionsRouteScreen({
       </View>
     </ConnectionScrollView>
   );
+  // The Mac is already saved: show it now, so it can be opened without
+  // leaving the screen or waiting for the sheet to close.
+  const showSavedMacs = () => {
+    refreshSavedMacs();
+    if (searchOpen) toggleSearch();
+    selectTab("devices");
+  };
   const pairingSheet =
     focused && pairingOpen ? (
       <PairEnvironmentSheet
         inline={systemBars}
-        onSaved={() => {
-          // The Mac is already saved: show it now, so it can be opened
-          // without leaving the screen or waiting for the sheet to close.
-          refreshSavedMacs();
-          if (searchOpen) toggleSearch();
-          selectTab("devices");
-        }}
+        onSaved={showSavedMacs}
         onDevicesMayHaveChanged={refreshSavedMacs}
+        onShowSavedMac={showSavedMacs}
         onClose={() => {
           setPairingOpen(false);
           refreshSavedMacs();
