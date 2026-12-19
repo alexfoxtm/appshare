@@ -85,6 +85,11 @@ final class MirrorSession {
     /// ("macLocked") or another user is on its console ("otherUserOnScreen").
     /// Nil when the list says neither. Never a guess from a missing list.
     var unavailable: String? = nil
+    /// Why a shared window's picture stopped moving: the Mac's own
+    /// word ("minimized", "otherSpace", "appHidden"), nil while it moves.
+    /// Absent from a Mac that never sends the wait, so the picture behaves
+    /// as before.
+    var windowWait: MirrorSharedWindowWait.Reason? = nil
   }
 
   var connection: Connection = .idle {
@@ -255,6 +260,10 @@ final class MirrorSession {
   private var keyframeFlush: DispatchWorkItem?
   private var keyframeFlushAt: UInt64?
   private var windowFocus: MirrorRouteFocus?
+  /// The Mac's last word on why the shared window's picture waits.
+  /// Kept beside the published sources so every rebuild carries it, and
+  /// cleared when the picture moves, the wait ends or the link closes.
+  private var windowWait: MirrorSharedWindowWait.Reason?
   private var pictureSequence: UInt64?
   /// The registration whose surface last accepted a frame. Session-wide
   /// sequence numbers survive a rehost; this does not, so a freshly attached
@@ -895,6 +904,7 @@ final class MirrorSession {
     pictureSequence = nil
     picturePresentation = nil
     committedViewport = nil
+    windowWait = nil
     share = ended ?? .none
     sources = Sources()
     settleShare(error)
@@ -1187,6 +1197,10 @@ final class MirrorSession {
       receiveCursorShape(inbound.payload)
       return
     }
+    if inbound.kind == .sharedWindowWait {
+      receiveSharedWindowWait(inbound.payload)
+      return
+    }
     guard inbound.kind == .windowList else { return }
     let list = try? JSONDecoder().decode(MirrorWindowList.self, from: inbound.payload)
     // The deadline also fences a late offer queued ahead of the timeout on MainActor.
@@ -1283,6 +1297,19 @@ final class MirrorSession {
     applyControlHostState(owner: inbound.owner)
     guard isCurrent(owner: inbound.owner) else { return }
     publishSources()
+  }
+
+  /// Kind 225: the shared window's picture stopped moving for a named reason,
+  /// or is back (`{}`, the host's nil reason). Only the exact window share can
+  /// wait; a malformed body or a reason this build does not know is ignored,
+  /// so the last word stands instead of clearing on a guess.
+  private func receiveSharedWindowWait(_ payload: Data) {
+    guard let message = try? JSONDecoder().decode(MirrorSharedWindowWait.self, from: payload),
+      message.reason != windowWait
+    else { return }
+    windowWait = message.reason
+    // Publish at once: the list may be quiet for the whole wait.
+    sources.windowWait = message.reason
   }
 
   /// Kind 16: the Mac's settings, or its answer to this device's change
@@ -1484,7 +1511,8 @@ final class MirrorSession {
       spaces: spaces.offer, canSelectSpaces: spaces.canSelect, spacesOwnership: spaces.ownership,
       switchingSpace: spaces.switchingSpace,
       hostVersion: windowList.hostVersion,
-      deniedPermission: reservedGeneration == windowList.viewerModes?.generation ? nil : windowList.viewerModes?.deniedPermission)
+      deniedPermission: reservedGeneration == windowList.viewerModes?.generation ? nil : windowList.viewerModes?.deniedPermission,
+      windowWait: windowWait)
   }
 
   /// Bind the Spaces state to one attachment and the Mac's current offer.
@@ -1515,6 +1543,7 @@ final class MirrorSession {
     var next = Sources()
     next.hostVersion = list.hostVersion
     next.deniedPermission = list.viewerModes?.deniedPermission
+    next.windowWait = windowWait
     if next.deniedPermission == nil, let pending = pendingShare, pending.sent, pending.grant == nil, !pending.choiceSent,
       pending.request.singleWindow == 2,
       let single = list.viewerModes?.singleWindow, single.phase == .pending,
@@ -2308,6 +2337,7 @@ final class MirrorSession {
       deadline: deadline, continuation: continuation, timeout: timeout, focus: focus,
       isAppActive: isAppActive)
     retireAudio()
+    windowWait = nil
     if window { sources = Sources() }
     else {
       sources.deniedPermission = nil
@@ -2600,6 +2630,12 @@ final class MirrorSession {
     guard pictureGrant(owner: grant.owner) == grant,
       size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0
     else { return false }
+    // A frame is the picture moving again: the wait and its note end here even
+    // if the Mac's own "back" message never arrived.
+    if windowWait != nil {
+      windowWait = nil
+      sources.windowWait = nil
+    }
     // This registration's surface has now shown a frame of this picture.
     let previousPresentation = picturePresentation
     // An ACK proves the picture was presented, not that control can be

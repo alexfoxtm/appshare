@@ -77,6 +77,7 @@ export type MirrorProblemKind =
   | "engineStopped"
   | "macBusy"
   | "macUnreachable"
+  | "windowWaiting"
   | "windowNotOffered"
   | "controlNotGranted";
 
@@ -407,6 +408,28 @@ function windowProblem(input: MirrorProblemInput, state: WindowListState): Mirro
   };
 }
 
+/**
+ * The shared window's own wait, or null: the Mac said why its picture
+ * stopped moving and the share that wait belongs to is still live. A wait
+ * left behind by a finished share never speaks for the next one.
+ */
+function windowWaitProblem(input: MirrorProblemInput): MirrorProblem | null {
+  const wait = input.sources?.window.wait;
+  const share = input.share;
+  if (wait === undefined || share?.phase !== "sharing" || share.target !== "window") return null;
+  return {
+    kind: "windowWaiting",
+    title:
+      wait === "minimized"
+        ? m(msg("The window is minimized on the Mac."))
+        : wait === "otherSpace"
+          ? m(msg("The window is on another Space on the Mac."))
+          : m(msg`${{ app: share.app }} is hidden on the Mac.`),
+    detail: m(msg("Bring the window back on the Mac to keep mirroring.")),
+    steps: [],
+  };
+}
+
 function isControlBlocked(input: MirrorProblemInput): boolean {
   if (input.share?.phase !== "sharing") return false;
   if (input.control === "pending" || input.control === "requesting") return true;
@@ -467,6 +490,9 @@ export function classifyMirrorProblem(input: MirrorProblemInput): MirrorProblem 
   ) {
     return unreachableProblem(input, closed);
   }
+
+  const windowWait = windowWaitProblem(input);
+  if (windowWait !== null) return windowWait;
 
   const windowState = windowListProblemState(input);
   if (windowState !== null) return windowProblem(input, windowState);

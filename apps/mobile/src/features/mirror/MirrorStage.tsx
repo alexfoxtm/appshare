@@ -1699,6 +1699,11 @@ export function MirrorStage(props: {
           windowIntent: props.intent === "window",
         });
 
+  // The shared window's wait is why the frozen picture stopped moving. It
+  // rides the existing update note, and the Mac's back message or the next
+  // frame clears it.
+  const windowWaitNote = problem?.kind === "windowWaiting" ? problem.title : null;
+
   // Latest session for the removal guard below (the guard must not go stale).
   const sessionRef = useRef(session);
   const macNameRef = useRef(macName);
@@ -2085,6 +2090,7 @@ export function MirrorStage(props: {
       notice === null && (!livePictureInForeground || actionLine === spentError)
         ? null
         : actionLine,
+    wait: livePictureInForeground ? windowWaitNote : null,
     pending: livePictureInForeground ? pendingStatus : null,
     control: livePictureInForeground ? controlLine : null,
     slow: livePictureInForeground && session.slowLink && session.share?.phase === "sharing",

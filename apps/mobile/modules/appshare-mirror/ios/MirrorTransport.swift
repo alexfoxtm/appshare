@@ -30,6 +30,8 @@ enum MirrorWireKind: Int {
   case cursorKind = 50
   case scopedAudio = 204
   case mirrorAudio = 223
+  /// In: why a shared window's picture waits, or that it is back.
+  case sharedWindowWait = 225
   case nextDisplay = 47 // out: move the Desktop to the next display
   case keyframeRequest = 44 // out: this picture was interrupted, send a keyframe
   case windowPicker = 202 // out: ask for / choose from the window list
@@ -86,6 +88,20 @@ struct MirrorCursorShape: Equatable {
 /// and a Mac from before it is taken as standard.
 struct MirrorCursorKind: Decodable, Equatable {
   var standard: Bool?
+}
+
+/// Kind 225 `SharedWindowWait`: why a shared window's picture waits,
+/// or that it is back. The host encodes a nil reason as `{}`. An unknown
+/// reason or a malformed body is no message at all, so the last word stands
+/// instead of being read as "back".
+struct MirrorSharedWindowWait: Decodable, Equatable {
+  enum Reason: String, Decodable, Equatable {
+    case minimized
+    case otherSpace
+    case appHidden
+  }
+
+  let reason: Reason?
 }
 
 /// Ordinary screen catalogs tolerate new keys. The negotiated window
