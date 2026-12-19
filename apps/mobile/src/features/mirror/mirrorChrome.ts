@@ -317,6 +317,22 @@ export function mirrorTopBarInsets(input: {
     : { leading: input.safeArea.left, trailing: input.safeArea.right };
 }
 
+/**
+ * Whether the app window is smaller than the screen under it in either
+ * orientation, within a dp of rounding: iPadOS Slide Over, Split View and
+ * Stage Manager. Only iPadOS asks; an iPhone or Android window lays out from
+ * its own window size, never the screen's.
+ */
+export function windowIsSmallerThanScreen(
+  window: { readonly width: number; readonly height: number },
+  screen: { readonly width: number; readonly height: number },
+): boolean {
+  return (
+    Math.min(window.width, window.height) < Math.min(screen.width, screen.height) - 1 ||
+    Math.max(window.width, window.height) < Math.max(screen.width, screen.height) - 1
+  );
+}
+
 export type MirrorTopBarFit = {
   readonly nameRoom: number;
   readonly nameVisible: boolean;

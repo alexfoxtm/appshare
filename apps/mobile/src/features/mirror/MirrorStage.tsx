@@ -109,6 +109,7 @@ import {
   matchRequestSize,
   mirrorCompactWindow,
   restingChromeInput,
+  windowIsSmallerThanScreen,
   type MirrorChromeInput,
 } from "./mirrorChrome.ts";
 import {
@@ -491,14 +492,12 @@ export function MirrorStage(props: {
   // The hinge and the window's traits pick the grammar, never iPad versus iPhone.
   const duoPhone = Platform.OS === "ios" && metrics?.hasHinge === true;
   // A window smaller than its screen (Slide Over, Split View, Stage Manager)
-  // shares the top edge with the system's window buttons; full screen owns
-  // the safe area.
-  const screenSize = Dimensions.get("screen");
+  // shares the top edge with the system's window buttons. Only iPadOS compares
+  // window to screen; Android lays out from useWindowDimensions alone.
   const windowed =
     Platform.OS === "ios" &&
     !duoPhone &&
-    (Math.min(width, height) < Math.min(screenSize.width, screenSize.height) - 1 ||
-      Math.max(width, height) < Math.max(screenSize.width, screenSize.height) - 1);
+    windowIsSmallerThanScreen({ width, height }, Dimensions.get("screen"));
   /** The phone's top bar: a full-screen window compact in either axis. */
   const iphone =
     Platform.OS === "ios" &&
