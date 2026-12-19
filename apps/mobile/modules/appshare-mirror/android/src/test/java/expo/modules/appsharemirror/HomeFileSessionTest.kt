@@ -19,6 +19,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -142,6 +143,28 @@ class HomeFileSessionTest {
       assertEquals(200_000 - 196_608, peer.readChunk().size)
       peer.send(receipt(offer.id))
       h.events.await { event -> event.items.single().state == HomeFileState.SENT }
+      h.session.close()
+    }
+  }
+
+  @Test
+  fun aReceiptReleasesThePickForTheNextBatch() = runBlocking {
+    Harness().use { h ->
+      val peer = h.open()
+      h.session.start()
+      peer.read()
+      peer.send(status())
+      h.events.await { it.link == HomeFileLink.READY }
+      val id = h.add(ByteArray(1000) { 3 })
+      h.session.send(listOf(id))
+      val offer = peer.readUpload()
+      peer.send(accept(offer.id, 65_536))
+      peer.readChunk()
+      peer.send(receipt(offer.id))
+      h.events.await { event -> event.items.single().state == HomeFileState.SENT }
+      // The sent row stays in the list, but its pick no longer takes a slot:
+      // the next batch must not be refused by the native cap.
+      assertNull("a sent pick still holds its slot", h.picks.entry(id))
       h.session.close()
     }
   }

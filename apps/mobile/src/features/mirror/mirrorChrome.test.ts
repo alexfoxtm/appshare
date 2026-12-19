@@ -19,6 +19,7 @@ import {
   mirrorTopBarFit,
   mirrorTopBarRow,
   restingChromeInput,
+  windowIsSmallerThanScreen,
   type MirrorChromeInput,
 } from "./mirrorChrome.ts";
 import type { MirrorHinge, MirrorRect } from "./mirrorLayout.ts";
@@ -1450,4 +1451,68 @@ test("the Galaxy corner band follows the Android height class", () => {
   // Compact height (< 480) has no room for the resting band; medium keeps it.
   expect(at(479).bottomBand.height).toBe(0);
   expect(at(480).bottomBand.height).toBe(56);
+});
+
+test("an iPad window is windowed only when it is smaller than its screen", () => {
+  const screen = { width: 802, height: 802 };
+  // Full screen, both orientations: the window is the screen.
+  expect(windowIsSmallerThanScreen(screen, screen)).toBe(false);
+  expect(windowIsSmallerThanScreen({ width: 802, height: 802 }, screen)).toBe(false);
+  // Split View halves and Stage Manager windows are smaller in one axis.
+  expect(windowIsSmallerThanScreen({ width: 401, height: 802 }, screen)).toBe(true);
+  expect(windowIsSmallerThanScreen({ width: 802, height: 401 }, screen)).toBe(true);
+  expect(windowIsSmallerThanScreen({ width: 600, height: 800 }, screen)).toBe(true);
+  expect(windowIsSmallerThanScreen({ width: 840, height: 700 }, screen)).toBe(true);
+  // A 1 pt rounding difference is still full screen.
+  expect(windowIsSmallerThanScreen({ width: 801, height: 802 }, screen)).toBe(false);
+});
+
+describe("Galaxy split-screen and freeform windows", () => {
+  const inside = (rect: MirrorRect, window: { width: number; height: number }): boolean =>
+    rect.x >= 0 &&
+    rect.y >= 0 &&
+    rect.width >= 0 &&
+    rect.height >= 0 &&
+    rect.x + rect.width <= window.width &&
+    rect.y + rect.height <= window.height;
+
+  test.each([
+    {
+      name: "split top half",
+      window: { width: 802, height: 401 },
+      safeArea: { top: 24, bottom: 0, left: 0, right: 0 },
+    },
+    {
+      name: "split bottom half",
+      window: { width: 802, height: 401 },
+      safeArea: { top: 0, bottom: 24, left: 0, right: 0 },
+    },
+    {
+      name: "split left half",
+      window: { width: 401, height: 802 },
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+    },
+    {
+      name: "split right half with the nav bar on the left",
+      window: { width: 401, height: 802 },
+      safeArea: { top: 24, bottom: 16, left: 24, right: 0 },
+    },
+    {
+      name: "freeform drag-size",
+      window: { width: 600, height: 800 },
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+    },
+  ])("$name keeps every control inside the window", ({ window, safeArea }) => {
+    for (const keyboardReservedHeight of [0, 300]) {
+      const chrome = deriveMirrorChrome(base({ window, safeArea, keyboardReservedHeight }));
+      const rects = [
+        chrome.topBar,
+        chrome.bottomBand,
+        chrome.keyboardButton,
+        chrome.keysStrip,
+        chrome.content,
+      ].filter((rect): rect is MirrorRect => rect !== null);
+      for (const rect of rects) expect(inside(rect, window)).toBe(true);
+    }
+  });
 });

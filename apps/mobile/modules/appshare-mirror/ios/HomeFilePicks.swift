@@ -448,6 +448,19 @@ final class HomeFilePickStore: @unchecked Sendable {
   }
 }
 
+/// One picker selection split against the room left under the 50-file cap.
+/// The document picker ignores its selection limit, so the excess is counted
+/// as refused and shown to the person, never dropped silently.
+struct HomeFilesPickFit: Equatable {
+  let accepted: Int
+  let trimmed: Int
+
+  static func of(count: Int, limit: Int) -> HomeFilesPickFit {
+    let accepted = min(max(0, count), max(0, limit))
+    return HomeFilesPickFit(accepted: accepted, trimmed: max(0, count - accepted))
+  }
+}
+
 /// The system pickers, presented by native code. Photos go through
 /// `PHPickerViewController`, which needs no photo-library permission; files
 /// through `UIDocumentPickerViewController`. Each selection is adopted into the
@@ -528,12 +541,14 @@ final class HomeFilesPicker: NSObject, PHPickerViewControllerDelegate, UIDocumen
   }
 
   /// A link or screen change orphans the picker: its results go nowhere, and
-  /// a read still waiting for a cloud file is cancelled.
+  /// a read still waiting for a cloud file is cancelled. Items the selection
+  /// promised but never settled count as refused, so the outcome is honest.
   func cancel() {
     guard let pending else { return }
     self.pending = nil
     for coordinator in pending.coordinators { coordinator.cancel() }
-    pending.completion(Outcome(added: pending.added, refused: pending.refused))
+    let unsettled = max(0, pending.expected - pending.added - pending.refused)
+    pending.completion(Outcome(added: pending.added, refused: pending.refused + unsettled))
   }
 
   /// The screen that owns the picker closed: cancel only its own.
@@ -578,10 +593,13 @@ final class HomeFilesPicker: NSObject, PHPickerViewControllerDelegate, UIDocumen
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
     guard let pending else { return }
-    // The list is capped at 50: anything past the remaining room is not copied.
-    let accepted = Array(urls.prefix(pending.limit))
+    // The list is capped at 50: the room left is the limit, and anything past
+    // it counts as refused so the screen can say why it did not appear.
+    let fit = HomeFilesPickFit.of(count: urls.count, limit: pending.limit)
+    let accepted = Array(urls.prefix(fit.accepted))
+    pending.refused += fit.trimmed
+    pending.expected = urls.count
     guard !accepted.isEmpty else { finish(pending); return }
-    pending.expected = accepted.count
     for url in accepted {
       // The provider URL is read while its security scope is held, and the
       // copy itself runs off the main thread inside a file coordination: a

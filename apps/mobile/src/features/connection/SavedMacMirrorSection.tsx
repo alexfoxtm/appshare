@@ -35,7 +35,6 @@ import { beginSend } from "../send-files/sendFilesSelection";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
-import { confirm } from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import {
   home,
@@ -44,8 +43,11 @@ import {
   type Snapshot,
 } from "../../connection/homePairing";
 import { canScanPairingCode } from "../../connection/pairing-command";
+import { m } from "../../i18n/messages";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { DeviceArtwork } from "./DeviceArtwork";
+import { confirmForgetSavedMac, forgetSavedMacResultText } from "./forgetSavedMac";
+import { rePairRequiredMessage } from "./pairing";
 import { QuickActionGlyph } from "./QuickActionGlyph";
 import { SavedMacActionsMenu, type SavedMacMenuAction } from "./SavedMacActionsMenu";
 import { SetupChecklistSection } from "./SetupChecklistSection";
@@ -59,6 +61,7 @@ import {
   SAVED_MACS_GRID_GAP,
   savedMacsCardWidth,
   savedMacsGridColumns,
+  takeSavedMacIntent,
 } from "./savedMacs";
 import type { SavedMacsLayout, SavedMacsPalette, SavedMacsTab } from "./savedMacs";
 import { deriveSetupChecklist } from "./setupChecklist";
@@ -447,7 +450,7 @@ function SavedMacRow(props: {
         : gt`Saved on this device`
     : props.row.source === "network"
       ? gt`Pair again to view.`
-      : gt`Forget the old pairing on this device before pairing again.`;
+      : m(rePairRequiredMessage);
   const networkNotice =
     props.row.source === "network" ? gt`Manage this Mac in AppShare Network.` : null;
   const unavailableNotice =
@@ -956,7 +959,7 @@ function SavedMacDetail(props: {
       : gt`Saved on this device`
     : props.row.source === "network"
       ? gt`Pair again to view.`
-      : gt`Forget the old pairing on this device before pairing again.`;
+      : m(rePairRequiredMessage);
   const networkNotice =
     props.row.source === "network" ? gt`Manage this Mac in AppShare Network.` : null;
   const unavailableNotice =
@@ -1569,6 +1572,22 @@ export function SavedMacMirrorSection({
     };
   }, [presentation, reveal]);
 
+  // A pairing error's Show Saved Mac hands the list one row to reveal. It runs
+  // after the presentation above has retired any earlier row, and a row that is
+  // no longer saved is dropped instead of opening a different Mac.
+  /* oxlint-disable react/exhaustive-effect-dependencies -- presentation already includes the snapshot; the guard only waits for its first ready read */
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the row the pairing error pointed at once the list it points at is committed
+  useLayoutEffect(() => {
+    if (snapshot?.status !== "ready") return;
+    const pending = takeSavedMacIntent();
+    if (pending === null) return;
+    const row = current.current.find(
+      (candidate) => candidate.macId === pending.macId && candidate.revision === pending.revision,
+    );
+    if (row) reveal(row);
+  }, [presentation, reveal]);
+  /* oxlint-enable react/exhaustive-effect-dependencies */
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- invalidate held presses immediately, even across batched focus changes
   useLayoutEffect(() => {
     const clear = () => {
@@ -1686,12 +1705,8 @@ export function SavedMacMirrorSection({
     reveal(null);
     const prompt = Symbol();
     confirming.current = prompt;
-    confirm({
-      title: gt`Forget on this device?`,
-      message:
-        label + "\n" + gt`To revoke access on your Mac, remove this device in Settings → Devices.`,
-      confirmText: gt`Forget`,
-      destructive: true,
+    confirmForgetSavedMac({
+      label,
       onCancel: () => {
         if (confirming.current === prompt) confirming.current = null;
       },
@@ -1732,13 +1747,7 @@ export function SavedMacMirrorSection({
         report(
           memoryLingered
             ? gt`Forgotten on this device, but its saved display, quality or Fit/Fill picks may linger.`
-            : result.status === "forgotten"
-              ? gt`Forgotten on this device.`
-              : result.status === "stale"
-                ? gt`This pairing changed. Check Saved Macs again.`
-                : result.status === "managed-elsewhere"
-                  ? gt`Manage this Mac in AppShare Network.`
-                  : gt`Removal wasn’t confirmed. Check Saved Macs before trying again.`,
+            : forgetSavedMacResultText(result.status),
         );
         refresh();
       },
