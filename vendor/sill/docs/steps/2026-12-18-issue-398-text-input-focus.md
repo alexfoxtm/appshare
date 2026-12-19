@@ -29,7 +29,8 @@ The Mac now watches the focused UI element through Accessibility and sends every
   no frame (never a second `false` in a row): a keyboard that opened automatically closes. A lock
   sends it too through the debouncer's stop, though the locked Mac's gate may hold it back (the
   device already has the locked window list); after the unlock the state is forced out again, so
-  a client converges either way.
+  a client converges either way. A stream that ends sends it as well, and the next stream's first
+  read is always sent: a closing false held by a gate cannot leave a client "editable".
 - `TextInputFocusDebouncer` (pure) coalesces a burst to at most one message per 100 ms, newest
   state winning, leading edge first so the keyboard opens at once; well inside the 300 ms the
   issue asks for.

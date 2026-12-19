@@ -4025,7 +4025,10 @@ package final class StreamCoordinator {
             switch active {
             case .window: server.broadcast(message, picture: .window)
             case .desktop: server.broadcast(message, picture: .display)
-            case .none: break
+            // A stream that just ended: the closing false still goes (the picture tag it would
+            // have had is not read for this kind), and the locked gate holds it while locked,
+            // as it does everything of the Mac's.
+            case .none: server.broadcast(message, picture: .window)
             }
         }
     }

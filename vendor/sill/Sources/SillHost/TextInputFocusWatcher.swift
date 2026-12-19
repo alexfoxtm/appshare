@@ -42,6 +42,9 @@ final class TextInputFocusWatcher {
                 Task { @MainActor in self?.refresh() }
             })
         }
+        // A stream may follow one whose closing false never crossed a gate: its first read is
+        // sent even when it is the same state, so a client is never left "editable".
+        debouncer.resend()
         refresh()
     }
 
