@@ -28,7 +28,7 @@ export const DraftComposerFileAttachmentSchema = Schema.Struct({
   name: Schema.String,
   mimeType: Schema.String,
   sizeBytes: Schema.Number,
-  fileUri: Schema.String,
+  fileUri: Schema.String.check(Schema.isNonEmpty()),
   source: Schema.optional(PastedTextAttachmentSource),
   uploadedAttachmentId: Schema.optional(Schema.String),
   uploadEnvironmentId: Schema.optional(EnvironmentId),
