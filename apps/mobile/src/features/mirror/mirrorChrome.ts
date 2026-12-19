@@ -1276,16 +1276,18 @@ export function mirrorKeyRowClearance(input: {
   return railCenter < stripCenter ? { left: inset, right: 0 } : { left: 0, right: inset };
 }
 
-/** The tucked rail's way back: one labelled glass button, never a bare glyph. */
-export const SHOW_CONTROLS_SIZE = { width: 168, height: 44 } as const;
+/** The tucked rail's way back: one small icon-only glass target, sized to the platform. */
+export const SHOW_CONTROLS_SIZE = { width: 44, height: 44 } as const;
+/** Android's touch target is 48 dp where iOS is 44 pt. */
+export const SHOW_CONTROLS_ANDROID_SIZE = 48;
 /** The breathing room between the handle and the pill or the hardware edge. */
 export const SHOW_CONTROLS_MARGIN = 8;
 
 /**
  * The tucked rail's reveal handle. It sits on the rail's edge and starts below
  * the status pill's lower edge, so it is never drawn over the system block.
- * The horizontal edge is the rail's own: a wide label grows inward from it,
- * and the window clamp keeps it whole on a narrow pane.
+ * The horizontal edge is the rail's own: the target hugs it, and the window
+ * clamp keeps it whole on a narrow pane.
  */
 export function deriveShowControlsFrame(input: {
   readonly window: { readonly width: number; readonly height: number };

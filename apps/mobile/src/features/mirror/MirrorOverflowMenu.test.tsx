@@ -9,6 +9,7 @@
 
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { Platform } from "react-native";
 import { expect, it, vi } from "vite-plus/test";
 
 import type { HostSettings } from "../../../modules/appshare-mirror/src/index.ts";
@@ -19,6 +20,17 @@ const menuCapture = vi.hoisted(() => ({
   props: null as null | {
     actions: { id?: string; title: string; subactions?: { id?: string; title: string }[] }[];
     onPressAction?: (event: { nativeEvent: { event: string } }) => void;
+  },
+}));
+
+/** The platform a render reports; the parity case flips it between renders. */
+const platform = vi.hoisted(() => ({ os: "ios" as "ios" | "android" }));
+
+vi.mock("react-native", () => ({
+  Platform: {
+    get OS() {
+      return platform.os;
+    },
   },
 }));
 
@@ -82,6 +94,7 @@ function fullProps(overrides: Partial<MirrorMenuProps> = {}): MirrorMenuProps {
       onStale: vi.fn(),
     },
     split: { value: true, onChange: vi.fn() },
+    hideControls: { onPress: vi.fn() },
     help: vi.fn(),
     ...overrides,
   };
@@ -168,6 +181,7 @@ it("lists every root row in one order, with its current state", async () => {
       "quality",
       "frame-rate",
       "resolution",
+      "hide-controls",
     ]);
     expect(menu.find("keys")?.checked).toBe(false);
     expect(menu.find("split")?.checked).toBe(true);
@@ -285,6 +299,7 @@ it("keeps optional entry points away when their page would be empty", async () =
         selectText: null,
         spaces: null,
         split: null,
+        hideControls: null,
         help: null,
         scaling: { ...fullProps().scaling, onReset: undefined },
       }),
@@ -654,6 +669,68 @@ it("keeps a disabled Select text row and drops the Frame rate a window share can
     expect(menu.find("frame-rate")).toBeUndefined();
   } finally {
     await ui.dispose();
+  }
+});
+
+it("offers Hide controls last and runs its own action", async () => {
+  const ui = setup();
+  const onHide = vi.fn();
+  try {
+    const menu = await ui.render(fullProps({ hideControls: { onPress: onHide } }));
+    expect(menu.keys().at(-1)).toBe("hide-controls");
+    expect(menu.find("hide-controls")?.label).toBe("Hide controls");
+    act(() => menu.find("hide-controls")!.onPress!());
+    expect(onHide).toHaveBeenCalledOnce();
+    // No row where there is no mounted picture to reveal again.
+    const off = await ui.render(fullProps({ hideControls: null }));
+    expect(off.find("hide-controls")).toBeUndefined();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+/** One line per row, nested, with everything a native menu draws. */
+function rowLines(rows: readonly DuoRailMenuAction[], depth = 0): string[] {
+  return rows.flatMap((row) => [
+    `${"  ".repeat(depth)}${row.key} | ${row.label} | ${row.description ?? ""} | ${String(row.checked ?? "")} | ${String(row.disabled ?? "")}`,
+    ...(row.actions === undefined ? [] : rowLines(row.actions, depth + 1)),
+  ]);
+}
+
+it("gives iOS and Android the same rows, labels and order", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  let captured: DuoRailMenuAction[] = [];
+  const props = fullProps({
+    onOpenWindow: vi.fn(),
+    gatherOnMatch: { value: false, onChange: vi.fn() },
+    resolution: { value: 1920, onChange: vi.fn() },
+    audio: {
+      state: { revision: "audio-1", sound: "on", mic: "off" },
+      onChange: vi.fn(),
+    },
+    sendFiles: { onPress: vi.fn() },
+  });
+  function Probe() {
+    captured = useMirrorMenuActions(props);
+    return <span>{Platform.OS}</span>;
+  }
+  const renderFor = async (os: "ios" | "android") => {
+    platform.os = os;
+    await act(async () => root.render(<Probe />));
+    // The render really reports the platform it was asked for.
+    expect(container.textContent).toBe(os);
+    return rowLines(captured);
+  };
+  try {
+    const ios = await renderFor("ios");
+    const android = await renderFor("android");
+    expect(android).toEqual(ios);
+  } finally {
+    await act(async () => root.unmount());
+    platform.os = "ios";
+    vi.unstubAllGlobals();
   }
 });
 
