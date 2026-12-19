@@ -211,9 +211,26 @@ it("shows a failed subfolder's error, and Try Again reloads that folder", async 
     expect(ui.text()).toContain("Couldn't open this folder");
     expect(ui.text()).toContain("Permission denied");
 
+    onLoadDirectory.mockClear();
     await ui.press("Try Again");
 
-    expect(onLoadDirectory).toHaveBeenLastCalledWith("docs/nested", true);
+    expect(onLoadDirectory).toHaveBeenCalledOnce();
+    expect(onLoadDirectory).toHaveBeenCalledWith("docs/nested", true);
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("keeps a failed folder's error hidden while the folder is collapsed", async () => {
+  const ui = setup();
+  try {
+    await ui.render({
+      entries: [{ path: "docs", kind: "directory" }],
+      directoryErrors: new Map([["docs", "Permission denied"]]),
+    });
+    expect(ui.text()).toContain("docs");
+    expect(ui.text()).not.toContain("Couldn't open this folder");
+    expect(ui.text()).not.toContain("Permission denied");
   } finally {
     await ui.dispose();
   }
