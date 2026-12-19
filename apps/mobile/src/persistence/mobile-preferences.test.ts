@@ -11,6 +11,7 @@ import {
   MobilePreferencesStore,
   rememberMirrorDisplay,
   rememberMirrorQuality,
+  rememberMirrorZoomMode,
 } from "./mobile-preferences";
 import { MobileSecureStorage, MobileSecureStorageError } from "./mobile-secure-storage";
 
@@ -168,6 +169,13 @@ it.effect("sanitizes the remembered display map on load", () => {
         "mac-c": "",
         "mac-d": "d4",
       },
+      mirrorZoomModeByMac: {
+        "mac-a": "fill",
+        "mac-b": "cover",
+        "": "fit",
+        "mac-c": 1,
+        "mac-d": "fit",
+      },
       themeMode: "dark",
     }),
     updatedAt: 1,
@@ -184,8 +192,27 @@ it.effect("sanitizes the remembered display map on load", () => {
     expect(yield* store.load).toEqual({
       themeMode: "dark",
       mirrorLastDisplayByMac: { "mac-a": "d1", "mac-d": "d4" },
+      mirrorZoomModeByMac: { "mac-a": "fill", "mac-d": "fit" },
     });
   }).pipe(Effect.provide(layer), Effect.provide([database, secure]));
+});
+
+it("remembers one Mac's Fit or Fill and keeps the others", () => {
+  expect(rememberMirrorZoomMode({}, "mac-a", "fill")).toEqual({
+    mirrorZoomModeByMac: { "mac-a": "fill" },
+  });
+  // The same pick twice saves nothing.
+  expect(
+    rememberMirrorZoomMode({ mirrorZoomModeByMac: { "mac-a": "fill" } }, "mac-a", "fill"),
+  ).toEqual({});
+  expect(
+    rememberMirrorZoomMode({ mirrorZoomModeByMac: { "mac-a": "fill" } }, "mac-a", "fit"),
+  ).toEqual({ mirrorZoomModeByMac: { "mac-a": "fit" } });
+  expect(
+    rememberMirrorZoomMode({ mirrorZoomModeByMac: { "mac-a": "fill" } }, "mac-b", "fit"),
+  ).toEqual({ mirrorZoomModeByMac: { "mac-a": "fill", "mac-b": "fit" } });
+  // An empty identity never persists.
+  expect(rememberMirrorZoomMode({}, "", "fill")).toEqual({});
 });
 
 it.effect("persists a remembered display and forgets it when the Mac is removed", () => {

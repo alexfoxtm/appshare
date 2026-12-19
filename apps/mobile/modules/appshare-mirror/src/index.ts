@@ -701,6 +701,14 @@ export type AppShareMirrorViewProps = ViewProps & {
   ) => void;
   /** First frame drawn; `nativeEvent: { picture: Size }`. */
   onPictureReady?: (event: NativeSyntheticEvent<{ picture: Size }>) => void;
+  /**
+   * Android only: a file drop's outcome. `token` names the files staged on the
+   * native side; `failed` means the drag carried files but none could be
+   * opened, so the Mirror has nothing to hand to a send run.
+   */
+  onDropFiles?: (
+    event: NativeSyntheticEvent<{ readonly token: string } | { readonly failed: true }>,
+  ) => void;
 };
 
 /**

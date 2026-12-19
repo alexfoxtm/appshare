@@ -9,6 +9,7 @@ import {
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { describeMirrorError } from "./mirrorCopy";
+import type { MirrorRouteInactive } from "./mirrorPresence.ts";
 import { useReduceMotion, zoomAnimated } from "./mirrorReduceMotion.ts";
 import { sameToken } from "./popoverDismiss.ts";
 import {
@@ -16,6 +17,7 @@ import {
   chooseZoomSwitchMode,
   initialZoomSwitchState,
   readZoomSwitch,
+  rememberedZoomCommand,
   type MirrorZoomMode,
 } from "./mirrorZoomMode.ts";
 import type { MirrorActionToken } from "./useMirrorSession";
@@ -66,6 +68,8 @@ export function useMirrorZoomAccess({
   isRouteActive,
   subscribeToRouteInactive,
   setNotice,
+  rememberedMode,
+  onRememberMode,
 }: {
   macId: string;
   owner: string | undefined;
@@ -84,8 +88,12 @@ export function useMirrorZoomAccess({
   onModeChange?: (mode: MirrorZoomMode) => void;
   captureToken: () => MirrorActionToken;
   isRouteActive: () => boolean;
-  subscribeToRouteInactive: (retire: () => void) => () => void;
+  subscribeToRouteInactive: (retire: (reason: MirrorRouteInactive) => void) => () => void;
   setNotice: (message: string) => void;
+  /** This Mac's saved Fit or Fill, applied once to the first settled viewport. */
+  rememberedMode?: MirrorZoomMode;
+  /** Keep a Fit or Fill the person chose. */
+  onRememberMode?: (mode: MirrorZoomMode) => void;
 }) {
   const resolve = useMessages();
   const reduceMotion = useReduceMotion();
@@ -101,6 +109,8 @@ export function useMirrorZoomAccess({
       ? initialZoomSwitchState
       : chooseZoomSwitchMode(initialZoomSwitchState, initialMode),
   );
+  /** The remembered mode is applied once per native view: a new view is a new share. */
+  const restored = useRef(false);
   const latest = useRef<Viewport | null>(null);
   /**
    * Last settled magnification. A pinch reports frames while `viewport` is
@@ -170,6 +180,8 @@ export function useMirrorZoomAccess({
       // A new native view is a new base: nothing is held from the old one.
       // The Galaxy keeps the mode (its report settles it); iOS starts over.
       setZoomSwitch((state) => (keepMode ? { ...state, held: false } : initialZoomSwitchState));
+      // This Mac's remembered mode applies to the new view again.
+      restored.current = false;
     },
     [captureToken, keepMode],
   );
@@ -237,16 +249,29 @@ export function useMirrorZoomAccess({
       if (wanted === "fill" ? !next.isCover : !next.isFit) void startAgain(wanted);
     }
     const previous = latest.current;
-    if (
+    const unchanged =
       previous?.zoom === next.zoom &&
       previous.maxZoom === next.maxZoom &&
       previous.fitAvailable === next.fitAvailable &&
-      previous.isFit === next.isFit
-    ) {
-      return;
+      previous.isFit === next.isFit;
+    if (!unchanged) {
+      latest.current = next;
+      setViewport(next);
     }
-    latest.current = next;
-    setViewport(next);
+    applyRemembered(next);
+  }
+
+  /**
+   * Starts this Mac's remembered Fit or Fill once, from a settled viewport. The native
+   * command resolves the mode against the current pane, so a restored Fill is the live
+   * cover, never the scale of an earlier share.
+   */
+  function applyRemembered(next: Viewport) {
+    if (restored.current || busy || rememberedMode === undefined) return;
+    if (!next.pictureReady || next.gesture !== "idle") return;
+    restored.current = true;
+    const command = rememberedZoomCommand(rememberedMode, next, windowShare);
+    if (command !== null) void startAgain(command);
   }
 
   async function startAgain(mode: MirrorZoomMode) {
@@ -282,6 +307,13 @@ export function useMirrorZoomAccess({
       if (mode === "fit" ? !settled.isFit : !settled.isCover) void startAgain(mode);
       else setZoomSwitch((state) => chooseZoomSwitchMode(state, mode));
     };
+  });
+
+  // The remembered mode can arrive after the first viewport (a preferences load) or have to
+  // wait for a busy session: retry from the last settled one on every render.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the native Mirror view and the session are outside React; this keeps their settled viewport on the remembered mode
+  useLayoutEffect(() => {
+    if (latest.current !== null) applyRemembered(latest.current);
   });
 
   // One report per settled mode, so a recreated screen can keep it.
@@ -330,9 +362,11 @@ export function useMirrorZoomAccess({
         return;
       }
       record(after);
-      // Fit and Fill are the switch's own base choices: the answer decides it.
+      // Fit and Fill are the switch's own base choices: the answer decides it,
+      // and this Mac keeps the person's pick for the next share.
       if (action === "fit" || action === "fill") {
         setZoomSwitch((state) => chooseZoomSwitchMode(state, action));
+        onRememberMode?.(action);
       }
       const outcome = zoomResult(before, after, action);
       if (outcome) AccessibilityInfo.announceForAccessibility(outcome);

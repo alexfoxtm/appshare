@@ -60,6 +60,7 @@ import {
   type MirrorInputModeState,
 } from "./mirrorInputMode.ts";
 import { qualityChangeNote } from "./mirrorQuality.ts";
+import type { MirrorRouteInactive } from "./mirrorPresence.ts";
 import type { MirrorSpaceAdmission, MirrorSpaceRequest } from "./mirrorSpaces.ts";
 
 export type MirrorSessionSnapshot = {
@@ -576,7 +577,7 @@ export function useMirrorSession(
   revision: string,
   active = true,
   isRouteActive?: () => boolean,
-  subscribeToRouteInactive?: (retire: () => void) => () => void,
+  subscribeToRouteInactive?: (retire: (reason: MirrorRouteInactive) => void) => () => void,
   readerEnabled: boolean | null = false,
   announce?: (text: string) => void,
   directStart?: ViewIntent | undefined,
@@ -649,8 +650,13 @@ export function useMirrorSession(
   /** Whether the route may keep observing the native session at all. */
   const foregroundRef = useRef(foreground);
   const connectAttemptedRef = useRef(false);
+  // A returning press resumes what it shared: the remembered window is its
+  // target even when the original opening was manual (no direct intent).
+  const rememberedOnReturn = resuming ? recallWindow(macId) : null;
   // One saved-Mac press: settle on the first definitive offer, dispatch once.
-  const directStartRef = useRef<ViewIntent | null>(directStart ?? null);
+  const directStartRef = useRef<ViewIntent | null>(
+    directStart ?? (rememberedOnReturn !== null ? "window" : null),
+  );
   const directOwnerRef = useRef<string | null>(null);
   const directDecisionRef = useRef<DirectDecision | null>(null);
   const directAttemptRef = useRef<DirectAttempt | null>(null);
@@ -741,9 +747,7 @@ export function useMirrorSession(
    * mounts again and attaches that window instead of opening a silent chooser;
    * `ended` says the Mac no longer offers it.
    */
-  const resumeWindowRef = useRef<RememberedWindow | null>(
-    resuming && directStart === "window" ? recallWindow(macId) : null,
-  );
+  const resumeWindowRef = useRef<RememberedWindow | null>(rememberedOnReturn);
   const [windowResume, setWindowResume] = useState<"pending" | "ended" | "ambiguous" | null>(
     resumeWindowRef.current === null ? null : "pending",
   );
@@ -2479,7 +2483,7 @@ export function useMirrorSession(
 
   const windowResumeNote =
     windowResume === "ended"
-      ? m(msg("The share ended. Choose a window."))
+      ? m(msg("The window share ended. Choose a window."))
       : windowResume === "ambiguous"
         ? m(msg("More than one window has that name. Choose a window."))
         : null;

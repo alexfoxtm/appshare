@@ -9,6 +9,8 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
+import type { MirrorRouteInactive } from "./mirrorPresence";
+
 const state = vi.hoisted(() => ({
   appState: "active" as string,
   platform: "ios" as string,
@@ -19,7 +21,8 @@ const state = vi.hoisted(() => ({
   stageProps: null as null | {
     active: boolean;
     foreground: boolean;
-    subscribeToRouteInactive: (retire: () => void) => () => void;
+    resuming?: boolean;
+    subscribeToRouteInactive: (retire: (reason: MirrorRouteInactive) => void) => () => void;
   },
   mounts: 0,
   unmounts: 0,
@@ -250,6 +253,7 @@ it("keeps the stage through an Android pause and retires on the Activity stop", 
   state.stageProps = null;
   state.mounts = 0;
   state.unmounts = 0;
+  state.consumeCalls = 0;
   const document = { nodeType: 9, addEventListener() {}, removeEventListener() {} };
   const container = {
     nodeType: 1,
@@ -296,13 +300,25 @@ it("keeps the stage through an Android pause and retires on the Activity stop", 
     expect(retire).not.toHaveBeenCalled();
     expect(state.unmounts).toBe(0);
 
-    // The Activity stop is the real leave: the route un-admits and the stage
-    // (with its authorized session) unmounts.
+    // The Activity stop is Android's real background: the stage (with its
+    // authorized session) unmounts, but the press stays for the return.
     await act(async () => {
       for (const listener of state.activityListeners) listener();
     });
     expect(retire).toHaveBeenCalledOnce();
     expect(state.unmounts).toBe(1);
+    expect(state.consumeCalls).toBe(1);
+
+    // Back in front: the kept press is admitted again as a resume, not a new
+    // press, so the stage returns instead of the unavailable panel.
+    state.appState = "active";
+    await act(async () => {
+      for (const listener of state.appListeners) listener("active");
+    });
+    expect(state.mounts).toBe(2);
+    // The stage props read through the harness's null-narrowed type.
+    expect((state.stageProps as { resuming?: boolean } | null)?.resuming).toBe(true);
+    expect(state.consumeCalls).toBe(1);
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

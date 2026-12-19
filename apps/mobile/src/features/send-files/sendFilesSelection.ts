@@ -11,6 +11,8 @@ export type SendSelection = Readonly<{
   owner: number;
   /** The Mac's name at press time, so the route can speak it before any event. */
   name: string;
+  /** Android: the staged drop this run adopts and sends once its list is open. */
+  dropToken?: string;
 }>;
 
 // A process restart resets this, but native state does not survive one either.
@@ -24,6 +26,7 @@ export function beginSend(
     readonly macId: string;
     readonly revision: string;
     readonly name: string;
+    readonly dropToken?: string;
   },
   owner?: number,
 ): SendSelection {
@@ -35,6 +38,7 @@ export function beginSend(
     revision: row.revision,
     owner: owner ?? nextOwner,
     name: row.name,
+    ...(row.dropToken === undefined ? {} : { dropToken: row.dropToken }),
   });
   pending = selection;
   return selection;

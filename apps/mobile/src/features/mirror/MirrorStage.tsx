@@ -27,6 +27,7 @@ import {
   ScrollView,
   View,
   useWindowDimensions,
+  type NativeSyntheticEvent,
   type ViewStyle,
 } from "react-native";
 import type { ElementRef, RefObject } from "react";
@@ -40,6 +41,7 @@ import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { mirrorFrameRateCap } from "../../lib/mirrorFrameRate";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
+import { isDevelopmentBuild } from "../../dev-mode";
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
@@ -49,9 +51,16 @@ import {
   getOptionalAppShareMirrorView,
   isMirrorTextSelectionAvailable,
 } from "../../../modules/appshare-mirror/src/index.ts";
-import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
+import type {
+  MirrorDropEvent,
+  MirrorInputMode,
+} from "../../../modules/appshare-mirror/src/index.ts";
 import type { ViewIntent } from "../connection/savedMacs";
-import { closeHomeFiles, isSendFilesAvailable } from "../send-files/sendFilesNative";
+import {
+  closeHomeFiles,
+  discardHomeFileDrop,
+  isSendFilesAvailable,
+} from "../send-files/sendFilesNative";
 import { beginSend } from "../send-files/sendFilesSelection";
 import { readLocalNetworkAccess } from "../../connection/homePairing";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -100,6 +109,7 @@ import {
   deriveChooserSlot,
   deriveMatchRequestRect,
   deriveMirrorChrome,
+  foldBarAuditLine,
   matchRequestSize,
   mirrorCompactWindow,
   restingChromeInput,
@@ -175,6 +185,7 @@ import {
 import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
 import { useMirrorKeepAwake } from "./mirrorKeepAwake";
+import type { MirrorRouteInactive } from "./mirrorPresence";
 import { mirrorFillBounds, mirrorGeometryKey, mirrorPictureRect } from "./mirrorImmersive.ts";
 import { mirrorInsetSources, resolveMirrorInsetPlan } from "./mirrorInsets.ts";
 import { useMirrorImmersiveStatusBar, useMirrorInsetHold } from "./useMirrorImmersive";
@@ -323,7 +334,7 @@ export function MirrorStage(props: {
    */
   readonly foreground: boolean;
   readonly isRouteActive: () => boolean;
-  readonly subscribeToRouteInactive: (retire: () => void) => () => void;
+  readonly subscribeToRouteInactive: (retire: (reason: MirrorRouteInactive) => void) => () => void;
   readonly onClose: () => void;
   /**
    * Owner-bound Spaces handoff. Absent in this lane: no native input is
@@ -352,6 +363,14 @@ export function MirrorStage(props: {
     field: "maxFPS" | "captureScale",
     value: number | null,
   ) => void;
+  /**
+   * This Mac's remembered Fit or Fill, applied once when the share's first
+   * settled viewport arrives. Only the mode is restored: the native command
+   * makes Fill the live cover, never a stored scale.
+   */
+  readonly rememberedZoomMode?: MirrorZoomMode;
+  /** Keep a Fit or Fill the person chose for this Mac. */
+  readonly onRememberZoomMode?: (macId: string, mode: MirrorZoomMode) => void;
   /**
    * The gesture lane's trackpad deck, once its producer exists. The controls
    * rail and the Display card both plan around it; absent means no deck.
@@ -533,6 +552,8 @@ export function MirrorStage(props: {
   /** Set synchronously on a successful owned disconnect: the one navigation
       that follows must not re-confirm, even before React updates. */
   const leavingRef = useRef(false);
+  /** One dropped file set at a time: a second drop during the leave is closed. */
+  const dropInFlightRef = useRef(false);
 
   /**
    * The opening loses authority without a person dismissal: a blur, AppState
@@ -653,6 +674,16 @@ export function MirrorStage(props: {
   const reservedChrome = deriveMirrorChrome(chromeInput);
   const foldPosture = reservedChrome.fold?.posture ?? null;
   const foldOpacity = useFoldTransition(foldPosture);
+  // A fold page is geometry, not proof: a development build prints the crease
+  // and the bar it must miss, so a device pass reads both rects from logcat.
+  const foldBarAudit =
+    pictureHinge !== null && reservedChrome.topBar !== null
+      ? foldBarAuditLine(pictureHinge, reservedChrome.topBar)
+      : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a dev-only log of measured fold geometry, an external sink
+  useEffect(() => {
+    if (foldBarAudit !== null && isDevelopmentBuild()) console.debug(foldBarAudit);
+  }, [foldBarAudit]);
   // Full screen in every grammar: the tuck policy has hidden the chrome, so
   // nothing is reserved and the picture takes the window. The Duo rail floats
   // over the picture, so it tucks like the top strip; its reveal handle is the
@@ -707,6 +738,8 @@ export function MirrorStage(props: {
     isRouteActive: props.isRouteActive,
     subscribeToRouteInactive: props.subscribeToRouteInactive,
     setNotice,
+    rememberedMode: props.rememberedZoomMode,
+    onRememberMode: (mode) => props.onRememberZoomMode?.(props.macId, mode),
   });
   const showFit = showPicture && zoom.fitAvailable;
   const waitingForWindow = !!session.pendingWindow;
@@ -1540,6 +1573,65 @@ export function MirrorStage(props: {
           .finally(() => hold(false));
       },
     });
+  };
+
+  /**
+   * A file dropped on the Mirror is a send: the send run shares the one Home
+   * route, so Mirror leaves first, without a question - the drop was the
+   * intent. The staged drop is adopted and sent by the send screen.
+   */
+  const onDropFiles = (event: NativeSyntheticEvent<MirrorDropEvent>) => {
+    const drop = event.nativeEvent;
+    if ("failed" in drop) {
+      Dialog.alert(gt`Files not sent`, gt`The dropped files could not be opened.`);
+      return;
+    }
+    if (!("token" in drop)) return;
+    const { token } = drop;
+    if (dropInFlightRef.current) {
+      discardHomeFileDrop(token);
+      return;
+    }
+    if (macName === null || !isSendFilesAvailable()) {
+      discardHomeFileDrop(token);
+      setNotice(
+        macName === null
+          ? gt`Connect to a Mac to send dropped files.`
+          : gt`Sending files isn’t available in this build.`,
+      );
+      return;
+    }
+    dropInFlightRef.current = true;
+    const action = session.captureToken();
+    void session
+      .stopAndDisconnect(action)
+      .then(
+        (message) => {
+          if (message !== null) {
+            setNotice(message);
+            discardHomeFileDrop(token);
+            return;
+          }
+          // The stage may be gone while the Mirror settled: the drop is
+          // closed here rather than opened on a route nobody sees.
+          if (!props.isRouteActive()) {
+            discardHomeFileDrop(token);
+            return;
+          }
+          leavingRef.current = true;
+          const selection = beginSend({
+            macId: props.macId,
+            revision: props.revision,
+            name: macName.name,
+            dropToken: token,
+          });
+          navigation.dispatch(StackActions.replace("SendFiles", { selection }));
+        },
+        () => discardHomeFileDrop(token),
+      )
+      .finally(() => {
+        dropInFlightRef.current = false;
+      });
   };
   const closedReasonText = describeCloseReason(closedReason);
   const shareEndedReason = describeShareEndReason(
@@ -2836,10 +2928,16 @@ export function MirrorStage(props: {
                 onTakeControl={() => {
                   if (!dropdownOpen) void session.control.take();
                 }}
+                {...(Platform.OS === "android" ? { onDropFiles } : {})}
                 onNotice={(event) => setNotice(event.nativeEvent.message)}
                 onTextSelectionChange={(event) => setTextSelecting(event.nativeEvent.selecting)}
                 {...(Platform.OS === "ios"
-                  ? { onDropFiles: (event) => sendDroppedFiles(event.nativeEvent) }
+                  ? {
+                      onDropFiles: (event) => {
+                        const drop = event.nativeEvent;
+                        if ("owner" in drop) sendDroppedFiles(drop);
+                      },
+                    }
                   : {})}
                 onViewportChange={(event) => zoom.record(event.nativeEvent)}
                 style={{ flex: 1 }}

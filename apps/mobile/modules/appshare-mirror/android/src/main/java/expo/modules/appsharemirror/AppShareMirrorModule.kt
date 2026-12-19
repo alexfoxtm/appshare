@@ -549,7 +549,7 @@ class AppShareMirrorModule : Module() {
       // JavaScript requests the view as `Mirror`, as on iOS.
       Name("Mirror")
 
-      Events("onViewportChange", "onPictureReady", "onTakeControl")
+      Events("onViewportChange", "onPictureReady", "onTakeControl", "onDropFiles")
 
       Prop("startAt") { view: AppShareMirrorView, startAt: String? ->
         view.startAt = startAt ?: "fit"
@@ -723,7 +723,7 @@ class AppShareMirrorModule : Module() {
           val source = withTimeoutOrNull(PICK_OPEN_TIMEOUT_MILLIS) {
             runInterruptible { AndroidHomeFileSource.open(context, uri) }
           }
-          if (source != null && session.add(source)) added++ else refused++
+          if (source != null && session.add(source) != null) added++ else refused++
         }
         // The picker backgrounded the app; the list stays and the link is
         // reacquired for status only. Nothing sends without a new tap.
@@ -732,6 +732,24 @@ class AppShareMirrorModule : Module() {
           pending.promise.resolve(mapOf("added" to added, "refused" to refused))
         }
       }
+    }
+
+    // A file dropped on the Mirror is a send: the view opened the URIs while
+    // the drop's grant was live, and the run this screen just opened adopts
+    // them. One row per file; the ids go back so the screen can send them.
+    AsyncFunction("adoptHomeFileDrop") { ownerToken: Int, token: String ->
+      val sources = MirrorDropStaging.adopt(token) ?: return@AsyncFunction emptyList<String>()
+      val session = HomeFileRegistry.session(ownerToken)
+      if (session == null) {
+        sources.forEach { runCatching { it.close() } }
+        return@AsyncFunction emptyList<String>()
+      }
+      sources.mapNotNull { source -> session.add(source) }
+    }.runOnQueue(Queues.MAIN)
+
+    Function("discardHomeFileDrop") { token: String ->
+      MirrorDropStaging.discard(token)
+      Unit
     }
 
     // MARK: - Dedicated Terminal admission (§ terminal)

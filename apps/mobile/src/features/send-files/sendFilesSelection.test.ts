@@ -34,6 +34,11 @@ it("adopts the owner a drop already staged instead of minting another", () => {
   expect(beginSend(row).owner).not.toBe(42);
 });
 
+it("carries a dropped file set only when one was staged", () => {
+  expect(beginSend(row).dropToken).toBeUndefined();
+  expect(beginSend({ ...row, dropToken: "drop-1" }).dropToken).toBe("drop-1");
+});
+
 it("accepts a snapshot only from this open run's owner", () => {
   const selection = beginSend(row);
   const event = { owner: selection.owner, link: "ready" as const, sending: false, items: [] };

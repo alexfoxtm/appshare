@@ -13,6 +13,7 @@ import type {
   WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { MirrorStage } from "./MirrorStage";
+import type { MirrorRouteInactive } from "./mirrorPresence";
 import { MIRROR_KEEP_AWAKE_IDLE_MS, MIRROR_KEEP_AWAKE_TAG } from "./mirrorKeepAwake";
 import { helpPanelMinimums } from "./MirrorChromeSurface";
 import { deriveMirrorLayout, derivePopoverSlot, type MirrorRect } from "./mirrorLayout.ts";
@@ -909,11 +910,11 @@ async function openPopover(options: PopoverEnvironment = {}) {
   // The stage, the session and the zoom handle subscribe independently: track
   // each registration, so one unsubscribe cannot hide two leaked ones.
   const routeInactive = {
-    retires: new Set<() => void>(),
+    retires: new Set<(reason: MirrorRouteInactive) => void>(),
     mounted: 0,
     unmounted: 0,
   };
-  const subscribeToRouteInactive = (retire: () => void) => {
+  const subscribeToRouteInactive = (retire: (reason: MirrorRouteInactive) => void) => {
     routeInactive.retires.add(retire);
     routeInactive.mounted += 1;
     return () => {
@@ -987,7 +988,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
      * single-slot harness did: the docking policy under test is the stage's.
      */
     async blur() {
-      await act(async () => [...routeInactive.retires].at(-1)?.());
+      await act(async () => [...routeInactive.retires].at(-1)?.("blur"));
     },
     controls: () => container.querySelector<HTMLElement>('[data-testid="mirror-chrome"]'),
     card: () => container.querySelector<HTMLElement>('[aria-label="Display options"]'),
@@ -3294,6 +3295,41 @@ it("keeps the Display card on its side of a book fold", async () => {
   const width = Number.parseFloat(card!.style.width || "0");
   expect(width).toBeGreaterThan(0);
   expect(x + width <= 336).toBe(true);
+});
+
+it("keeps the More sheet on one page of a Galaxy book fold", async () => {
+  // Both sides of centre: the controls take the page the bar plans on, and
+  // the anchored sheet follows its trigger instead of crossing the crease.
+  for (const creaseX of [200, 470]) {
+    const window = { width: 673, height: 841 };
+    const band: MirrorRect = { x: creaseX - 8, y: 0, width: 8 + 16, height: window.height };
+    await using ui = await openPopover({
+      openDisplay: false,
+      window,
+      insets: { top: 32, bottom: 20, left: 0, right: 0 },
+      posture: {
+        orientation: "vertical",
+        bent: true,
+        rect: { x: creaseX, y: 0, width: 8, height: window.height },
+      },
+    });
+    await act(async () => ui.emit(screens));
+    await act(async () => ui.share(sharing));
+    await act(async () => ui.emit(activeControl));
+    await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
+    await act(async () => ui.emitViewport(viewport));
+    await ui.press("More options");
+    const menu = ui.menu()!;
+    const rect: MirrorRect = {
+      x: Number.parseFloat(menu.style.left || "0"),
+      y: 0,
+      width: Number.parseFloat(menu.style.width || "0"),
+      height: window.height,
+    };
+    expect(rect.width).toBeGreaterThan(0);
+    // The band is a hard edge: the sheet ends before it or starts after it.
+    expect(overlaps(rect, band), `crease ${creaseX}`).toBe(false);
+  }
 });
 
 it("anchors the Display picker under the top bar, not the old rail origin", async () => {

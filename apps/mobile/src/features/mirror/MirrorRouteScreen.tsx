@@ -13,8 +13,13 @@ import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { consumeView, type HomeSelection } from "../connection/savedMacs";
 import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
+import type { MirrorZoomMode } from "./mirrorZoomMode";
 import { MirrorStage } from "./MirrorStage";
-import { mirrorPresence, retiresMirrorOnAppState } from "./mirrorPresence";
+import {
+  mirrorPresence,
+  retiresMirrorOnAppState,
+  type MirrorRouteInactive,
+} from "./mirrorPresence";
 
 function subscribeToAppState(notify: () => void) {
   const subscription = AppState.addEventListener("change", notify);
@@ -42,6 +47,10 @@ export function MirrorRouteScreen(props: {
     row: "maxFPS" | "captureScale",
     value: number | null,
   ) => void;
+  /** This Mac's remembered Fit or Fill, applied when the share starts. */
+  readonly rememberedZoomMode?: MirrorZoomMode;
+  /** Persist a Fit or Fill the person chose. */
+  readonly onRememberZoomMode?: (macId: string, mode: MirrorZoomMode) => void;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -53,6 +62,8 @@ export function MirrorRouteScreen(props: {
   const interrupted = Platform.OS === "ios" && !leaving && appState !== "active";
   const selection = props.route.params?.selection;
   const claimed = useRef<HomeSelection | null>(null);
+  /** An Android Activity stop retired the stage; the return re-admits its press. */
+  const stopped = useRef(false);
   /** The admitted press came back from a background; a new press clears it. */
   const [resumed, setResumed] = useState(false);
   const [admitted, admit] = useState<HomeSelection | null | undefined>(undefined);
@@ -61,17 +72,17 @@ export function MirrorRouteScreen(props: {
     [navigation],
   );
   const subscribeToRouteInactive = useCallback(
-    (retire: () => void) => {
-      const unsubscribe = navigation.addListener("blur", retire);
+    (retire: (reason: MirrorRouteInactive) => void) => {
+      const unsubscribe = navigation.addListener("blur", () => retire("blur"));
       const subscription = AppState.addEventListener("change", (state) => {
         // iOS ends on `background`; `inactive` keeps the authorized session.
-        if (retiresMirrorOnAppState(state, Platform.OS)) retire();
+        if (retiresMirrorOnAppState(state, Platform.OS)) retire("background");
       });
       // Android's `background` is a pause (split screen, pop-up, the shade).
       // The Activity stop is the real leave, and the native module reports it.
       const stopped =
         Platform.OS === "android"
-          ? getAppShareMirror().addListener("onActivityStopped", retire)
+          ? getAppShareMirror().addListener("onActivityStopped", () => retire("stopped"))
           : undefined;
       return () => {
         unsubscribe();
@@ -121,16 +132,20 @@ export function MirrorRouteScreen(props: {
       claimed.current = selection;
     }
     let alive = true;
-    const unsubscribe = subscribeToRouteInactive(() => {
+    const unsubscribe = subscribeToRouteInactive((reason) => {
       alive = false;
-      // A navigation blur forgets the press; an iOS background keeps it.
-      if (retiresMirrorOnAppState(AppState.currentState, Platform.OS)) {
-        admit(undefined);
-      } else {
+      // A navigation blur forgets the press. A background keeps it for the
+      // return: the stage retires, then the app comes back to the same share.
+      // On Android that background is the Activity stop, so the press is kept
+      // there too rather than dropped onto the unavailable panel.
+      if (reason === "blur") {
         claimed.current = null;
         setResumed(false);
         admit(null);
+        return;
       }
+      if (reason === "stopped") stopped.current = true;
+      admit(undefined);
     });
     if (resuming) {
       return () => {
@@ -146,6 +161,18 @@ export function MirrorRouteScreen(props: {
       unsubscribe();
     };
   }, [selection, isFocused, leaving, interrupted, isRouteActive, subscribeToRouteInactive]);
+
+  // The Android Activity stop is a background AppState never marks as leaving:
+  // the press stays claimed, and the return to the foreground admits it again
+  // as a resume instead of asking for another one.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the return from a native background re-admits the press it kept
+  useLayoutEffect(() => {
+    if (!stopped.current || appState !== "active") return;
+    stopped.current = false;
+    if (!isFocused || claimed.current !== selection) return;
+    setResumed(true);
+    admit(selection);
+  }, [appState, selection, isFocused]);
   /* oxlint-enable react/set-state-in-effect */
 
   if (!selection || admitted !== selection) {
@@ -201,6 +228,8 @@ export function MirrorRouteScreen(props: {
       onRememberDisplay={props.onRememberDisplay}
       rememberedQuality={props.rememberedQuality}
       onRememberQuality={props.onRememberQuality}
+      rememberedZoomMode={props.rememberedZoomMode}
+      onRememberZoomMode={props.onRememberZoomMode}
       active={presence.interactive}
       foreground={presence.foreground}
       isRouteActive={isRouteActive}
