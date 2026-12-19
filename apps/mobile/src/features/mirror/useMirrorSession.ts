@@ -89,6 +89,14 @@ const CONTROL_HOLD_MS = 1_000;
 /** Automatic control asks spent on one offer before waiting for a new publication. */
 const AUTO_CONTROL_ASKS = 4;
 
+/**
+ * Window-list re-asks for a returning press whose request the replaced link
+ * retired. The Mac's ready list is the only proof its window is gone, so a
+ * lost request is retried; the bound keeps a Mac that never answers from
+ * hiding the chooser for ever.
+ */
+const WINDOW_RESUME_ASKS = 2;
+
 const virtualDisplayId = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
 
 /** The empty snapshot matches the contract shape (§4.3, incl. canControl). */
@@ -780,6 +788,8 @@ export function useMirrorSession(
     resumeWindowRef.current === null ? null : "pending",
   );
   const windowResumeSeenRef = useRef(false);
+  /** Window-list re-asks spent since the returning press lost its request. */
+  const windowResumeAsksRef = useRef(0);
   const controlOpSeq = useRef(0);
   /** Fences keyboard settlements: only the newest operation may change state. */
   const keyboardOpRef = useRef(0);
@@ -954,6 +964,10 @@ export function useMirrorSession(
     shareStateRef.current = null;
     silenceShare();
     setConfirmed(null);
+    // The retired request never reaches its own finally (its slot is gone), so
+    // it releases the acting gate here: a returning press must be able to ask
+    // again on the fresh link.
+    setActing(false);
   }, [retireWindow, silenceShare]);
 
   const retireRouteFocus = useCallback(() => {
@@ -2477,11 +2491,13 @@ export function useMirrorSession(
   );
 
   // A returning press attaches its own window again. The fresh offer is the
-  // existence check: one unique app-and-title row. A denied offer, a closed
-  // connection or a ready list without that row ends the wait; a publication
-  // that is not the window request's answer never does, because a queued
-  // screen-only event can arrive after the request started. The Mac's own
-  // offer deadline bounds a wait whose ready list never comes.
+  // existence check: one unique app-and-title row. A denied offer or a ready
+  // list without that row ends the wait; a publication that is not the window
+  // request's answer never does, because a queued screen-only event can
+  // arrive after the request started. A request retired by the link the
+  // return replaced is not an answer either: the Mac's list is the only proof
+  // the window is gone, so the press waits for the bounded re-ask below. The
+  // Mac's own offer deadline bounds a wait whose ready list never comes.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the Mac's fresh window offer, which arrives outside React
   useEffect(() => {
     if (windowResume !== "pending") return;
@@ -2496,13 +2512,22 @@ export function useMirrorSession(
     const publication = snapshot.sources;
     const offer = publication?.window.offer;
     if (token === null) {
-      if (windowResumeSeenRef.current || snapshot.connection?.phase === "closed")
-        setWindowResume("ended");
+      // Nothing was asked yet, or the request was retired before the list
+      // answered: wait for the re-ask, and give up only when they are spent.
+      if (!windowResumeSeenRef.current) return;
+      if (windowResumeAsksRef.current < WINDOW_RESUME_ASKS) return;
+      setWindowResume("ended");
       return;
     }
     windowResumeSeenRef.current = true;
     if (offer === undefined) {
-      if (snapshot.connection?.phase === "closed") setWindowResume("ended");
+      // No list yet: a closed link is not proof either, while a re-ask may
+      // still bring the Mac's answer.
+      if (
+        snapshot.connection?.phase === "closed" &&
+        windowResumeAsksRef.current >= WINDOW_RESUME_ASKS
+      )
+        setWindowResume("ended");
       return;
     }
     if (offer.phase === "denied") {
@@ -2540,6 +2565,19 @@ export function useMirrorSession(
     snapshot.sources,
     windowResume,
   ]);
+
+  // The return's first window request can be retired by the link the return
+  // replaces. Ask the Mac again on the fresh link instead of claiming the
+  // share ended: its ready list still decides whether the window is there.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the reconnected link and its fresh offer, which arrive outside React
+  useEffect(() => {
+    if (windowResume !== "pending" || !windowResumeSeenRef.current) return;
+    if (snapshot.pendingWindow !== null) return;
+    if (windowResumeAsksRef.current >= WINDOW_RESUME_ASKS) return;
+    if (!canRequestWindow) return;
+    windowResumeAsksRef.current += 1;
+    void shareRoute({ target: "macWindow" });
+  }, [canRequestWindow, shareRoute, snapshot.pendingWindow, windowResume]);
 
   const windowResumeNote =
     windowResume === "ended"
