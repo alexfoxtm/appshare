@@ -1713,13 +1713,18 @@ class MirrorHomeBindingTest {
         viewer.armWindowControl(peer, packets)
         val revision = requireNotNull(viewer.session.sources.controlRevision)
         // The mounted view cannot take the IME (a stale presentation, say).
-        viewer.session.onControlKeyboard = { false }
+        var explicit: Boolean? = null
+        viewer.session.onControlKeyboard = { _, pressedByThePerson ->
+          explicit = pressedByThePerson
+          false
+        }
         val refused = runCatching {
           viewer.session.setControlKeyboardRoute(viewer.owner, viewer.focus, true, revision)
         }
         val failure = refused.exceptionOrNull()
         assertTrue("a refused show rejects", failure is MirrorModuleError)
         assertEquals("keyboardUnavailable", (failure as MirrorModuleError).code)
+        assertEquals("the route press is the person's own", true, explicit)
         assertFalse("the wanted state does not survive", viewer.session.controlKeyboardWanted)
         assertFalse("the drawn keyboard stays down", viewer.session.sources.controlKeyboard)
         // Hiding stays local and repeatable, refused show or not.
@@ -2740,7 +2745,7 @@ class MirrorHomeBindingTest {
       )
       binding.mount(mount)
       binding.borrowChanged(mount, attachment, true)
-      session.onControlKeyboard = { check(keyboard.trySend(it).isSuccess); true }
+      session.onControlKeyboard = { visible, _ -> check(keyboard.trySend(visible).isSuccess); true }
       session.homeTransport = MirrorHomeTransport(
         object : MirrorHomeRouteSource {
           override fun captureTicket(

@@ -3531,9 +3531,9 @@ final class MirrorSession {
         throw MirrorModuleError.superseded
       }
     }
-    guard controlInputArmed else { throw MirrorModuleError.notOffered }
+    guard controlInputArmed else { throw MirrorModuleError.keyboardUnavailable }
     if let focus, controlFocus !== focus { throw MirrorModuleError.superseded }
-    guard setKeyboardVisible(true) else { throw MirrorModuleError.notOffered }
+    guard setKeyboardVisible(true) else { throw MirrorModuleError.keyboardUnavailable }
     // Explicit Show clears a manual Hide. It cannot open on its own here:
     // the native path above already owns the keyboard action.
     hostFocus.bridge?.recordExplicitShow()
@@ -4896,6 +4896,8 @@ enum MirrorModuleError: Error, Equatable {
   case notOffered
   /// A refusal the Mac explained in its own words; the message is that note.
   case notOfferedNote(String)
+  /// The mounted view refused the keyboard show: no armed lease or no responder.
+  case keyboardUnavailable
   case offerExpired
   case noPicture
   case superseded
@@ -4941,6 +4943,7 @@ enum MirrorModuleError: Error, Equatable {
     case .moduleDestroyed: return "moduleDestroyed"
     case .notOffered: return "notOffered"
     case .notOfferedNote: return "notOfferedNote"
+    case .keyboardUnavailable: return "keyboardUnavailable"
     case .offerExpired: return "offerExpired"
     case .noPicture: return "noPicture"
     case .superseded: return "superseded"
@@ -4967,6 +4970,7 @@ enum MirrorModuleError: Error, Equatable {
     case .moduleDestroyed: return "This app session ended."
     case .notOffered: return "This Mac is not offering that."
     case let .notOfferedNote(note): return note
+    case .keyboardUnavailable: return "The keyboard did not open."
     case .offerExpired: return "That list is no longer live."
     case .noPicture: return "There is no picture to zoom."
     case .superseded: return "A newer connect took its place."
