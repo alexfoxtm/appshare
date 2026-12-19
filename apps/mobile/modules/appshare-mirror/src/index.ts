@@ -204,6 +204,13 @@ export type AppShareMirrorModule = {
     repeat?: AbortSignal,
   ) => Promise<void>;
   /**
+   * Send committed clipboard text (a paste) on the exact active grant. The
+   * native side paces it like the keyboard's committed text and rechecks the
+   * lease at every write; it never asks the Mac for control. Absent from
+   * native builds without the text path.
+   */
+  sendRouteText?: (owner: string, focus: string, text: string, revision: string) => Promise<void>;
+  /**
    * Select the input mode for this exact owner, focus and revision. Never
    * grants control: the resolved snapshot says what is effective. Absent
    * from native builds without the capability.
@@ -445,6 +452,8 @@ export function getAppShareMirror(): AppShareMirrorModule {
         cancel();
       }
     },
+    sendRouteText: (owner, focus, text, revision) =>
+      invoke("sendRouteText", [owner, focus, text, revision]),
     setRouteInputMode: (owner, focus, mode, revision) =>
       invoke("setRouteInputMode", [owner, focus, mode, revision]),
     selectSpace: (owner, focus, ownership, revision, space) =>
@@ -633,6 +642,18 @@ export function isInstalledAppsAvailable(): boolean {
 export function isMirrorKeyRowAvailable(): boolean {
   try {
     return typeof optionalNativeModule()?.sendRouteKey === "function";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether this native build can send committed text (the key strip's Paste);
+ * false leaves Paste out entirely. The live control grant is a separate gate.
+ */
+export function isMirrorTextSenderAvailable(): boolean {
+  try {
+    return typeof optionalNativeModule()?.sendRouteText === "function";
   } catch {
     return false;
   }

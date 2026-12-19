@@ -153,9 +153,8 @@ export function MirrorCommandStrip(props: {
   ) => Promise<string | null> | void;
   /**
    * Sends committed clipboard text to the Mac and re-validates the live grant
-   * at delivery. Absent when this build has no text path; paste is then drawn
-   * disabled with an honest hint instead of reading the clipboard and
-   * dropping it.
+   * at delivery. Absent when this build or presentation has no text path;
+   * Paste is then left out of the row instead of drawn as a dead key.
    */
   readonly onPasteText?: ((text: string) => void) | undefined;
   /** A screen reader keeps the strip one press at a time: no hold repeats. */
@@ -440,20 +439,17 @@ export function MirrorCommandStrip(props: {
             onPress={() => pressKey(entry.usage)}
           />
         ))}
-        <StripDivider />
-        <KeyButton
-          label={gt`Paste from clipboard`}
-          glyph={gt`paste`}
-          hint={
-            pasteAvailable
-              ? undefined
-              : props.disabled
-                ? undefined
-                : gt`This build cannot send text to the Mac`
-          }
-          disabled={!pasteAvailable}
-          onPress={paste}
-        />
+        {props.onPasteText !== undefined ? (
+          <>
+            <StripDivider />
+            <KeyButton
+              label={gt`Paste from clipboard`}
+              glyph={gt`paste`}
+              disabled={!pasteAvailable}
+              onPress={paste}
+            />
+          </>
+        ) : null}
       </ScrollView>
       {scrollEdges.showLeftFade ? (
         <View
