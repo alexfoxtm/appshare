@@ -291,6 +291,19 @@ describe("useLinkedEnvironments", () => {
     expect(harness.read()).toEqual(new Map());
   });
 
+  it("sorts two missing wanted ids before refreshing, even when they are passed in reverse", () => {
+    using harness = mount(
+      () => useLinkedEnvironments(SELF, [THIRD, OTHER]),
+      (registry) => {
+        registry.set(presentation(SELF, true), { serverConfig: { peerLinks: true } });
+        registry.set(connectedAtom, [FOURTH]);
+      },
+    );
+
+    expect(shared.refreshCalls).toEqual([{ environmentId: SELF, wanted: [OTHER, THIRD] }]);
+    void harness;
+  });
+
   it("does not refresh when every wanted environment is connected", () => {
     mount(
       () => useLinkedEnvironments(SELF, [OTHER, THIRD]),
