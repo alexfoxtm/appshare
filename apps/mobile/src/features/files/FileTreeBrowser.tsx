@@ -192,10 +192,17 @@ export function FileTreeBrowser(props: {
       ? pendingSelection.path
       : controlledSelectedPath;
   const tree = cachedFileTree(props.entries);
+  // A failed folder keeps its error row and Try Again on screen during a
+  // search, even when the query does not match it.
+  const searchErrorPaths = useMemo(
+    () => new Set(props.directoryErrors.keys()),
+    [props.directoryErrors],
+  );
   const visibleNodes = flattenFileTree({
     nodes: tree,
     expanded: expandedPaths,
     searchResultPaths,
+    searchKeepPaths: searchErrorPaths,
   });
   // While searching every directory in the tree needs its listing, so the
   // frontier is derived from the listings themselves: unresolved directories

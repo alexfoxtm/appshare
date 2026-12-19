@@ -326,6 +326,30 @@ it("keeps a matched folder's children, not its collapsed subtree, without touchi
   }
 });
 
+it("keeps a failed folder visible with its error during a search that does not match it", async () => {
+  const ui = setup();
+  const onLoadDirectory = vi.fn();
+  try {
+    await ui.render({
+      entries: [{ path: "docs", kind: "directory" }],
+      directoryErrors: new Map([["docs", "Permission denied"]]),
+      searchQuery: "one",
+      searchResultPaths: new Set(),
+      onLoadDirectory,
+    });
+    expect(ui.text()).toContain("docs");
+    expect(ui.text()).toContain("Couldn't open this folder");
+    expect(ui.text()).toContain("Permission denied");
+    expect(ui.text()).toContain("Try Again");
+    expect(ui.text()).not.toContain("No files found");
+
+    await ui.press("Try Again");
+    expect(onLoadDirectory).toHaveBeenLastCalledWith("docs", true);
+  } finally {
+    await ui.dispose();
+  }
+});
+
 it("keeps an empty folder that loaded fine empty, without an error", async () => {
   const ui = setup();
   try {

@@ -96,30 +96,34 @@ function flattenNode(
   depth: number,
   expanded: ReadonlySet<string>,
   searchResultPaths: ReadonlySet<string> | null,
+  searchKeepPaths: ReadonlySet<string> | undefined,
   parentMatches = false,
 ): boolean {
   const isSearching = searchResultPaths !== null;
   const matches = searchResultPaths?.has(node.path) ?? false;
   const kept = parentMatches || matches;
+  const keptVisible = searchKeepPaths?.has(node.path) ?? false;
   let descendantMatches = false;
   const start = output.length;
   output.push({ node, depth });
 
   if (node.kind === "directory" && (expanded.has(node.path) || isSearching)) {
     for (const child of node.children) {
-      if (flattenNode(output, child, depth + 1, expanded, searchResultPaths, matches)) {
+      if (
+        flattenNode(output, child, depth + 1, expanded, searchResultPaths, searchKeepPaths, matches)
+      ) {
         descendantMatches = true;
       }
     }
   }
 
-  const visible = !isSearching || kept || descendantMatches;
+  const visible = !isSearching || kept || keptVisible || descendantMatches;
   if (!visible) {
     output.length = start;
     return false;
   }
 
-  return kept || descendantMatches;
+  return kept || keptVisible || descendantMatches;
 }
 
 export function flattenFileTree(input: {
@@ -127,10 +131,20 @@ export function flattenFileTree(input: {
   readonly expanded: ReadonlySet<string>;
   // Null restores normal directory expansion; an empty set is a search with no results.
   readonly searchResultPaths?: ReadonlySet<string> | null;
+  // Paths that stay on screen during a search without matching, such as a
+  // directory whose listing failed; their children stay filtered.
+  readonly searchKeepPaths?: ReadonlySet<string>;
 }): ReadonlyArray<VisibleFileTreeNode> {
   const output: VisibleFileTreeNode[] = [];
   for (const node of input.nodes) {
-    flattenNode(output, node, 0, input.expanded, input.searchResultPaths ?? null);
+    flattenNode(
+      output,
+      node,
+      0,
+      input.expanded,
+      input.searchResultPaths ?? null,
+      input.searchKeepPaths,
+    );
   }
   return output;
 }
