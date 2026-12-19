@@ -148,11 +148,21 @@ function menuIcon(action: DuoRailMenuAction): string | undefined {
 /** One rail action as a MenuView row, keeping submenus nested. */
 function toMenuAction(action: DuoRailMenuAction): MenuAction {
   const icon = menuIcon(action);
-  return {
+  const row: MenuAction = {
     id: action.key,
     title: action.label,
     ...(action.description === undefined ? {} : { subtitle: action.description }),
     ...(icon === undefined ? {} : { image: icon }),
+  };
+  if (action.actions !== undefined) {
+    return {
+      ...row,
+      ...(action.inline === true ? { displayInline: true } : {}),
+      subactions: action.actions.map(toMenuAction),
+    };
+  }
+  return {
+    ...row,
     ...(action.checked === undefined
       ? {}
       : { state: action.checked ? ("on" as const) : ("off" as const) }),
@@ -161,7 +171,6 @@ function toMenuAction(action: DuoRailMenuAction): MenuAction {
       : action.destructive === true
         ? { attributes: { destructive: true as const } }
         : {}),
-    ...(action.actions === undefined ? {} : { subactions: action.actions.map(toMenuAction) }),
   };
 }
 
@@ -183,6 +192,8 @@ function byKey(
  */
 export function MirrorMenu(props: {
   readonly actions: ReadonlyArray<DuoRailMenuAction>;
+  /** Reports the native menu's presentation so the trigger can say expanded. */
+  readonly onOpenChange?: (open: boolean) => void;
   readonly children: ReactNode;
 }) {
   const gt = useGT();
@@ -192,6 +203,8 @@ export function MirrorMenu(props: {
       accessibilityRole="button"
       accessible
       actions={props.actions.map(toMenuAction)}
+      onOpenMenu={() => props.onOpenChange?.(true)}
+      onCloseMenu={() => props.onOpenChange?.(false)}
       onPressAction={({ nativeEvent }) => {
         byKey(props.actions, nativeEvent.event)?.onPress?.();
       }}
@@ -610,6 +623,7 @@ function qualityRows(
                 {
                   key: `quality:${field}:current`,
                   label: gt`${currentName}, not offered`,
+                  description: currentReason,
                   disabled: true,
                 },
               ]

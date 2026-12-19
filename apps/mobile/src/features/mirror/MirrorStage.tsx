@@ -2160,11 +2160,13 @@ export function MirrorStage(props: {
         preferencesReady &&
         (session.share?.phase === "starting" || session.share?.phase === "sharing") &&
         session.share.target === "screen",
-      frameRateField:
-        (preferencesReady &&
-          (session.share?.phase === "starting" || session.share?.phase === "sharing") &&
-          session.share.target === "screen") ||
-        !preferencesReady,
+      // The device frame-rate row belongs to a screen share; a window share
+      // keeps the Mac's own frame-rate field on the Quality page instead.
+      frameRateField: preferencesReady
+        ? ((session.share?.phase === "starting" || session.share?.phase === "sharing") &&
+            session.share.target === "screen") ||
+          (session.share?.phase === "sharing" && session.share.target === "window")
+        : true,
     },
     gatherOnMatch:
       preferencesReady && session.sources.screen.offered

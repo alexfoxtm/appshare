@@ -1,6 +1,6 @@
 /**
  * WCAG AA contrast pins for the Mirror chrome: fixed foreground/surface pairs in every theme
- * (the menu, round targets and help sheet are always dark), so a pair can never quietly become
+ * (the round targets and help sheet are always dark), so a pair can never quietly become
  * theme-dependent, plus the still-themed fills. Small text clears 4.5:1 and icons 3:1.
  */
 
@@ -10,13 +10,10 @@ import { MOBILE_THEME_IDS, themeColorContrastRatio } from "../../lib/mobileTheme
 import { getMobileThemeRuntimeVariables } from "../../lib/mobileThemeVariables";
 import {
   MIRROR_CHROME_BODY,
-  MIRROR_CHROME_CHOICE_OVERLAY,
   MIRROR_CHROME_DANGER,
   MIRROR_CHROME_KEY_ROW,
-  MIRROR_CHROME_MENU,
   MIRROR_CHROME_PANEL,
   MIRROR_CHROME_ROUND,
-  MIRROR_CHROME_SELECTED_ROW,
   MIRROR_CHROME_TITLE,
 } from "./mirrorChromeTokens";
 
@@ -29,7 +26,6 @@ const ICON = 3;
 /** The black stage and the display chip's avatar, both fixed dark surfaces. */
 const STAGE_BLACK = "#000000";
 const DISPLAY_AVATAR = "#282A2E";
-const WHITE = "#FFFFFF";
 
 /** Every fixed foreground the Mirror chrome draws and the surface under it. */
 const FIXED_PAIRS: ReadonlyArray<{
@@ -40,19 +36,6 @@ const FIXED_PAIRS: ReadonlyArray<{
 }> = [
   { what: "help title", fg: MIRROR_CHROME_TITLE, bg: MIRROR_CHROME_PANEL, min: SMALL_TEXT },
   { what: "help rows", fg: MIRROR_CHROME_BODY, bg: MIRROR_CHROME_PANEL, min: SMALL_TEXT },
-  { what: "menu title", fg: MIRROR_CHROME_TITLE, bg: MIRROR_CHROME_MENU, min: SMALL_TEXT },
-  {
-    what: "menu labels and values",
-    fg: MIRROR_CHROME_BODY,
-    bg: MIRROR_CHROME_MENU,
-    min: SMALL_TEXT,
-  },
-  {
-    what: "menu destructive note",
-    fg: MIRROR_CHROME_DANGER,
-    bg: MIRROR_CHROME_MENU,
-    min: SMALL_TEXT,
-  },
   {
     what: "help destructive note",
     fg: MIRROR_CHROME_DANGER,
@@ -64,15 +47,7 @@ const FIXED_PAIRS: ReadonlyArray<{
   { what: "display name", fg: MIRROR_CHROME_TITLE, bg: STAGE_BLACK, min: SMALL_TEXT },
   { what: "inactive guidance", fg: MIRROR_CHROME_BODY, bg: STAGE_BLACK, min: SMALL_TEXT },
   { what: "key strip glyph", fg: MIRROR_CHROME_BODY, bg: MIRROR_CHROME_KEY_ROW, min: ICON },
-  {
-    what: "selected row title",
-    fg: MIRROR_CHROME_TITLE,
-    bg: MIRROR_CHROME_SELECTED_ROW,
-    min: SMALL_TEXT,
-  },
-  { what: "selected row check", fg: MIRROR_CHROME_BODY, bg: MIRROR_CHROME_SELECTED_ROW, min: ICON },
   { what: "display avatar glyph", fg: MIRROR_CHROME_BODY, bg: DISPLAY_AVATAR, min: ICON },
-  { what: "selected choice", fg: WHITE, bg: MIRROR_CHROME_CHOICE_OVERLAY, min: SMALL_TEXT },
 ];
 
 const THEME_CASES = MOBILE_THEME_IDS.flatMap((themeId) =>
@@ -93,21 +68,9 @@ describe("the Mirror chrome holds WCAG AA in every theme", () => {
         expect(ratio, `${pair.what} ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(pair.min);
       }
 
-      // The fills that stay themed keep their own themed labels: quality
-      // cards, Space chips and command keys must read in both appearances.
+      // The fills that stay themed keep their own themed labels: the command
+      // keys must read in both appearances.
       const themedPairs = [
-        ["quality card", variables["--color-secondary-foreground"], variables["--color-secondary"]],
-        [
-          "quality card selected",
-          variables["--color-primary-foreground"],
-          variables["--color-primary"],
-        ],
-        ["space chip", variables["--color-secondary-foreground"], variables["--color-secondary"]],
-        [
-          "space chip selected",
-          variables["--color-primary-foreground"],
-          variables["--color-primary"],
-        ],
         ["command key", variables["--color-secondary-foreground"], variables["--color-secondary"]],
         [
           "command key selected",

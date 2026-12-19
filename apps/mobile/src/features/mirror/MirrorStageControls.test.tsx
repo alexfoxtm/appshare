@@ -9,12 +9,6 @@ import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { MirrorStage } from "./MirrorStage";
 
-// The native menu is a view the platform draws; its JS module is not a web
-// dependency, so tests stand in a passthrough that keeps its trigger.
-vi.mock("../../components/ui/Menu", () => ({
-  Menu: ({ children }: { children?: ReactNode }) => <>{children}</>,
-}));
-
 const harness = vi.hoisted(() => ({
   width: 390,
   height: 844,

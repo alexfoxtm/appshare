@@ -364,6 +364,9 @@ export function MirrorTopBar(
   },
 ) {
   const gt = useGT();
+  // The native menu owns its presentation; it reports it so the trigger's
+  // expanded state follows.
+  const [moreOpen, setMoreOpen] = useState(false);
   const slots =
     3 +
     (props.microphone ? 1 : 0) +
@@ -442,13 +445,13 @@ export function MirrorTopBar(
           expanded={props.helpOpen === true}
         />
       ) : null}
-      <MirrorMenu actions={props.menu ?? []}>
+      <MirrorMenu actions={props.menu ?? []} onOpenChange={setMoreOpen}>
         <RoundButton
           buttonRef={props.overflowButtonRef}
           label={gt`More options`}
           icon={"ellipsis"}
           onPress={() => {}}
-          expanded={false}
+          expanded={moreOpen}
         />
       </MirrorMenu>
     </>
