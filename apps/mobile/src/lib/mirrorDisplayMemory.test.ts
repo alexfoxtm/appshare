@@ -77,6 +77,36 @@ it("drops a quality-only entry and reports it as forgotten", async () => {
   expect(patches).toEqual([{ mirrorQualityByMac: {} }]);
 });
 
+it.each([
+  {
+    name: "drops a Fit/Fill-only entry and keeps another Mac's",
+    current: { mirrorZoomModeByMac: { "mac-a": "fill", "mac-b": "fit" } },
+    expectedPatch: { mirrorZoomModeByMac: { "mac-b": "fit" } },
+    forgotten: true,
+  },
+  {
+    name: "writes nothing when the Mac has no entry in any map",
+    current: {
+      mirrorLastDisplayByMac: { "mac-b": "d9" },
+      mirrorQualityByMac: { "mac-b": { maxFPS: 60 } },
+      mirrorZoomModeByMac: { "mac-b": "fit" },
+    },
+    expectedPatch: {},
+    forgotten: false,
+  },
+])("forgetMirrorDisplayAfterRemoval $name", async ({ current, expectedPatch, forgotten }) => {
+  const patches: unknown[] = [];
+  const updatePreferences = vi.fn((transform: (current: Memory) => unknown) => {
+    patches.push(transform(current));
+    return Promise.resolve();
+  });
+  expect(await forgetMirrorDisplayAfterRemoval({ macId: "mac-a", updatePreferences })).toBe(
+    forgotten,
+  );
+  expect(updatePreferences).toHaveBeenCalledOnce();
+  expect(patches).toEqual([expectedPatch]);
+});
+
 it("writes nothing when nothing was remembered", async () => {
   const patches: unknown[] = [];
   const updatePreferences = vi.fn((transform: (current: Memory) => unknown) => {
