@@ -1059,8 +1059,8 @@ public final class AppShareMirrorModule: Module {
       // Only the hold that is still current may settle: a newer background
       // owns the slot now.
       let owns = self.backgroundHold.withLock { current -> Bool in
-        guard let current, current.began == began else { return false }
-        $0 = nil
+        guard let held = current, held.began == began else { return false }
+        current = nil
         return true
       }
       guard owns else { return }
@@ -1072,12 +1072,16 @@ public final class AppShareMirrorModule: Module {
       if store.home != nil { store.session.retireEndedAdmission() }
     }
     backgroundHold.withLock { current in
-      // A hold already past the grace is settling, not a fold: never cancel
-      // it, or its leave would be lost.
-      if let current, ContinuousClock.now - current.began < Self.backgroundGrace {
-        current.task.cancel()
+      if let held = current {
+        // A hold past the grace is already settling: leave it, or its leave
+        // would be lost when a later quick return cancels this newer one.
+        guard ContinuousClock.now - held.began < Self.backgroundGrace else {
+          grace.cancel()
+          return
+        }
+        held.task.cancel()
       }
-      $0 = BackgroundHold(began: began, task: grace)
+      current = BackgroundHold(began: began, task: grace)
     }
   }
 
@@ -1086,10 +1090,10 @@ public final class AppShareMirrorModule: Module {
   /// that background still left. `force` is for a module that is going away.
   private func endBackgroundHold(force: Bool = false) {
     backgroundHold.withLock { current in
-      guard let current else { return }
-      if !force, ContinuousClock.now - current.began >= Self.backgroundGrace { return }
-      current.task.cancel()
-      $0 = nil
+      guard let held = current else { return }
+      if !force, ContinuousClock.now - held.began >= Self.backgroundGrace { return }
+      held.task.cancel()
+      current = nil
     }
   }
 
