@@ -3016,6 +3016,45 @@ it("keeps a pending resume through a rotated window list and attaches the next o
   await harness.dispose();
 });
 
+it("re-asks the window list when the return's link replaces its request", async () => {
+  const harness = setup({ resume: true });
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "w1", app: "Notes", title: "Note" });
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+  expect(harness.api.windowRequests).toHaveLength(1);
+
+  // The return adopts a stale connected state and asks; the link is then
+  // replaced, retiring that request before the Mac answered. That is not
+  // proof the window is gone, so the press keeps resuming.
+  await act(async () =>
+    harness.api.emit("onConnectionStateChanged", {
+      phase: "closed",
+      macId: MAC_A,
+      reason: "networkLost",
+    }),
+  );
+  expect(harness.latest().windowResuming).toBe(true);
+  expect(harness.latest().windowResumeNote).toBeNull();
+
+  // The fresh link publishes its offer again: the press asks the Mac again.
+  await act(async () => harness.api.emit("onConnectionStateChanged", connectedA));
+  await act(async () => harness.api.emit("onShareStateChanged", { phase: "none" }));
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+  expect(harness.api.windowRequests).toHaveLength(2);
+
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer));
+    await Promise.resolve();
+  });
+  expect(harness.api.choiceCalls).toEqual([{ offerId: "offer-1", choiceId: "w1" }]);
+  expect(harness.latest().windowResuming).toBe(false);
+  await harness.dispose();
+});
+
 it("resumes a remembered window after a manual opening, not only a window intent", async () => {
   // The person opened Mirror from the Mac row and picked a window there:
   // the return still reattaches it instead of opening the chooser in silence.
