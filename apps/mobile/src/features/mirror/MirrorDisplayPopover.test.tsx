@@ -895,14 +895,20 @@ vi.mock("../../components/ui/Sheet", () => ({
     children,
     onClose,
     title,
+    onAndroidCloseRequest,
   }: {
     children: ReactNode;
     onClose: () => void;
     title?: string;
+    onAndroidCloseRequest?: () => void;
   }) => {
     captured.dismiss(onClose);
     return (
       <section role="dialog" aria-label={title}>
+        <span data-sheet-title={title}>{title}</span>
+        {onAndroidCloseRequest ? (
+          <button aria-label="Close" onClick={onAndroidCloseRequest} />
+        ) : null}
         {children}
       </section>
     );
@@ -1128,6 +1134,22 @@ async function openPopover(options: PopoverEnvironment = {}) {
       : act(async () =>
           container.querySelector<HTMLElement>('[data-testid="mirror-display-scrim"]')!.click(),
         );
+  /** The open help surface: the iOS card, or Android's native sheet title. */
+  const help = () =>
+    isAndroid
+      ? container.querySelector("[data-sheet-title]")
+      : container.querySelector('[data-testid="mirror-help"]');
+  /** Android's sheet dismisses from its own presentation; the mock reports onClose. */
+  const dismissHelp = () => act(async () => captured.dismiss.mock.lastCall![0]());
+  /** The header Close requests dismissal; the presentation then finishes. */
+  const closeHelp = async () => {
+    if (!isAndroid) {
+      await press("Close help");
+      return;
+    }
+    await press("Close");
+    await dismissHelp();
+  };
   const openWindow = async () => {
     await press("More options");
     await press("Window");
@@ -1138,6 +1160,9 @@ async function openPopover(options: PopoverEnvironment = {}) {
     press,
     longPress,
     dismissPicker,
+    help,
+    dismissHelp,
+    closeHelp,
     openWindow,
     actions,
     accessibilityAction,
@@ -3536,13 +3561,13 @@ it("keeps the top bar while Help is open and idle", async () => {
     await using ui = await openPopover({ openDisplay: false });
     await showPicture(ui);
     await ui.press("Gestures and help");
-    expect(ui.button("Close help")).not.toBeNull();
+    expect(ui.help()).not.toBeNull();
     // Help holds the bar exactly like the other anchored surfaces.
     await act(async () => vi.advanceTimersByTime(5_000));
     expect(ui.button("Gestures and help")).not.toBeNull();
-    expect(ui.button("Close help")).not.toBeNull();
+    expect(ui.help()).not.toBeNull();
     expect(ui.button("Show controls")).toBeNull();
-    await ui.press("Close help");
+    await ui.closeHelp();
     await act(async () => vi.advanceTimersByTime(5_000));
     expect(ui.button("Show controls")).not.toBeNull();
   } finally {
@@ -4614,7 +4639,9 @@ it("switches Fit and Fill in More on the mounted picture without dismissing it",
   expect(native.fit).toHaveBeenCalledTimes(2);
 });
 
-it("bounds the help sheet above the IME in a cramped pane", async () => {
+// Android presents the native sheet, whose IME handling is the platform's;
+// the card's rect math is iOS only.
+it.skipIf(isAndroid)("bounds the help sheet above the IME in a cramped pane", async () => {
   keyboard.visible = true;
   keyboard.height = 300;
   try {
@@ -4721,21 +4748,31 @@ it("closes the Display picker and the help sheet on an outside tap", async () =>
   expect(ui.card()).toBeNull();
 
   await ui.press("Gestures and help");
-  expect(ui.container.querySelector('[data-testid="mirror-help"]')).not.toBeNull();
-  await act(async () =>
-    ui.container.querySelector<HTMLElement>('[data-testid="mirror-help-scrim"]')!.click(),
-  );
-  expect(ui.container.querySelector('[data-testid="mirror-help"]')).toBeNull();
+  expect(ui.help()).not.toBeNull();
+  if (isAndroid) {
+    // The native sheet dismisses from its own presentation, not a JS scrim.
+    await ui.dismissHelp();
+  } else {
+    await act(async () =>
+      ui.container.querySelector<HTMLElement>('[data-testid="mirror-help-scrim"]')!.click(),
+    );
+  }
+  expect(ui.help()).toBeNull();
 });
 
 it("closes the help sheet with Back before the menu", async () => {
   await using ui = await openPopover({ openDisplay: false });
   await ui.press("Gestures and help");
-  expect(ui.container.querySelector('[data-testid="mirror-help"]')).not.toBeNull();
-  await act(async () => {
-    captured.back.at(-1)!();
-  });
-  expect(ui.container.querySelector('[data-testid="mirror-help"]')).toBeNull();
+  expect(ui.help()).not.toBeNull();
+  if (isAndroid) {
+    // Back belongs to the native sheet, which dismisses before any JS handler.
+    await ui.dismissHelp();
+  } else {
+    await act(async () => {
+      captured.back.at(-1)!();
+    });
+  }
+  expect(ui.help()).toBeNull();
 });
 
 it("closes the help sheet from its Close button and returns focus to the ?", async () => {
@@ -4743,9 +4780,9 @@ it("closes the help sheet from its Close button and returns focus to the ?", asy
   vi.stubGlobal("requestAnimationFrame", frame);
   await using ui = await openPopover({ openDisplay: false });
   await ui.press("Gestures and help");
-  expect(ui.container.querySelector('[data-testid="mirror-help"]')).not.toBeNull();
-  await ui.press("Close help");
-  expect(ui.container.querySelector('[data-testid="mirror-help"]')).toBeNull();
+  expect(ui.help()).not.toBeNull();
+  await ui.closeHelp();
+  expect(ui.help()).toBeNull();
   // The restore waits one frame, then focuses the trigger that opened the sheet.
   expect(frame).toHaveBeenCalledTimes(1);
   frame.mock.lastCall![0](0);
@@ -4759,9 +4796,9 @@ it("returns focus to More when Help was opened from its menu", async () => {
   await using ui = await openPopover({ openDisplay: false, window: { width: 320, height: 568 } });
   await ui.press("More options");
   await ui.press("Gestures & help");
-  expect(ui.container.querySelector('[data-testid="mirror-help"]')).not.toBeNull();
-  await ui.press("Close help");
-  expect(ui.container.querySelector('[data-testid="mirror-help"]')).toBeNull();
+  expect(ui.help()).not.toBeNull();
+  await ui.closeHelp();
+  expect(ui.help()).toBeNull();
   expect(frame).toHaveBeenCalledTimes(1);
   frame.mock.lastCall![0](0);
   // More opened it, so More takes the focus back: the `?` is not drawn.
@@ -4773,31 +4810,41 @@ it("resolves Help's focus target against the layout at close, not at open", asyn
   vi.stubGlobal("requestAnimationFrame", frame);
   await using ui = await openPopover({ openDisplay: false, window: { width: 900, height: 1350 } });
   await ui.press("Gestures and help");
-  expect(ui.container.querySelector('[data-testid="mirror-help"]')).not.toBeNull();
+  expect(ui.help()).not.toBeNull();
   // A rotation or the keyboard folding the bar happens while the sheet is
   // open: `?` is gone by the time it closes.
   environment.window = { width: 320, height: 568 };
   await ui.rerender();
   expect(ui.button("Gestures and help")).toBeNull();
-  await ui.press("Close help");
+  await ui.closeHelp();
   frame.mock.lastCall![0](0);
   // The origin is re-resolved at close: More, the control still drawn.
   expect(captured.focus).toHaveBeenCalledExactlyOnceWith(43);
 });
 
-it("keeps Help's Close and last row reachable at max type with the keyboard nearly full", async () => {
+it("keeps Help readable at max type with the keyboard nearly full", async () => {
   await using ui = await openPopover({ window: { width: 320, height: 568 } });
-  // A live control grant lets the cramped sheet drop the IME.
+  // A live control grant lets the cramped iOS card drop the IME.
   await startSharedControl(ui);
   environment.fontScale = 3.12;
   keyboard.visible = true;
   keyboard.height = 540;
+  const imeRequests = native.setRouteKeyboard.mock.calls.length;
   try {
     await ui.rerender();
     await ui.press("More options");
     await ui.press("Gestures & help");
+    expect(ui.help()).not.toBeNull();
+    // The last gesture is in the sheet at the largest type under the IME.
+    expect(ui.container.textContent).toContain("Pinch = local zoom (Fit resets)");
+    if (isAndroid) {
+      // The native sheet owns the IME: nothing asks the Mac to drop it.
+      expect(native.setRouteKeyboard.mock.calls.length).toBe(imeRequests);
+      await ui.dismissHelp();
+      expect(ui.help()).toBeNull();
+      return;
+    }
     const help = ui.container.querySelector<HTMLElement>('[data-testid="mirror-help"]')!;
-    expect(help).not.toBeNull();
     // The panel keeps its floor: header plus one readable row, never zero.
     const floor = helpPanelMinimums(3.12);
     expect(Number.parseFloat(help.style.maxHeight || "0")).toBeGreaterThanOrEqual(floor.readable);
@@ -4837,7 +4884,8 @@ it("keeps Help's Close and last row reachable at max type with the keyboard near
   }
 });
 
-it("closes the help sheet on the assistive escape gesture", async () => {
+// The VoiceOver escape gesture is iOS's; Android's sheet closes from Back.
+it.skipIf(isAndroid)("closes the help sheet on the assistive escape gesture", async () => {
   await using ui = await openPopover({ openDisplay: false });
   await ui.press("Gestures and help");
   const help = ui.container.querySelector<HTMLElement>('[data-testid="mirror-help"]')!;
@@ -5327,7 +5375,7 @@ it("prioritizes a refusal without moving or intercepting the picture and yields 
     // Help is the same owner.
     await ui.press("Gestures and help");
     expect(notice()!.style.opacity).toBe("0");
-    await ui.press("Close help");
+    await ui.closeHelp();
     expect(notice()!.style.opacity).toBe("1");
     await act(async () => vi.advanceTimersByTimeAsync(16000));
     expect(notice()).toBeNull();

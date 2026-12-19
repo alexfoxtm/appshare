@@ -169,6 +169,14 @@ vi.mock("../../components/ui/GlassSurface", () => ({
 vi.mock("../../components/ui/Menu", () => ({
   Menu: ({ children }: { children?: ReactNode }) => <>{children}</>,
 }));
+// MirrorChromeSurface imports the native sheet and safe-area hooks for its
+// Android help sheet; this suite never mounts them, so stand them in.
+vi.mock("../../components/ui/Sheet", () => ({
+  Sheet: ({ children }: { children?: ReactNode }) => <>{children}</>,
+}));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
 vi.mock("../../components/ui/RowPressable", () => ({
   RowPressable: ({
     children,

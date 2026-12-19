@@ -74,6 +74,46 @@ const press = vi.hoisted(() => {
   };
 });
 
+/**
+ * T3's native sheet as Android presents it: a titled dialog whose header Close
+ * requests dismissal. The real one owns the insets, the IME and Back; the
+ * harness records the props so the help cases can pin what MirrorHelpPopover
+ * hands it.
+ */
+const sheet = vi.hoisted(() => ({
+  props: null as null | {
+    title: string;
+    closing?: boolean;
+    onClose: () => void;
+    onAndroidCloseRequest?: () => void;
+  },
+}));
+
+vi.mock("../../components/ui/Sheet", () => ({
+  Sheet: (props: {
+    title: string;
+    closing?: boolean;
+    onClose: () => void;
+    onAndroidCloseRequest?: () => void;
+    children?: ReactNode;
+  }) => {
+    sheet.props = props;
+    return (
+      <section role="dialog" aria-label={props.title}>
+        <span role="heading" data-class="">
+          {props.title}
+        </span>
+        {props.onAndroidCloseRequest ? (
+          <button aria-label="Close" onClick={props.onAndroidCloseRequest} />
+        ) : null}
+        {props.children}
+      </section>
+    );
+  },
+}));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
 vi.mock("react-native", () => {
   const a11y = (props: {
@@ -916,7 +956,7 @@ test("a disabled strip refuses every key without hiding the row", async () => {
   }
 });
 
-test("the help popover is the compact anchored platter with five gesture rows", async () => {
+test("the help surface lists five gesture rows for the active mode", async () => {
   const screen = setup();
   try {
     await screen.mount(
@@ -928,6 +968,37 @@ test("the help popover is the compact anchored platter with five gesture rows", 
         onClose={() => {}}
       />,
     );
+    if (isAndroid) {
+      // The native sheet: its header carries the title and the rows read under it.
+      const dialog = screen.container.querySelector('[role="dialog"]')!;
+      expect(dialog.getAttribute("aria-label")).toBe("Direct Touch gestures");
+      expect(typeof sheet.props?.onAndroidCloseRequest).toBe("function");
+      // TalkBack order: the title first, then each gesture row in turn.
+      const text = screen.container.textContent ?? "";
+      let cursor = -1;
+      for (const line of [
+        "Direct Touch gestures",
+        "Tap = click where you point",
+        "Hold & drag = drag",
+        "2-finger drag = scroll",
+        "2-finger tap = right-click",
+        "Pinch = local zoom (Fit resets)",
+      ]) {
+        const at = text.indexOf(line, cursor + 1);
+        expect(at, line).toBeGreaterThan(cursor);
+        cursor = at;
+      }
+      // Fit is the supported reset the zoom switch offers; no double-tap
+      // recognizer exists on the picture, so the sheet never promises one.
+      expect(text).not.toContain("double-tap");
+      // No hand-placed card: the native sheet owns the presentation.
+      expect(screen.container.querySelector('[data-testid="mirror-help"]')).toBeNull();
+      const row = [...screen.container.querySelectorAll("span")].find(
+        (span) => span.textContent === "Pinch = local zoom (Fit resets)",
+      )!;
+      expect(row.getAttribute("data-class")).toContain(bodyText);
+      return;
+    }
     const popover = screen.container.querySelector('[data-testid="mirror-help"]')!;
     const width = (screen.styleOf(popover).width ?? 0) as number;
     expect(width).toBeLessThanOrEqual(272);
@@ -952,47 +1023,115 @@ test("the help popover is the compact anchored platter with five gesture rows", 
     expect(title.getAttribute("data-class")).toContain(titleText);
     const row = spans.find((span) => span.textContent === "Pinch = local zoom (Fit resets)")!;
     expect(row.getAttribute("data-class")).toContain(bodyText);
-    if (!isAndroid) {
-      for (const span of spans.filter(
-        (candidate) => candidate.getAttribute("data-class") !== null,
-      )) {
-        expect(span.getAttribute("data-class")).not.toContain("text-foreground");
-      }
+    for (const span of spans.filter((candidate) => candidate.getAttribute("data-class") !== null)) {
+      expect(span.getAttribute("data-class")).not.toContain("text-foreground");
     }
   } finally {
     await screen.dispose();
   }
 });
 
-test("a cramped help sheet keeps its floor and asks the IME to drop", async () => {
-  const screen = setup();
-  const dismiss = vi.fn();
-  try {
-    await screen.mount(
-      <MirrorHelpPopover
-        anchor={{ x: 300, y: 120, width: 48, height: 48 }}
-        mode="touchpad"
-        window={{ width: 320, height: 200 }}
-        safeArea={{ top: 0, bottom: 0, left: 0, right: 0 }}
-        bottomBound={60}
-        imeVisible
-        onDismissIme={dismiss}
-        fontScale={3.12}
-        onClose={() => {}}
-      />,
-    );
-    const popover = screen.container.querySelector('[data-testid="mirror-help"]')!;
-    const style = screen.styleOf(popover);
-    // The header and one row at max type, never the zero the IME left.
-    expect(style.maxHeight).toBeGreaterThanOrEqual(helpPanelMinimums(3.12).readable);
-    // And the guaranteed panel still sits inside the window.
-    expect((style.top ?? 0) + (style.maxHeight ?? 0)).toBeLessThanOrEqual(200);
-    // One ask per cramped opening, so the IME drops and the layout recomputes.
-    expect(dismiss).toHaveBeenCalledOnce();
-  } finally {
-    await screen.dispose();
-  }
-});
+test.skipIf(!isAndroid)(
+  "the Android help sheet closes through the sheet, not a JS scrim",
+  async () => {
+    const screen = setup();
+    const onClose = vi.fn();
+    try {
+      await screen.mount(
+        <MirrorHelpPopover
+          anchor={{ x: 300, y: 28, width: 48, height: 48 }}
+          mode="touchpad"
+          window={{ width: 390, height: 844 }}
+          safeArea={{ top: 0, bottom: 0, left: 0, right: 0 }}
+          onClose={onClose}
+        />,
+      );
+      expect(screen.container.querySelector('[data-testid="mirror-help-scrim"]')).toBeNull();
+      expect(sheet.props?.title).toBe("Trackpad gestures");
+      // The touchpad mode keeps its own two rows; Direct Touch's are not shown.
+      const text = screen.container.textContent ?? "";
+      expect(text).toContain("Slide = move the Mac pointer");
+      expect(text).toContain("Tap = click");
+      expect(text).not.toContain("Hold & drag = drag");
+      expect(sheet.props?.closing).not.toBe(true);
+      // The header Close only requests dismissal; the native presentation
+      // finishes first and reports it once through onClose.
+      await act(async () => {
+        screen.container.querySelector<HTMLElement>('button[aria-label="Close"]')!.click();
+      });
+      expect(sheet.props?.closing).toBe(true);
+      expect(onClose).not.toHaveBeenCalled();
+      await act(async () => sheet.props!.onClose());
+      expect(onClose).toHaveBeenCalledOnce();
+    } finally {
+      await screen.dispose();
+    }
+  },
+);
+
+test.skipIf(isAndroid)(
+  "a cramped iOS help card keeps its floor and asks the IME to drop",
+  async () => {
+    const screen = setup();
+    const dismiss = vi.fn();
+    try {
+      await screen.mount(
+        <MirrorHelpPopover
+          anchor={{ x: 300, y: 120, width: 48, height: 48 }}
+          mode="touchpad"
+          window={{ width: 320, height: 200 }}
+          safeArea={{ top: 0, bottom: 0, left: 0, right: 0 }}
+          bottomBound={60}
+          imeVisible
+          onDismissIme={dismiss}
+          fontScale={3.12}
+          onClose={() => {}}
+        />,
+      );
+      const popover = screen.container.querySelector('[data-testid="mirror-help"]')!;
+      const style = screen.styleOf(popover);
+      // The header and one row at max type, never the zero the IME left.
+      expect(style.maxHeight).toBeGreaterThanOrEqual(helpPanelMinimums(3.12).readable);
+      // And the guaranteed panel still sits inside the window.
+      expect((style.top ?? 0) + (style.maxHeight ?? 0)).toBeLessThanOrEqual(200);
+      // One ask per cramped opening, so the IME drops and the layout recomputes.
+      expect(dismiss).toHaveBeenCalledOnce();
+    } finally {
+      await screen.dispose();
+    }
+  },
+);
+
+test.skipIf(!isAndroid)(
+  "the Android help sheet leaves the IME alone: the platform sheet stays readable under it",
+  async () => {
+    const screen = setup();
+    const dismiss = vi.fn();
+    try {
+      await screen.mount(
+        <MirrorHelpPopover
+          anchor={{ x: 300, y: 120, width: 48, height: 48 }}
+          mode="touchpad"
+          window={{ width: 320, height: 200 }}
+          safeArea={{ top: 0, bottom: 0, left: 0, right: 0 }}
+          bottomBound={60}
+          imeVisible
+          onDismissIme={dismiss}
+          fontScale={3.12}
+          onClose={() => {}}
+        />,
+      );
+      // The sheet handles the IME itself: no bottom bound, no rect-sized card
+      // and no request to drop the keyboard before the gestures can be read.
+      expect(dismiss).not.toHaveBeenCalled();
+      expect(screen.container.querySelector('[data-testid="mirror-help"]')).toBeNull();
+      expect(screen.container.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(screen.container.textContent).toContain("Pinch = local zoom (Fit resets)");
+    } finally {
+      await screen.dispose();
+    }
+  },
+);
 
 test("the display item reads the current display as its value; an open surface reports expanded", async () => {
   const screen = setup();
