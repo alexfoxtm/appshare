@@ -159,8 +159,8 @@ export function MirrorCommandStrip(props: {
   readonly onPasteText?: ((text: string) => void) | undefined;
   /** A screen reader keeps the strip one press at a time: no hold repeats. */
   readonly screenReader?: boolean;
-  /** Room the floating rail takes at the strip's end, kept clear while scrolling. */
-  readonly trailingInset?: number;
+  /** Room the floating rail takes on its side, kept clear while scrolling. */
+  readonly contentInset?: { readonly left: number; readonly right: number };
 }) {
   const gt = useGT();
   // The row's viewport, content and offset decide which edge still hides keys:
@@ -379,12 +379,13 @@ export function MirrorCommandStrip(props: {
         // A sideways drag takes the row away from the key: the hold ends.
         onScrollBeginDrag={endHold}
         // The trailing pad gives the last key the fade's width back, so it is
-        // never half-drawn under the edge, plus the rail's own width when the
-        // row runs under a floating rail.
+        // never half-drawn under the edge; the floating rail's side gets its
+        // own room so the first (or last) key can scroll out from under it.
         contentContainerStyle={{
           alignItems: "center",
           gap: 6,
-          paddingRight: EDGE_FADE_PAD + Math.max(0, props.trailingInset ?? 0),
+          paddingLeft: Math.max(0, props.contentInset?.left ?? 0),
+          paddingRight: EDGE_FADE_PAD + Math.max(0, props.contentInset?.right ?? 0),
         }}
       >
         {MIRROR_MODIFIER_KEYS.map((entry) => (

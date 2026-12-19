@@ -10,7 +10,7 @@
 import { describe, expect, test } from "vite-plus/test";
 
 import { duoStatusPillFrame, resolveDuoRail, type DuoRailRegion } from "../../lib/duoRail.ts";
-import { deriveMirrorChrome } from "./mirrorChrome.ts";
+import { deriveMirrorChrome, mirrorKeyRowClearance } from "./mirrorChrome.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
 
 const overlap = (a: MirrorRect, b: MirrorRect): boolean =>
@@ -82,7 +82,7 @@ const POSTURES: ReadonlyArray<Posture> = [
   },
 ];
 
-function mirrorChrome(posture: Posture) {
+function mirrorChrome(posture: Posture, keyboardReservedHeight = 0) {
   const { window, safeArea, verticalBarEdge, pill, rightBarInsets } = posture;
   return deriveMirrorChrome({
     window,
@@ -90,7 +90,7 @@ function mirrorChrome(posture: Posture) {
     platform: "ios",
     hinge: null,
     duo: true,
-    keyboardReservedHeight: 0,
+    keyboardReservedHeight,
     metrics: {
       ...window,
       safeArea,
@@ -168,5 +168,32 @@ describe("the Duo rail clears the status pill", () => {
       const rail = mirrorChrome(posture).sideBarItems!;
       expect(rail.y).toBe(pill.y + pill.height);
     }
+  });
+
+  test("the key row clears a trailing rail in flat posture", () => {
+    const posture = POSTURES.find((entry) => entry.name === "flat")!;
+    const chrome = mirrorChrome(posture, 200);
+    expect(chrome.keysStrip).not.toBeNull();
+    const clearance = mirrorKeyRowClearance({ strip: chrome.keysStrip, rail: chrome.sideBar });
+    expect(clearance).toEqual({ left: 0, right: 84 });
+    // At rest the row's last key ends left of the rail's column.
+    expect(chrome.keysStrip!.x + chrome.keysStrip!.width - clearance.right).toBeLessThanOrEqual(
+      chrome.sideBar!.x,
+    );
+  });
+
+  test("the key row clears a leading rail in book posture", () => {
+    // The reviewed book report: 678 x 466, a 180 pt pill, a 200 pt keyboard.
+    const posture = POSTURES.find((entry) => entry.name === "book")!;
+    const chrome = mirrorChrome(posture, 200);
+    expect(chrome.keysStrip).toEqual({ x: 0, y: 222, width: 678, height: 44 });
+    expect(chrome.sideBarItems).toEqual({ x: 0, y: 180, width: 56, height: 266 });
+    const clearance = mirrorKeyRowClearance({ strip: chrome.keysStrip, rail: chrome.sideBar });
+    // The rail is on the leading edge: the FIRST key must start to its right,
+    // not the last one stopping short of it on the other side.
+    expect(clearance).toEqual({ left: 56, right: 0 });
+    expect(chrome.keysStrip!.x + clearance.left).toBeGreaterThanOrEqual(
+      chrome.sideBar!.x + chrome.sideBar!.width,
+    );
   });
 });

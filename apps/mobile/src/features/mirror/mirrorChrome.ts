@@ -1214,3 +1214,31 @@ export function matchRequestSize(
   }
   return { width: rect.width, height: rect.height };
 }
+
+/** The room the key row keeps clear on each side, in the strip's own points. */
+export type MirrorKeyRowClearance = {
+  readonly left: number;
+  readonly right: number;
+};
+
+/**
+ * The key row's content clearance around the floating rail. The rail's side is
+ * the one it actually draws on - the trailing edge in flat posture, the leading
+ * edge in book - so the first (or last) key can always be scrolled out from
+ * under it. The row itself stays as wide as the keyboard.
+ */
+export function mirrorKeyRowClearance(input: {
+  readonly strip: MirrorRect | null;
+  readonly rail: MirrorRect | null;
+}): MirrorKeyRowClearance {
+  const strip = input.strip;
+  const rail = input.rail;
+  if (strip === null || rail === null || strip.width <= 0 || rail.width <= 0) {
+    return { left: 0, right: 0 };
+  }
+  const stripCenter = strip.x + strip.width / 2;
+  const railCenter = rail.x + rail.width / 2;
+  return railCenter < stripCenter
+    ? { left: Math.max(0, rail.x + rail.width - strip.x), right: 0 }
+    : { left: 0, right: Math.max(0, strip.x + strip.width - rail.x) };
+}

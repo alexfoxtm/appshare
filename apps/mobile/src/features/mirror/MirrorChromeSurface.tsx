@@ -27,6 +27,7 @@ import {
   mirrorTopBarFit,
   MIRROR_BAR_NAME_MIN,
   MIRROR_BAR_PILL_FIXED,
+  type MirrorKeyRowClearance,
 } from "./mirrorChrome.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { useReduceMotion } from "./mirrorReduceMotion.ts";
@@ -788,8 +789,8 @@ export function MirrorKeyStrip(props: {
   readonly onPasteText?: ((text: string) => void) | undefined;
   /** A screen reader keeps the key row one press at a time: no hold repeats. */
   readonly screenReader?: boolean;
-  /** Room the floating rail takes at the row's end, so its last key stays reachable. */
-  readonly trailingInset?: number;
+  /** Room the floating rail takes on its side, so its keys stay reachable. */
+  readonly railClearance?: MirrorKeyRowClearance;
 }) {
   const gt = useGT();
   return (
@@ -818,7 +819,7 @@ export function MirrorKeyStrip(props: {
           onPress={props.onPress}
           onPasteText={props.onPasteText}
           screenReader={props.screenReader}
-          trailingInset={props.trailingInset}
+          contentInset={props.railClearance}
         />
       </View>
       {props.onHide !== undefined &&

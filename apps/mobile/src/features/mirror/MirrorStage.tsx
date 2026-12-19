@@ -111,6 +111,7 @@ import {
   foldBarAuditLine,
   matchRequestSize,
   mirrorCompactWindow,
+  mirrorKeyRowClearance,
   restingChromeInput,
   windowIsSmallerThanScreen,
   type MirrorChromeInput,
@@ -2425,7 +2426,10 @@ export function MirrorStage(props: {
                 onPress={keyRow?.onPress ?? (() => {})}
                 onPasteText={onPasteText}
                 screenReader={screenReader}
-                trailingInset={railChrome.vertical ? (railChrome.sideBar?.width ?? 0) : 0}
+                railClearance={mirrorKeyRowClearance({
+                  strip: railChrome.keysStrip,
+                  rail: railChrome.vertical ? railChrome.sideBar : null,
+                })}
                 {...(railChrome.vertical || railChrome.keyboardInTopBar
                   ? {}
                   : {
