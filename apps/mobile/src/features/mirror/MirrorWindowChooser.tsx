@@ -180,12 +180,14 @@ export function MirrorWindowChooser(props: {
   // A pick owns the share: an open answer that lands later must not restart
   // it. The ref, not a prop, because the in-flight open holds an old render.
   const pickedRef = useRef(false);
-  // A restart (Try again, Refresh) or a refused pick tears the pick down, so
-  // the next open may refresh the chooser again.
+  // A restart (Try again, Refresh) or a refused pick abandons the pick: only
+  // then may the next open refresh the chooser. An accepted pick leaves the
+  // chooser on its pending window with no choosing flag, and stays guarded.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors the pick's live owner into the ref the in-flight open reads
   useEffect(() => {
-    if (!props.choosing) pickedRef.current = false;
-  }, [props.choosing]);
+    if (props.restarting || (props.state === "choices" && !props.choosing))
+      pickedRef.current = false;
+  }, [props.restarting, props.state, props.choosing]);
   // The window this chooser is opening, kept from the press itself with the
   // icon already on the phone: the list is withdrawn once the choice is sent,
   // and the wait still shows which window is coming.

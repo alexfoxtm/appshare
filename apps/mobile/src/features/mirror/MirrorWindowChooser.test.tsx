@@ -1101,6 +1101,45 @@ it("ignores an open answer that lands after a window was picked", async () => {
   expect(restarts.count).toBe(0);
 });
 
+it("still ignores a late answer once the pick was accepted", async () => {
+  const restarts = { count: 0 };
+  let releaseOpen: (() => void) | undefined;
+  const restartWindow = () => {
+    restarts.count += 1;
+  };
+  current = session({ restartWindow });
+  harness.nativeModule.requestInstalledApps = async () => [{ id: "c1", app: "Safari" }];
+  harness.nativeModule.openInstalledApp = async () => {
+    await new Promise<void>((resolve) => {
+      releaseOpen = resolve;
+    });
+    return { outcome: "opened" };
+  };
+  await using ui = await renderStage();
+  await ui.press("Open an app");
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  await ui.press("Safari, Pull request #294");
+
+  // The pick is accepted: choosing goes true, then false, and the chooser
+  // stays mounted on the pending window.
+  current = session({ choosing: true, restartWindow });
+  await ui.rerender();
+  current = session({
+    choosing: false,
+    pendingOffer: undefined,
+    restartWindow,
+    sources: {
+      screen: { offered: true, canControl: false, displays: [] },
+      window: { offered: false },
+    },
+  });
+  await ui.rerender();
+  await act(async () => {
+    releaseOpen?.();
+  });
+  expect(restarts.count).toBe(0);
+});
+
 it("refreshes again after a restart tore the pick down", async () => {
   const restarts = { count: 0 };
   const restartWindow = () => {
