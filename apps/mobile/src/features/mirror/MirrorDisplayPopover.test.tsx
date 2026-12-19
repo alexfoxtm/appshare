@@ -2400,6 +2400,45 @@ it.skipIf(!isAndroid)("a recreated screen restores Fill, Trackpad and the keyboa
   }
 });
 
+it.skipIf(!isAndroid)(
+  "a second recreation before the IME returns still asks for the keyboard",
+  async () => {
+    const key = "fixture-recreation-twice";
+    // A screen with the keyboard up files it under the press key.
+    {
+      const first = await openPopover({ screenKey: key });
+      await startSharedControl(first);
+      keyboard.visible = true;
+      keyboard.height = 300;
+      await first.rerender();
+      expect(first.button("Hide keyboard")).not.toBeNull();
+      await first[Symbol.asyncDispose]();
+    }
+    // The recreation dropped the IME, and a second one comes before it returns.
+    keyboard.visible = false;
+    keyboard.height = 0;
+    {
+      const second = await openPopover({ screenKey: key });
+      await startSharedControl(second);
+      await second[Symbol.asyncDispose]();
+    }
+    try {
+      const third = await openPopover({ screenKey: key });
+      await startSharedControl(third);
+      expect(native.setRouteKeyboard).toHaveBeenCalledWith(
+        "fixture-owner",
+        "fixture-focus",
+        true,
+        activeControl.screen.controlRevision,
+      );
+      await third[Symbol.asyncDispose]();
+    } finally {
+      keyboard.visible = false;
+      keyboard.height = 0;
+    }
+  },
+);
+
 it("withdraws the active grant before switching displays after a stream resize", async () => {
   const window = { width: 951, height: 669 };
   const insets = { top: 0, bottom: 34, left: 0, right: 84 };

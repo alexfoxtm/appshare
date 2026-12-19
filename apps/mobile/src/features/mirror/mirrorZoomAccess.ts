@@ -231,7 +231,11 @@ export function useMirrorZoomAccess({
       return;
     }
     const due = restart.current;
-    if (due.pending && !busy && (due.from === null || !samePane(due.from, next.pane))) {
+    // Re-arm on every settled report, even one at the old pane: a fold's
+    // first reports are the old pane, and the quiet one is the destination.
+    // Only the Galaxy keeps its mode, so only it needs to end a re-choice
+    // whose pane never moved.
+    if (due.pending && !busy && (keepMode || due.from === null || !samePane(due.from, next.pane))) {
       due.viewport = next;
       if (due.timer !== null) clearTimeout(due.timer);
       due.timer = setTimeout(() => {
@@ -301,6 +305,9 @@ export function useMirrorZoomAccess({
       if (!due.pending || busy || settled === null || !current()) return;
       due.pending = false;
       due.viewport = null;
+      // The pane never changed: the kept mode already fits it, and the switch
+      // must read viewports again instead of waiting for a pane that never comes.
+      if (keepMode && due.from !== null && samePane(due.from, settled.pane)) return;
       // The Galaxy keeps the person's Fit or Fill across a fold; elsewhere
       // the start rule reads the new pane again.
       const mode = keepMode ? due.mode : autoStartMode(settled, windowShare, galaxy);

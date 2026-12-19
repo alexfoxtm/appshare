@@ -34,7 +34,7 @@ vi.mock("expo", () => ({
   requireOptionalNativeModule: () => null,
 }));
 
-import { useMirrorZoomAccess } from "./mirrorZoomAccess.ts";
+import { MIRROR_RECHOICE_SETTLE_MS, useMirrorZoomAccess } from "./mirrorZoomAccess.ts";
 
 type Token = { macId: string; gen: number; owner: string | undefined };
 type Props = Parameters<typeof useMirrorZoomAccess>[0];
@@ -255,6 +255,33 @@ test("busy refuses the access actions; a window share keeps them and names Fit w
     await run(env, "fit");
     expect(env.view.fit).toHaveBeenCalledWith({ animated: false });
   } finally {
+    await env.dispose();
+  }
+});
+
+test("a display change that keeps the pane stops holding the switch", async () => {
+  const env = await setup({ reduceMotion: true });
+  try {
+    env.props.keepMode = true;
+    await env.update();
+    await show(env, viewport());
+    expect(env.result.current.mode).toBe("fit");
+
+    vi.useFakeTimers();
+    env.props.display = "expanded";
+    await env.update();
+    // A fold reports the old pane first; the switch holds while panes move.
+    await act(async () => env.result.current.record(viewport()));
+    await act(async () => {
+      vi.advanceTimersByTime(MIRROR_RECHOICE_SETTLE_MS);
+    });
+    // The pane never changed, so the re-choice ends and the switch reads again.
+    await act(async () =>
+      env.result.current.record(viewport({ zoom: 2, isFit: false, isCover: true })),
+    );
+    expect(env.result.current.mode).toBe("fill");
+  } finally {
+    vi.useRealTimers();
     await env.dispose();
   }
 });

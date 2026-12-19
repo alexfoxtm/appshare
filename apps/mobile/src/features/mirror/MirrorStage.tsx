@@ -813,18 +813,27 @@ export function MirrorStage(props: {
    * follows the real IME, never an intention.
    */
   const keyboardRestore = useRef(keepScreen && keptScreen.keyboard === true);
+  /** The one ask is in flight; a control re-render must not repeat it. */
+  const keyboardAsked = useRef(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the native control presentation to bring the IME back
   useEffect(() => {
-    if (!keyboardRestore.current) return;
+    if (!keyboardRestore.current || keyboardAsked.current) return;
     if (session.control.phase !== "active" || !session.control.canToggleKeyboard) return;
-    keyboardRestore.current = false;
+    keyboardAsked.current = true;
     void session.control.setKeyboard(true).then((message) => {
+      // The drawn keyboard owns the record from here: the ask either shows it
+      // or ends, and the person's own toggle has already answered.
+      keyboardRestore.current = false;
       if (message !== null) setNotice(message);
     });
   }, [session.control]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the screen's record in step with the drawn keyboard
   useEffect(() => {
-    if (keepScreen) keepMirrorScreenState(screenKey, { keyboard: keyboardDrawn });
+    if (!keepScreen) return;
+    // A restore still waiting for the IME owns the answer: a drawn false now
+    // must not erase the keyboard a second recreation would restore.
+    if (keyboardRestore.current) return;
+    keepMirrorScreenState(screenKey, { keyboard: keyboardDrawn });
   }, [keepScreen, keyboardDrawn, screenKey]);
   const keyboardControl = capsuleSlotFree
     ? {
