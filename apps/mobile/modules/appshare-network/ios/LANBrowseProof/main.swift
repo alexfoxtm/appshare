@@ -10,18 +10,19 @@ import Foundation
 // bounding, active-generation fencing, network-loss cancel, raw-TXT
 // null-vs-empty provenance, dotted IPv6 tails, canonical dedup,
 // match-before-cap paired candidates with deterministic order, and the
-// service-name unescape. The adapter (LANBrowseAdapter) is covered by the
-// iphonesimulator SDK typecheck; it is never instantiated here and performs
-// no browsing on this machine.
+// service-name unescape. The adapter (LANBrowseAdapter) and the session
+// opener are compiled with the Home closure; nothing browses on this machine.
 //
 // Build + run (from the repo root):
+//   I=apps/mobile/modules/appshare-network/ios
 //   swiftc -o /tmp/lan-browse-proof \
-//     apps/mobile/modules/appshare-network/ios/RemoteIdentity.swift \
-//     apps/mobile/modules/appshare-network/ios/PairedMacs.swift \
-//     apps/mobile/modules/appshare-network/ios/LANDiscoverySeam.swift \
-//     apps/mobile/modules/appshare-network/ios/LANBrowseSeam.swift \
-//     apps/mobile/modules/appshare-network/ios/LANBrowseAdapter.swift \
-//     apps/mobile/modules/appshare-network/ios/LANBrowseProof/main.swift \
+//     $I/RemoteIdentity.swift $I/PairedMacs.swift $I/DeviceIdentity.swift \
+//     $I/AppShareNetworkPolicy.swift $I/EmbeddedPairLink.swift $I/PairingWire.swift \
+//     $I/PairingProof.swift $I/PairingPAKE.swift $I/HomePathStatus.swift $I/NetworkEngine.swift \
+//     $I/SessionDialer.swift $I/NetworkPairing.swift $I/LANDiscoverySeam.swift \
+//     $I/LANRoute.swift $I/LANBrowseSeam.swift $I/LANBrowseAdapter.swift $I/LANKeepalive.swift \
+//     $I/LANAuthenticatedSession.swift $I/LANPairLink.swift $I/HomeMirrorRoute.swift \
+//     $I/LANPairing.swift $I/HomePairingStore.swift $I/LANBrowseProof/main.swift \
 //   && /tmp/lan-browse-proof
 //
 // Excluded from the pod on purpose: the podspec's `source_files = '*.swift'`
@@ -437,6 +438,35 @@ check("interface-kind-truth-table",
       LANBrowseSeam.interfaceKindOf(wifi: true, ethernet: false, vpn: true, cellular: false, notVPN: true) == nil &&
       LANBrowseSeam.interfaceKindOf(wifi: true, ethernet: false, vpn: false, cellular: true, notVPN: true) == nil &&
       LANBrowseSeam.interfaceKindOf(wifi: true, ethernet: false, vpn: false, cellular: false, notVPN: false) == nil)
+
+// Pairing interface policy (828): wired is refused for enrollment on a device
+// build and accepted on a Simulator build (the Simulator has no Wi-Fi radio;
+// its host reaches the Mac over wired Ethernet).
+check("pairing-wifi-accepted",
+      LANRoute.isPairingInterface(.wifi, simulator: false) && LANRoute.isPairingInterface(.wifi, simulator: true))
+check("pairing-wired-device-refused", !LANRoute.isPairingInterface(.wiredEthernet, simulator: false))
+check("pairing-wired-simulator-accepted", LANRoute.isPairingInterface(.wiredEthernet, simulator: true))
+
+// Source audit: every pairing/session gate routes through the one helper, so
+// a device build stays exactly Wi-Fi-only.
+let moduleRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+func moduleSource(_ name: String) -> String {
+    (try? String(contentsOf: moduleRoot.appendingPathComponent(name), encoding: .utf8)) ?? ""
+}
+let adapterSource = moduleSource("LANBrowseAdapter.swift")
+check("adapter-gates-use-helper",
+      ["LANRoute.isPairingInterface($0.interface.type)",
+       "LANRoute.isPairingInterface(row.interface.type)",
+       "LANRoute.isPairingInterface(resolved.interface.type)",
+       "LANRoute.makePairingMonitor()",
+       "LANRoute.isPairingPath(path)"].allSatisfy { adapterSource.contains($0) })
+check("exchange-pairing-uses-helper",
+      moduleSource("HomeExchange.swift").contains("LANRoute.isPairingInterface(lease.interface.type)"))
+let sessionSource = moduleSource("LANAuthenticatedSession.swift")
+check("session-gates-use-helper",
+      ["LANRoute.isPairingInterface(lease.observation.interface.type)",
+       "LANRoute.isPairingInterface(lease.interface.type)",
+       "LANRoute.isPairingInterface(route.interface.type)"].allSatisfy { sessionSource.contains($0) })
 
 // R3: owner predicate binds the exact saved identity on the observed interface.
 do {

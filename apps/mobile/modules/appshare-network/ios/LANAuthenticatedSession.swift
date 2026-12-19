@@ -95,7 +95,7 @@ enum LANSessionOpener {
     ) async throws -> LANAuthenticatedSession {
         guard lease.savedOwner.isCurrent,
               LANRecognitionTag.matches(lease.observation.hit.tag, recognitionKey: lease.saved.recognition),
-              lease.saved.source != "wifi" || lease.observation.interface.type == .wifi else {
+              lease.saved.source != "wifi" || LANRoute.isPairingInterface(lease.observation.interface.type) else {
             throw LANSessionOpenError.stale
         }
         return try await bound(lease: lease, pin: lease.saved.pin, alpn: PairingWire.sessionALPN,
@@ -105,7 +105,7 @@ enum LANSessionOpener {
 
     static func pair(lease: LANEnrollmentLease, pin: Data?, digest: Data, until: UInt64,
                      isCurrent: @escaping @Sendable () -> Bool) async throws -> LANAuthenticatedSession {
-        guard lease.interface.type == .wifi, pin == nil || pin?.count == 32 else { throw LANSessionOpenError.stale }
+        guard LANRoute.isPairingInterface(lease.interface.type), pin == nil || pin?.count == 32 else { throw LANSessionOpenError.stale }
         return try await bound(lease: lease, pin: pin, alpn: PairingWire.pairingALPN,
                                deadline: DispatchTime(uptimeNanoseconds: until), isCurrent: isCurrent) {
             guard let identity = DeviceIdentity.existing(), identity.fingerprint == digest else { return nil }
@@ -211,7 +211,7 @@ enum LANSessionOpener {
                     guard let client = verification.client, client == identity.fingerprint,
                           let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata,
                           sec_protocol_metadata_get_negotiated_tls_protocol_version(metadata.securityProtocolMetadata) == .TLSv13,
-                          let negotiated = SessionDialer.negotiatedALPN(connection), route.interface.type == .wifi
+                          let negotiated = SessionDialer.negotiatedALPN(connection), LANRoute.isPairingInterface(route.interface.type)
                     else { pending.fail(LANSessionOpenError.identityUnavailable); return }
                     evidence = .init(negotiatedALPN: negotiated, localSPKIHash: client, leafSPKIHash: digest)
                 }

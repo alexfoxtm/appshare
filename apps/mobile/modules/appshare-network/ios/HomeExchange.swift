@@ -48,7 +48,7 @@ final class HomeExchange: @unchecked Sendable {
     private func start(make: @escaping (LANPairing.Owner, LANPairing.Ports, UInt64) -> LANPairing?) {
         let accepted = PairingClock.now()
         queue.async { [self] in
-            guard lifetime.isCurrent, lease.isCurrent, lease.interface.type == .wifi,
+            guard lifetime.isCurrent, lease.isCurrent, LANRoute.isPairingInterface(lease.interface.type),
                   let route = LANBoundRoute(lease) else { return finish(.cancelled) }
             bound = route
             let ports = LANPairing.Ports(now: PairingClock.now, alarm: { [weak self] _, until in
