@@ -4335,6 +4335,22 @@ it("paints the selected scaling mode in More", async () => {
   expect(ui.button("Fill screen")?.getAttribute("aria-checked")).toBe("true");
 });
 
+it("shows the settled zoom level in More > Scaling and no badge over the picture", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  const wide = { ...viewport, zoom: 1.5, coverZoom: 1.923, maxZoom: 9.615, isCover: false };
+  await showPicture(ui, wide);
+  // The stream carries no tap-to-fit badge over the picture.
+  expect(ui.container.querySelector('[aria-label*="tap to fit"]')).toBeNull();
+  await ui.press("More options");
+  expect(ui.button("Scaling")?.getAttribute("aria-valuetext")).toBe("1.5×");
+  const note = ui.button("1.5×")!;
+  expect(note.getAttribute("aria-disabled")).toBe("true");
+  // Back at fit the level disappears from the menu too.
+  await act(async () => ui.emitViewport({ ...wide, zoom: 1, isFit: true, isCover: false }));
+  expect(ui.button("Scaling")?.getAttribute("aria-valuetext")).toBeNull();
+  expect(ui.button("1.5×")).toBeNull();
+});
+
 it("reopens the Display picker without duplicating any bar control", async () => {
   await using ui = await openPopover({ openDisplay: false });
   await showPicture(ui);
