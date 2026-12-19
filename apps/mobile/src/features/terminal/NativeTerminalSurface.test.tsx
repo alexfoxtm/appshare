@@ -8,6 +8,7 @@ import { createRoot } from "react-dom/client";
 import type { NativeSyntheticEvent } from "react-native";
 import { expect, it, vi } from "vite-plus/test";
 
+import type { HomeTerminalViewProps } from "./homeTerminalView";
 import type { NativeTerminalSurfaceProps } from "./nativeTerminalModule";
 
 // react-dom is the renderer in these tests; its act() gate must be on.
@@ -299,4 +300,60 @@ it("names the fallback terminal input and keeps its placeholder", async () => {
   );
   const field = harness.container.querySelector('input[aria-label="Terminal input"]');
   expect(field?.getAttribute("placeholder")).toBe("type and press return");
+});
+
+it("forwards the readable text inset to the paired native Terminal", async () => {
+  const captured: HomeTerminalViewProps[] = [];
+  function PairedView(props: HomeTerminalViewProps) {
+    captured.push(props);
+    return null;
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const palette = [
+    "#000000",
+    "#000000",
+    "#000000",
+    "#000000",
+    "#000000",
+    "#000000",
+    "#000000",
+    "#000000",
+    "#000000",
+    "#000000",
+    "#000000",
+    "#000000",
+    "#000000",
+    "#000000",
+    "#000000",
+    "#000000",
+  ] as const;
+  try {
+    await act(async () => {
+      root.render(
+        <TerminalSurface
+          pairedView={PairedView}
+          selection={{ macId: "mac", revision: "rev", owner: "owner" }}
+          viewerActive
+          theme={{
+            background: "#000000",
+            foreground: "#ffffff",
+            mutedForeground: "#888888",
+            border: "#333333",
+            cursorForeground: "#ffffff",
+            cursorBackground: "#000000",
+            palette,
+          }}
+          fontSize={10.5}
+          contentInsetLeft={10}
+          onStatus={() => {}}
+        />,
+      );
+    });
+    expect(captured.at(-1)?.contentInsetLeft).toBe(10);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
 });

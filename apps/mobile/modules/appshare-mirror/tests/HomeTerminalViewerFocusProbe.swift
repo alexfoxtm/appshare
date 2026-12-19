@@ -63,6 +63,31 @@ private struct HomeTerminalViewerFocusProbe {
     expect(
       terminal.contains("viewportLeading?.constant = max(0, contentInsetLeft)"),
       "the renderer must keep the text margin on its leading side")
+    expect(
+      terminal.contains("public var contentInsetLeft: CGFloat"),
+      "the renderer's leading text inset must stay public for its host")
+    expect(
+      terminal.contains("guard oldValue != contentInsetLeft else { return }"),
+      "an unchanged leading inset must not request another layout")
+    expect(
+      terminal.contains(
+        "let viewportLeading = terminalViewport.leadingAnchor.constraint(equalTo: leadingAnchor)"),
+      "the renderer must own the viewport's leading constraint for the inset")
+    expect(
+      terminal.contains("self.viewportLeading = viewportLeading"),
+      "the renderer must retain its leading constraint")
+    expect(
+      view.contains(
+        "terminal.contentInsetLeft = CGFloat(contentInsetLeft.isFinite ? max(0, contentInsetLeft) : 0)"
+      ),
+      "the host must clamp a negative or non-finite leading inset to none")
+    let module = source("ios/AppShareMirrorModule.swift")
+    expect(
+      module.contains("Prop(\"contentInsetLeft\") { (view: HomeTerminalView, value: Double) in"),
+      "the module must register the leading text inset prop")
+    expect(
+      module.contains("view.contentInsetLeft = value"),
+      "the leading text inset prop must reach the host")
     print(
       "PASS home terminal viewer focus: no auto reopen, responder dropped, explicit key kept, cell reported"
     )
