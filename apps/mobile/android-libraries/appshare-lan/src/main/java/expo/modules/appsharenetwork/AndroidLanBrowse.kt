@@ -20,6 +20,8 @@ internal object AndroidLanBrowse {
 
   // NsdManager.FAILURE_PERMISSION_DENIED is absent from the API 36 compile stubs.
   private const val FAILURE_PERMISSION_DENIED = 7
+  // A service name can never hold NUL, so this key never collides with NSD.
+  private const val HOST_KEY = "\u0000host-route"
 
   fun nsdFailure(errorCode: Int) =
     if (errorCode == FAILURE_PERMISSION_DENIED) State.LOCAL_DENIED else State.PLATFORM_UNAVAILABLE
@@ -104,6 +106,8 @@ internal object AndroidLanBrowse {
     private val store: LanOwnerSource,
     private val wifiOnly: Boolean = false,
     private val enrolling: Boolean = false,
+    /** Debug emulator only; null everywhere else (see EmulatorHostRoute). */
+    private val hostRoute: () -> EmulatorHostRoute.Route? = { null },
   ) {
     @Volatile var state = State.IDLE
       private set
@@ -169,7 +173,9 @@ internal object AndroidLanBrowse {
             val owners = browser.store.currentOwners().filter { it.isCurrent }
             browser.updateOwners(owners, observed)
             deliver(browser.session.snapshotPairedCandidates(owners).mapNotNull { candidate ->
-              val row = browser.rows[candidate.serviceName] ?: return@mapNotNull null
+              val row = browser.rows[candidate.serviceName]
+                ?: browser.rows[HOST_KEY]?.takeIf { it.accepted?.serviceName == candidate.serviceName }
+                ?: return@mapNotNull null
               val hit = row.accepted ?: return@mapNotNull null
               val owner = LanDiscoverySeam.matchSaved(hit.tag, owners) ?: return@mapNotNull null
               if (candidate.interfaceIndex != observed.interfaceIndex ||
@@ -194,7 +200,10 @@ internal object AndroidLanBrowse {
 
     fun services(): List<LanEnrollment.Service> {
       check(Looper.myLooper() == handler.looper && enrolling)
-      return rows.values.mapNotNull { it.nearby?.takeIf { service -> service.isCurrent } }
+      val all = rows.values.mapNotNull { it.nearby?.takeIf { service -> service.isCurrent } }
+      // The host route and NSD can describe the same Mac; one row per Mac.
+      val host = rows[HOST_KEY]?.nearby?.takeIf { it.isCurrent } ?: return all
+      return listOf(host) + all.filter { it === host || it.hit.tag != host.hit.tag }
     }
 
     fun routeLeases(deliver: (List<RouteLease>) -> Unit) {
@@ -285,6 +294,7 @@ internal object AndroidLanBrowse {
         nsd.discoverServices(LanBrowseSeam.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, network, executor, listener)
         discovery = listener
         state = State.BROWSING
+        injectHostRoute(route)
       } catch (_: SecurityException) {
         retire(State.LOCAL_DENIED)
       } catch (_: RuntimeException) {
@@ -360,6 +370,43 @@ internal object AndroidLanBrowse {
       iface = LanInterfaceIdentity(route.interfaceName, route.kind, null, route.interfaceIndex),
       txtEntries = null, resolveId = 0,
     )
+
+    /**
+     * Debug emulator only: one extra enrollment row for the host Mac at
+     * 10.0.2.2, an address that is already on-link in the emulator's own
+     * 10.0.2.0/24. It goes through the same endpoint normalization, tag
+     * shape check, session bookkeeping and enrollment channel as an NSD row;
+     * only its discovery is static. Nothing here runs on a real device or in
+     * a release build (hostRoute() is null there).
+     */
+    @TargetApi(34)
+    private fun injectHostRoute(route: ObservedNet) {
+      val host = hostRoute() ?: return
+      val request = ResolveRequest(host.name, LanBrowseSeam.SERVICE_TYPE)
+      val resolved = endpoint(request, route).copy(
+        hostLiteral = EmulatorHostRoute.HOST,
+        port = host.port,
+        txtMap = host.txt,
+        resolveId = ++nextResolveId,
+      )
+      val hit = LanBrowseSeam.normalizeEndpoint(resolved)
+      val canonical = hit != null && hit.tag.length == 16 &&
+        B64u.decode(hit.tag)?.let { it.size == 12 && B64u.encode(it) == hit.tag } == true
+      if (hit == null || !canonical) return
+      // Enrollment may take any Mac that shows a code; a Saved Mac must be
+      // recognized by the exact tag of one current saved owner.
+      if (!EnrollmentPolicy.hostRouteAccepted(enrolling, hit.tag, store.currentOwners().filter { it.isCurrent })) return
+      if (!session.onFound(generation, endpoint(request, route))) return
+      if (!session.onResolved(generation, resolved)) return
+      rows[HOST_KEY] = Row(request).also { row ->
+        row.accepted = hit
+        if (enrolling) {
+          row.nearby = LanEnrollment.Service(hit, connectivity, route.network, route.interfaceIndex) {
+            routeIsCurrent(route)
+          }
+        }
+      }
+    }
 
     private fun revoke(row: Row) {
       row.nearby?.retire()

@@ -35,8 +35,11 @@ internal class HomeMirrorRoute internal constructor(
     store: LanOwnerSource,
     identityIfPresent: () -> DeviceIdentity?,
     fallback: HomePairedFallback? = null,
+    hostRoute: () -> EmulatorHostRoute.Route? = { null },
   ) : this(store, { AndroidLanBrowse.supportsAttribution(Build.VERSION.SDK_INT) }, {
-    val browser = AndroidLanBrowse.Browser(connectivity, nsd, handler, store, wifiOnly = store is WifiHomeOwners)
+    val browser = AndroidLanBrowse.Browser(
+      connectivity, nsd, handler, store, wifiOnly = store is WifiHomeOwners, hostRoute = hostRoute,
+    )
     browser.start()
     object : Browse {
       override fun snapshot(deliver: (List<Lease>) -> Unit) = browser.routeLeases { leases ->

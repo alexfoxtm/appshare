@@ -35,7 +35,10 @@ function setProperty(mod, key, value) {
 }
 
 module.exports = function withAppShareHomeAndroid(config, { enabled }) {
-  if (typeof enabled !== "boolean" || (enabled && config.android?.package !== "dev.appshare.android.debug")) {
+  if (
+    typeof enabled !== "boolean" ||
+    (enabled && config.android?.package !== "dev.appshare.android.debug")
+  ) {
     throw new Error("Invalid AppShare Home selection.");
   }
   if (enabled) {
@@ -70,11 +73,15 @@ module.exports = function withAppShareHomeAndroid(config, { enabled }) {
 def homeSelected = ${enabled}
 if (homeSelected) {
     def tasks = gradle.startParameter.taskNames
-    if (System.getenv("APPSHARE_HOME_PAIRING") != "1" ||
+    def emulatorDebug = gradle.startParameter.projectProperties.get("appshareEmulatorDebug") == "true"
+    def debugBuild = emulatorDebug && !tasks.isEmpty() && tasks.every { it == "clean" || it == ":app:clean" ||
+          it ==~ /(:app:)?(assemble|bundle|compile|process|merge|check|generate)Debug[A-Za-z]*/ } &&
+          tasks.any { it.contains("Debug") }
+    if (!debugBuild && (System.getenv("APPSHARE_HOME_PAIRING") != "1" ||
         (System.getenv("APPSHARE_HOME_MIRROR") == "1") != ${live} ||
         tasks.isEmpty() || !tasks.every { it == "clean" || it == ":app:clean" ||
           it ==~ /(:app:)?(assemble|bundle|compile|process|merge|check|generate)Release[A-Za-z]*/ } ||
-        !tasks.any { it.contains("Release") }) {
+        !tasks.any { it.contains("Release") })) {
         throw new GradleException("AppShare Home requires an explicit matching release build")
     }
     include ':appshare-lan'
@@ -102,7 +109,8 @@ gradle.settingsEvaluated { settings ->
 def homeSelected = ${enabled}
 if (homeSelected) {
     androidComponents.beforeVariants(androidComponents.selector().all()) { variant ->
-        if (variant.name != "release") variant.enable = false
+        def emulatorDebug = providers.gradleProperty("appshareEmulatorDebug").orElse("false").get().toBoolean()
+        if (variant.name != "release" && !(emulatorDebug && variant.name == "debug")) variant.enable = false
     }
     androidComponents.finalizeDsl { dsl ->
         if (dsl.defaultConfig.applicationId != "dev.appshare.android.debug") {
