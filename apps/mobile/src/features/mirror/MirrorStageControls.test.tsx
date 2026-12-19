@@ -832,7 +832,7 @@ it("names a phone denial and a trust refusal in the notice line", async () => {
   // An arm answered with denied is the Mac's one-time trust question, and
   // the generic bridge line never replaces the specific one.
   await ui.press("Microphone");
-  expect(ui.text()).toContain("Allow microphone access on the Mac");
+  expect(ui.text()).toContain("The Mac needs microphone permission");
   expect(ui.text()).not.toContain("This Mac is not offering that.");
 });
 
@@ -877,7 +877,7 @@ it("keeps the mic pending while the Mac answers, and frees it when it never does
     const denied = micSources("denied");
     current = session({ share, sources: denied, sourcePublication: denied, setMirrorAudio });
     await ui.rerender();
-    expect(ui.text()).toContain("Allow microphone access on the Mac");
+    expect(ui.text()).toContain("The Mac needs microphone permission");
 
     // The Mac takes the next ask: its sheet may stay open, so the button
     // stays pending past the local timeout instead of looking idle.

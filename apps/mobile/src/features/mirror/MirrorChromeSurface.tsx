@@ -205,7 +205,7 @@ function SessionMicControl(props: { readonly control: MirrorMicrophoneControl })
     if (notice === null) return;
     AccessibilityInfo.announceForAccessibility(
       notice === "needsTrust"
-        ? gt`Allow microphone access on the Mac`
+        ? gt`The Mac needs microphone permission`
         : notice === "denied"
           ? gt`Microphone access was denied`
           : notice === "stopped"
