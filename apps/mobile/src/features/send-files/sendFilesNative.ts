@@ -65,6 +65,24 @@ export function removeHomeFile(owner: number, id: string): void {
   module.removeHomeFile(owner, id);
 }
 
+/**
+ * Android only: the files of one drop become rows of this run, and their ids
+ * come back so the screen can send them. A build without the call, a run that
+ * is not open, or a drop another one replaced answers nothing.
+ */
+export function adoptHomeFileDrop(owner: number, token: string): Promise<string[]> {
+  const module = nativeModule();
+  if (!module || typeof module.adoptHomeFileDrop !== "function") return Promise.resolve([]);
+  return module.adoptHomeFileDrop(owner, token);
+}
+
+/** Android only: closes a staged drop that no send run will adopt. */
+export function discardHomeFileDrop(token: string): void {
+  const module = nativeModule();
+  if (!module || typeof module.discardHomeFileDrop !== "function") return;
+  module.discardHomeFileDrop(token);
+}
+
 export function sendHomeFiles(owner: number, ids: string[]): void {
   const module = nativeModule();
   if (!module || typeof module.sendHomeFiles !== "function") unavailable("sendHomeFiles");
