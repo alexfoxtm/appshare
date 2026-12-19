@@ -416,6 +416,10 @@ describe("what the screen shows", () => {
     [999_600, "1 MB"],
     [0, "0 KB"],
     [9_950_000, "10 MB"],
+    [999_999_999, "1 GB"],
+    [1_000_000_000, "1 GB"],
+    [1_500_000_000, "1.5 GB"],
+    [4_000_000_000, "4 GB"],
   ])("a total of %i bytes reads %s", (bytes, label) => {
     const model = receive(
       createSendFilesModel(OWNER),
@@ -477,6 +481,25 @@ describe("what the screen shows", () => {
     expect(shown.sentence).toBe("Sending 1 of 1 · a.mov · 50%");
     expect(shown.detail).toBe("Keep AppShare open.");
     expect(shown.buttons).toEqual(["stop"]);
+  });
+
+  test.each<[number, number | null, string]>([
+    [995, 1_000, "Sending 1 of 1 · a.mov · 99%"],
+    [999_999, 1_000_000, "Sending 1 of 1 · a.mov · 99%"],
+    [1_000, 1_000, "Sending 1 of 1 · a.mov · 100%"],
+    [500, 0, "Sending 1 of 1 · a.mov"],
+    [500, null, "Sending 1 of 1 · a.mov"],
+  ])("sending %i of %s bytes reads %s", (sentBytes, bytes, sentence) => {
+    const shown = view(
+      receive(
+        createSendFilesModel(OWNER),
+        event({
+          sending: true,
+          items: [item({ id: "a", bytes, state: "sending", sentBytes })],
+        }),
+      ),
+    );
+    expect(shown.sentence).toBe(sentence);
   });
 
   test("done shows the receipt folder", () => {

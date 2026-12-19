@@ -17,6 +17,7 @@ import {
   receiveHomeFiles,
   receiveHomeFilesPick,
   sendFilesView,
+  sentPercent,
   type SendFilesButton,
   type SendFilesModel,
   type SendFilesTap,
@@ -299,10 +300,7 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
   if (view === null) return null;
 
   const sendingItem = model?.event?.items.find((item) => item.state === "sending");
-  const percent =
-    sendingItem && sendingItem.bytes !== null && sendingItem.bytes > 0
-      ? Math.min(100, Math.max(0, Math.round((sendingItem.sentBytes / sendingItem.bytes) * 100)))
-      : null;
+  const percent = sendingItem ? sentPercent(sendingItem.sentBytes, sendingItem.bytes) : null;
 
   const stateWord = (state: SendItemState): string => {
     switch (state) {
