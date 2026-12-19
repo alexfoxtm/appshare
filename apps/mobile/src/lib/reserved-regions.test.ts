@@ -111,6 +111,11 @@ describe("deriveContentSideInsets", () => {
       expected: { left: 120, right: 20 },
     },
     {
+      name: "a zero-width full-height division keeps the current insets",
+      input: metrics({ reservedRegions: [division(100, 0)] }),
+      expected: { left: 0, right: 0 },
+    },
+    {
       name: "a division behind the safe area is ignored",
       input: metrics({
         safeArea: { top: 0, bottom: 0, left: 100, right: 0 },
