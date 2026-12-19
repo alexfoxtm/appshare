@@ -5,9 +5,9 @@
  * top bar plus corner buttons, the Neon horizontal grammar, from real insets.
  */
 
-import { MIRROR_DOCKED_TOP_PAD } from "./mirrorCapsuleMetrics.ts";
 import { resolvedKeyboardTop } from "./mirrorInsets.ts";
 import { bookControlsSide, type MirrorHinge, type MirrorRect } from "./mirrorLayout.ts";
+import { deriveSharedTopBand } from "../../lib/reserved-regions.ts";
 import { deriveWindowSizeClass } from "../../lib/window-size-class";
 import type { DuoRailRegion } from "../../lib/duoRail.ts";
 
@@ -139,21 +139,43 @@ export type MirrorChrome = {
  * puts the stream on top; book (a vertical fold) gives the controls the side
  * `bookControlsSide` picks.
  */
-export type MirrorGalaxyFold = {
-  readonly posture: "flex" | "book";
-  /** The stream's page, inside the safe area and clear of the crease. */
-  readonly picturePage: MirrorRect;
-  /** The page that holds the top bar, the corner button and the key row. */
-  readonly controlsPage: MirrorRect;
-  /** The glass Fill may reach: the stream's page out to the window edges, never across the crease. */
-  readonly glass: MirrorRect;
-};
+export type MirrorGalaxyFold =
+  | {
+      readonly posture: "flex";
+      /** The stream's page, inside the safe area and clear of the crease. */
+      readonly picturePage: MirrorRect;
+      /** The page below the crease: the control surface. */
+      readonly controlsPage: MirrorRect;
+      /**
+       * The glass Fill may reach: the stream's page out to the window edges,
+       * never across the crease.
+       */
+      readonly glass: MirrorRect;
+      /**
+       * The action row on the controls page's bottom edge, above the IME and
+       * the navigation bar: close, display, input, help, more and keyboard.
+       */
+      readonly actionRow: MirrorRect;
+      /**
+       * The touchpad surface filling what the action row and the key strip
+       * leave: pointer moves, clicks and drags over the Mac picture above.
+       */
+      readonly touchpad: MirrorRect;
+    }
+  | {
+      readonly posture: "book";
+      readonly picturePage: MirrorRect;
+      readonly controlsPage: MirrorRect;
+      readonly glass: MirrorRect;
+    };
 
 const HINGE_CLEARANCE = 8;
 const CHROME_GAP = 4;
 const GALAXY_TARGET = 48;
 const GALAXY_INSET = 12;
 const GALAXY_BAR_HEIGHT = 56;
+/** The least touchpad a Flex page draws above its action row. */
+const GALAXY_TOUCHPAD_MIN = 48;
 /** The system's window buttons at the leading edge of a windowed iPad. */
 export const WINDOW_BUTTONS_INSET = 64;
 /** The session bar's trailing margin inside a window. */
@@ -572,7 +594,21 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   }
 
   const iphone = device === "iphone";
-  const topBarHeight = android ? GALAXY_BAR_HEIGHT : 52;
+  // The Duo's status block covers one end of the top band: share that band,
+  // as Safari does, instead of drawing controls under system chrome. A frame
+  // from another host size (a fold page, a stale report) cannot place it.
+  const sharedBand = deriveSharedTopBand(
+    input.metrics !== null &&
+      input.metrics !== undefined &&
+      Math.abs(input.metrics.width - w) <= 0.5
+      ? input.metrics
+      : null,
+  );
+  const topBarHeight = sharedBand
+    ? Math.max(sharedBand.height, android ? GALAXY_BAR_HEIGHT : 52)
+    : android
+      ? GALAXY_BAR_HEIGHT
+      : 52;
   const round = android ? GALAXY_TARGET : 44;
   const edgeInset = android ? GALAXY_INSET : 16;
   // A compact-height window has no room for the resting corner band.
@@ -582,12 +618,24 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   // A windowed iPad keeps the system's window buttons clear on the leading
   // edge and a 12 pt trailing margin; full screen keeps the plain safe area.
   const windowedBar = device === "ipad" && input.windowed === true;
-  const bar = mirrorTopBarInsets({ windowed: windowedBar, safeArea: safe });
+  const bar = sharedBand
+    ? {
+        leading: Math.max(safe.left, sharedBand.left),
+        trailing: Math.max(safe.right, sharedBand.right),
+      }
+    : mirrorTopBarInsets({ windowed: windowedBar, safeArea: safe });
   const barWidth = Math.max(0, w - bar.leading - bar.trailing);
   // The iPhone bar sits 4 pt under the real safe top in both orientations:
   // landscape has no Dynamic Island to reserve for. The iPad keeps its 24 pt
-  // pill reservation; Android's bar starts at the safe top.
-  const topBarY = iphone ? safe.top + 4 : android ? safe.top : Math.max(safe.top, 24) + 4;
+  // pill reservation; Android's bar starts at the safe top. A shared band is
+  // drawn from its own top edge, beside the status block.
+  const topBarY = sharedBand
+    ? 0
+    : iphone
+      ? safe.top + 4
+      : android
+        ? safe.top
+        : Math.max(safe.top, 24) + 4;
   const topBar: MirrorRect = {
     x: bar.leading,
     y: topBarY,
@@ -779,32 +827,75 @@ function deriveGalaxyFoldChrome(
   if (hinge.orientation === "horizontal") {
     const creaseTop = hinge.rect.y - HINGE_CLEARANCE;
     const creaseBottom = hinge.rect.y + hinge.rect.height + HINGE_CLEARANCE;
-    const barTop = creaseBottom + MIRROR_DOCKED_TOP_PAD;
-    if (barTop + GALAXY_BAR_HEIGHT > floor) return null;
-    const controls = deriveMirrorChrome({
-      ...input,
-      hinge: null,
-      safeArea: { ...safe, top: barTop },
-    });
+    const pageLeft = safe.left;
+    const pageWidth = clampNonNegative(right - safe.left);
+    // The action row keeps the controls page's bottom edge, on the floor the
+    // IME and the navigation bar leave. It never crosses the crease.
+    const rowY = floor - GALAXY_BAR_HEIGHT;
+    // A touchpad with no room above the row is no Flex page: the flat grammar
+    // keeps the bar in view instead.
+    if (rowY - CHROME_GAP - creaseBottom < GALAXY_TOUCHPAD_MIN) return null;
+    const actionRow: MirrorRect = {
+      x: pageLeft,
+      y: rowY,
+      width: pageWidth,
+      height: GALAXY_BAR_HEIGHT,
+    };
+    const keyStripHeight = 48;
+    const stripY = rowY - CHROME_GAP - keyStripHeight;
+    // The key row takes the touchpad's top only when a real touchpad stays
+    // under it; the action row keeps its own Keyboard button either way.
+    const keysStrip: MirrorRect | null =
+      (keyboard > 0 || input.keysOpen === true) &&
+      stripY - CHROME_GAP - creaseBottom >= GALAXY_TOUCHPAD_MIN
+        ? { x: pageLeft, y: stripY, width: pageWidth, height: keyStripHeight }
+        : null;
+    const touchpadTop = creaseBottom;
+    const touchpadBottom = (keysStrip === null ? rowY : keysStrip.y) - CHROME_GAP;
+    const touchpad: MirrorRect = {
+      x: pageLeft,
+      y: touchpadTop,
+      width: pageWidth,
+      height: clampNonNegative(touchpadBottom - touchpadTop),
+    };
     const picturePage: MirrorRect = {
-      x: safe.left,
+      x: pageLeft,
       y: safe.top,
-      width: clampNonNegative(right - safe.left),
+      width: pageWidth,
       height: clampNonNegative(creaseTop - safe.top),
     };
+    const controlsPage: MirrorRect = {
+      x: pageLeft,
+      y: creaseBottom,
+      width: pageWidth,
+      height: clampNonNegative(h - safe.bottom - creaseBottom),
+    };
+    // The action row is the whole bar, so its items follow the same fit rules
+    // as the flat one; Keyboard always has its slot there.
+    const help = pageWidth >= 360;
+    const inputMode = galaxyTopBarSlots(pageWidth) >= 5;
     return {
-      ...controls,
+      device: "galaxy",
+      vertical: false,
+      topBar: actionRow,
+      bottomBand: actionRow,
+      keyboardButton: null,
+      keyboardInTopBar: true,
+      topBarHelp: help,
+      topBarInput: inputMode,
+      clipboardButton: null,
+      keysStrip,
+      sideBar: null,
+      sideBarItems: null,
       content: picturePage,
+      topBarScoped: false,
       fold: {
         posture: "flex",
         picturePage,
-        controlsPage: {
-          x: safe.left,
-          y: creaseBottom,
-          width: picturePage.width,
-          height: clampNonNegative(h - safe.bottom - creaseBottom),
-        },
+        controlsPage,
         glass: { x: 0, y: 0, width: w, height: clampNonNegative(creaseTop) },
+        actionRow,
+        touchpad,
       },
     };
   }

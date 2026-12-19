@@ -176,6 +176,8 @@ vi.mock("expo-keep-awake", () => ({
   deactivateKeepAwake: keepAwake.deactivate,
 }));
 
+const clipboardRead = vi.hoisted(() => vi.fn<() => Promise<string>>(async () => ""));
+
 const native = vi.hoisted(() => ({
   setMirrorAudio: vi.fn(async () => {}),
   getConnectionState: vi.fn(),
@@ -209,6 +211,8 @@ const native = vi.hoisted(() => ({
         revision: string,
       ) => Promise<void>
     >(),
+  sendRouteText:
+    vi.fn<(owner: string, focus: string, text: string, revision: string) => Promise<void>>(),
   getHostSettings: vi.fn<() => Promise<HostSettings>>(),
   changeQuality: vi.fn<(bitrate: number | null) => Promise<QualityChange>>(),
   changeQualityField:
@@ -335,7 +339,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
     setMirrorFrameRate: () => {},
   }),
 }));
-vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
+vi.mock("expo-clipboard", () => ({ getStringAsync: () => clipboardRead() }));
 vi.mock("expo", () => {
   // One stable DOM ref per stage ref: an inline ref would detach/attach every
   // commit and the zoom handle would remount in a loop.
@@ -911,6 +915,7 @@ let screenKeySequence = 0;
 
 async function openPopover(options: PopoverEnvironment = {}) {
   vi.resetAllMocks();
+  clipboardRead.mockResolvedValue("");
   renderCounts.stage = 0;
   renderCounts.topBar = 0;
   renderCounts.popover = 0;
@@ -1008,6 +1013,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   native.shareRoute.mockResolvedValue(undefined);
   native.setOnlyDisplay.mockResolvedValue(undefined);
   native.sendRouteKey.mockResolvedValue(undefined);
+  native.sendRouteText.mockResolvedValue(undefined);
   native.setRouteKeyboard.mockResolvedValue(undefined);
   native.dismissKeyboard.mockResolvedValue(undefined);
   const container = document.createElement("div");
@@ -4464,10 +4470,13 @@ it("draws the key strip disabled until control is active", async () => {
     await using ui = await openPopover();
     // A live picture with no control grant: the strip exists, every key refuses.
     expect(ui.button("Escape key")?.disabled).toBe(true);
+    // Paste has no sender without a grant: it is left out, never a grey key.
+    expect(ui.button("Paste from clipboard")).toBeNull();
     await startSharedControl(ui);
     // The grant enables the same keys; nothing is added or removed.
     expect(ui.button("Escape key")?.disabled).toBe(false);
     expect(ui.container.querySelectorAll('[aria-label="Escape key"]')).toHaveLength(1);
+    expect(ui.button("Paste from clipboard")).not.toBeNull();
   } finally {
     keyboard.visible = false;
     keyboard.height = 0;
@@ -4517,18 +4526,23 @@ it("latches a modifier to exactly the next key and sends F-keys with bits", asyn
   }
 });
 
-it("leaves clipboard paste off without a text path", async () => {
+it("pastes the clipboard through the text sender under the active grant", async () => {
   keyboard.visible = true;
   keyboard.height = 300;
   try {
     await using ui = await openPopover();
+    clipboardRead.mockResolvedValue("hello");
     await startSharedControl(ui);
     native.sendRouteKey.mockClear();
-    const paste = ui.button("Paste from clipboard");
-    expect(paste).not.toBeNull();
-    expect(paste!.disabled).toBe(true);
-    // It never reaches the clipboard or the Mac while disabled.
+    native.sendRouteText.mockClear();
     await ui.press("Paste from clipboard");
+    expect(native.sendRouteText).toHaveBeenCalledExactlyOnceWith(
+      "fixture-owner",
+      "fixture-focus",
+      "hello",
+      activeControl.screen.controlRevision,
+    );
+    // Paste is text, not a Cmd+V chord.
     expect(native.sendRouteKey).not.toHaveBeenCalled();
   } finally {
     keyboard.visible = false;

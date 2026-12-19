@@ -107,6 +107,7 @@ function session(overrides: Record<string, unknown> = {}) {
       setKeyboard: async () => null,
       inputMode: null,
       keys: null,
+      pasteText: null,
     },
     disconnecting: false,
     displaced: false,

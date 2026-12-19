@@ -204,6 +204,13 @@ export type AppShareMirrorModule = {
     repeat?: AbortSignal,
   ) => Promise<void>;
   /**
+   * Send committed clipboard text (a paste) on the exact active grant. The
+   * native side paces it like the keyboard's committed text and rechecks the
+   * lease at every write; it never asks the Mac for control. Absent from
+   * native builds without the text path.
+   */
+  sendRouteText?: (owner: string, focus: string, text: string, revision: string) => Promise<void>;
+  /**
    * Select the input mode for this exact owner, focus and revision. Never
    * grants control: the resolved snapshot says what is effective. Absent
    * from native builds without the capability.
@@ -445,6 +452,8 @@ export function getAppShareMirror(): AppShareMirrorModule {
         cancel();
       }
     },
+    sendRouteText: (owner, focus, text, revision) =>
+      invoke("sendRouteText", [owner, focus, text, revision]),
     setRouteInputMode: (owner, focus, mode, revision) =>
       invoke("setRouteInputMode", [owner, focus, mode, revision]),
     selectSpace: (owner, focus, ownership, revision, space) =>
@@ -639,6 +648,18 @@ export function isMirrorKeyRowAvailable(): boolean {
 }
 
 /**
+ * Whether this native build can send committed text (the key strip's Paste);
+ * false leaves Paste out entirely. The live control grant is a separate gate.
+ */
+export function isMirrorTextSenderAvailable(): boolean {
+  try {
+    return typeof optionalNativeModule()?.sendRouteText === "function";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether Select text can be offered: iOS, with the native still and
  * VisionKit's analyzer both present. False on Android and older native
  * builds, so the menu row is not drawn at all.
@@ -666,6 +687,15 @@ export function beginMirrorTextSelection(): Promise<boolean> {
   return call(() => native.beginTextSelection!()).catch(() => false);
 }
 
+/**
+ * One file drop's outcome, in the platform's own shape: the iPad's staged send
+ * run, or the Galaxy's staged drop token (or its failure).
+ */
+export type MirrorDropEvent =
+  | { owner: number; added: number; refused: number }
+  | { readonly token: string }
+  | { readonly failed: true };
+
 export type AppShareMirrorViewProps = ViewProps & {
   ref?: Ref<AppShareMirrorViewHandle>;
   /**
@@ -691,6 +721,12 @@ export type AppShareMirrorViewProps = ViewProps & {
   onNotice?: (event: NativeSyntheticEvent<{ message: string }>) => void;
   /** The Select text still opened or closed: true takes Mac input away. */
   onTextSelectionChange?: (event: NativeSyntheticEvent<{ selecting: boolean }>) => void;
+  /**
+   * A file drop, in the platform's shape: the iPad's staged send run (`owner`,
+   * `added`, `refused`) or the Galaxy's staged token (or `failed`). Dragged
+   * text never arrives.
+   */
+  onDropFiles?: (event: NativeSyntheticEvent<MirrorDropEvent>) => void;
   /** First frame drawn; `nativeEvent: { picture: Size }`. */
   onPictureReady?: (event: NativeSyntheticEvent<{ picture: Size }>) => void;
 };
@@ -718,6 +754,18 @@ export type AppShareMirrorViewHandle = {
    * command runs, so it can never apply a value a resize has outdated.
    */
   fill: (opts?: { animated?: boolean }) => Promise<Viewport>;
+  /**
+   * One sample from the Flex control surface's touchpad: surface-local dp,
+   * the surface's width dividing both axes. The native function takes `x`
+   * and `y` as separate doubles, never one point object.
+   */
+  trackpadEvent: (
+    phase: "begin" | "move" | "end" | "cancel",
+    time: number,
+    surfaceWidth: number,
+    x: number,
+    y: number,
+  ) => Promise<void>;
 };
 
 let nativeMirrorView: ComponentType<AppShareMirrorViewProps> | null | undefined;
@@ -778,6 +826,8 @@ function AppShareMirrorViewWithCommands(props: AppShareMirrorViewProps) {
       setZoom: (zoom, opts) => invokeView(innerRef, (view) => view.setZoom(zoom, opts)),
       zoomBy: (factor, opts) => invokeView(innerRef, (view) => view.zoomBy(factor, opts)),
       fill: (opts) => invokeView(innerRef, (view) => fillView(view, opts)),
+      trackpadEvent: (phase, time, surfaceWidth, x, y) =>
+        invokeView(innerRef, (view) => view.trackpadEvent(phase, time, surfaceWidth, x, y)),
     }),
     [ref],
   );
@@ -858,6 +908,8 @@ export function getAppShareMirrorViewCommands(
     setZoom: (zoom, opts) => call(() => view.setZoom(zoom, opts)),
     zoomBy: (factor, opts) => call(() => view.zoomBy(factor, opts)),
     fill: (opts) => call(() => fillView(view, opts)),
+    trackpadEvent: (phase, time, surfaceWidth, x, y) =>
+      call(() => view.trackpadEvent(phase, time, surfaceWidth, x, y)),
   };
 }
 

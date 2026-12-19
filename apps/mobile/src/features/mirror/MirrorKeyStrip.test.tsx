@@ -14,6 +14,17 @@ import { expect, test, vi } from "vite-plus/test";
 
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
 
+/** The live ScrollView props, so a case can drive its layout, content and offset. */
+const scrollHandlers = vi.hoisted(() => ({
+  props: {} as {
+    onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
+    onContentSizeChange?: (width: number, height: number) => void;
+    onScroll?: (event: { nativeEvent: { contentOffset: { x: number; y: number } } }) => void;
+    contentContainerStyle?: { paddingRight?: number };
+    style?: { flexGrow?: number; flexShrink?: number };
+  },
+}));
+
 /** The key strip's hide button shrinks through Animated.timing; these cases never press it. */
 const press = vi.hoisted(() => {
   class Value {
@@ -56,11 +67,13 @@ vi.mock("react-native", () => ({
     accessibilityLabel,
     className,
     style,
+    testID,
   }: ComponentProps<typeof import("react-native").View> & { className?: string }) => (
     <div
       role={accessibilityRole}
       aria-label={accessibilityLabel}
       data-class={className}
+      data-testid={testID}
       style={style as React.CSSProperties | undefined}
     >
       {children}
@@ -94,25 +107,27 @@ vi.mock("react-native", () => ({
       {children}
     </button>
   ),
-  ScrollView: ({
-    children,
-    horizontal,
-    contentContainerStyle: _contentContainerStyle,
-    keyboardShouldPersistTaps,
-  }: {
+  ScrollView: (props: {
     children?: ReactNode;
     horizontal?: boolean;
-    contentContainerStyle?: unknown;
+    contentContainerStyle?: { paddingRight?: number };
+    style?: { flexGrow?: number; flexShrink?: number };
+    onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
+    onContentSizeChange?: (width: number, height: number) => void;
+    onScroll?: (event: { nativeEvent: { contentOffset: { x: number; y: number } } }) => void;
     keyboardShouldPersistTaps?: string;
-  }) => (
-    <div
-      data-scroll="true"
-      data-horizontal={horizontal === true ? "true" : "false"}
-      data-persist-taps={keyboardShouldPersistTaps}
-    >
-      {children}
-    </div>
-  ),
+  }) => {
+    scrollHandlers.props = props;
+    return (
+      <div
+        data-scroll="true"
+        data-horizontal={props.horizontal === true ? "true" : "false"}
+        data-persist-taps={props.keyboardShouldPersistTaps}
+      >
+        {props.children}
+      </div>
+    );
+  },
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
@@ -164,6 +179,9 @@ function setup() {
     },
     hideButton() {
       return container.querySelector<HTMLButtonElement>('button[aria-label="Hide keyboard"]');
+    },
+    fade(side: "left" | "right") {
+      return container.querySelector<HTMLElement>(`[data-testid="mirror-key-strip-fade-${side}"]`);
     },
     async dispose() {
       await act(async () => root.unmount());
@@ -292,6 +310,58 @@ test("disabled without a grant: every key refuses and sends nothing", async () =
       act(() => button.click());
     }
     expect(onPress).not.toHaveBeenCalled();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("a narrow row keeps the toggle off the keys, pads the last key and fades the edge it scrolls toward", async () => {
+  const screen = setup();
+  try {
+    // The narrowest place the row draws: a 320 pt strip in the Galaxy's
+    // 48 dp key row, the keyboard's hide toggle pinned at its end.
+    const stripWidth = 320;
+    await screen.mount({ rect: { x: 0, y: 700, width: stripWidth, height: 48 } });
+    const scroll = screen.scroll()!;
+    const hide = screen.hideButton()!;
+    // The toggle is the scroller's sibling, never over a key.
+    expect(scroll.contains(hide)).toBe(false);
+    // The scroller shrinks to the strip's width instead of sizing to its keys,
+    // so the row can never run under the pinned toggle.
+    expect(scrollHandlers.props.style?.flexShrink).toBe(1);
+    // The content reserves the fade's own width after the last key.
+    expect(scrollHandlers.props.contentContainerStyle?.paddingRight).toBe(18);
+    // The last key is the last thing in the scroller: only the pad follows it.
+    const keys = screen.keyButtons();
+    expect(keys[keys.length - 1]?.getAttribute("aria-label")).toBe("Paste from clipboard");
+    // Nothing is measured yet, so no edge claims a key is hidden.
+    expect(screen.fade("left")).toBeNull();
+    expect(screen.fade("right")).toBeNull();
+    // px-2 at both ends, the row's 4 pt gap, and the 48 dp Android toggle.
+    const viewport = stripWidth - 8 * 2 - 4 - 48;
+    const content = 1200;
+    await act(async () => {
+      scrollHandlers.props.onLayout?.({
+        nativeEvent: { layout: { width: viewport, height: 48 } },
+      });
+      scrollHandlers.props.onContentSizeChange?.(content, 48);
+    });
+    // Keys continue past the right edge, and the fade with its chevron says so.
+    expect(screen.fade("left")).toBeNull();
+    expect(screen.fade("right")?.textContent).toBe("›");
+    expect(screen.fade("right")?.style.width).toBe("18px");
+    // At the end offset the content's right edge meets the viewport's: the
+    // last key ends the reserved pad inside it, and the right fade turns off.
+    const endOffset = content - viewport;
+    await act(async () => {
+      scrollHandlers.props.onScroll?.({ nativeEvent: { contentOffset: { x: endOffset, y: 0 } } });
+    });
+    expect(screen.fade("left")).not.toBeNull();
+    expect(screen.fade("right")).toBeNull();
+    const pad = scrollHandlers.props.contentContainerStyle?.paddingRight ?? 0;
+    const lastKeyRight = content - endOffset - pad;
+    expect(lastKeyRight).toBe(viewport - 18);
+    expect(lastKeyRight).toBeLessThan(viewport);
   } finally {
     await screen.dispose();
   }

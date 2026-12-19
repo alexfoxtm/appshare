@@ -296,50 +296,33 @@ function TerminalBarButton(props: {
   );
 }
 
-/** Text size: one native menu on iOS, the two size buttons on Android. */
+/** Text size: one native menu on every platform, with the same actions throughout. */
 function TerminalOptionsControl(props: { fontMenu: ReturnType<typeof useTerminalFontMenu> }) {
   const gt = useGT();
+  if (!("items" in props.fontMenu)) return null;
   return (
-    <>
-      {Platform.OS === "ios" && "items" in props.fontMenu ? (
-        <Menu
-          accessibilityRole="button"
-          accessibilityLabel={gt`Terminal options`}
-          accessible
-          actions={menuActionsFromAppBarItems(props.fontMenu.items)}
-          onPressAction={({ nativeEvent }) => {
-            const item = findAppBarMenuItem([props.fontMenu], nativeEvent.event);
-            if (item && !item.disabled) item.onPress();
-          }}
-        >
-          <View
-            pointerEvents="none"
-            style={{
-              width: TERMINAL_BUTTON_SIZE,
-              height: TERMINAL_BUTTON_SIZE,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <SymbolView name="terminal" size={24} tintColorClassName="accent-foreground" />
-          </View>
-        </Menu>
-      ) : "items" in props.fontMenu ? (
-        props.fontMenu.items.map((item) =>
-          "onPress" in item ? (
-            <TerminalBarButton
-              key={item.id}
-              icon={
-                item.id === "font-decrease" ? "textformat.size.smaller" : "textformat.size.larger"
-              }
-              label={item.title}
-              onPress={item.onPress}
-              disabled={item.disabled}
-            />
-          ) : null,
-        )
-      ) : null}
-    </>
+    <Menu
+      accessibilityRole="button"
+      accessibilityLabel={gt`Terminal options`}
+      accessible
+      actions={menuActionsFromAppBarItems(props.fontMenu.items)}
+      onPressAction={({ nativeEvent }) => {
+        const item = findAppBarMenuItem([props.fontMenu], nativeEvent.event);
+        if (item && !item.disabled) item.onPress();
+      }}
+    >
+      <View
+        pointerEvents="none"
+        style={{
+          width: TERMINAL_BUTTON_SIZE,
+          height: TERMINAL_BUTTON_SIZE,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <SymbolView name="terminal" size={24} tintColorClassName="accent-foreground" />
+      </View>
+    </Menu>
   );
 }
 
@@ -1295,6 +1278,10 @@ function HomeTerminalSession({
   // Clear every bottom obstruction once: the IME while it is up (even if input
   // is momentarily suspended), otherwise the home indicator; plus the key row.
   const bottom = keyboardInset + (showAccessory ? TERMINAL_ACCESSORY_HEIGHT : 0);
+  // The iOS viewport draws its first cell at x = 0; Android's canvas already
+  // keeps 8 dp clear on every edge. Give both the same readable margin inside
+  // the safe area (#413).
+  const edgeMargin = Platform.OS === "ios" ? TERMINAL_NATIVE_EDGE_INSET : 0;
   // In book posture the key row stays on the same page as the grid: a crease
   // through the middle of a key run is not a usable control. A tabletop pane
   // spans the width, so it leaves these insets alone.
@@ -1360,9 +1347,9 @@ function HomeTerminalSession({
           style={{
             flex: 1,
             paddingBottom: bottom,
-            // The grid runs to the screen edge: a gutter here is a gray band
-            // beside the Terminal, since this route stays transparent over it.
-            marginLeft: insets.left,
+            // The background still runs to the edge, so the margin shows no
+            // gray band; only the first text column moves in.
+            marginLeft: insets.left + edgeMargin,
             marginRight: railRight,
           }}
         >

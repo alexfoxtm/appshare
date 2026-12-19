@@ -624,6 +624,25 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    AsyncFunction("sendRouteText") {
+      (owner: String, focusId: String, text: String, revision: String, promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          try await self.session.sendText(
+            owner: owner, focus: focus, text: text, revision: revision)
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
     AsyncFunction("setRouteInputMode") {
       (owner: String, focusId: String, mode: String, revision: String, promise: Promise) in
       let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
@@ -667,7 +686,9 @@ public final class AppShareMirrorModule: Module {
 
     View(AppShareMirrorView.self) {
       ViewName("Mirror")
-      Events("onViewportChange", "onPictureReady", "onTakeControl", "onNotice", "onTextSelectionChange")
+      Events(
+        "onViewportChange", "onPictureReady", "onTakeControl", "onNotice",
+        "onTextSelectionChange", "onDropFiles")
       Prop("startAt") { (view: AppShareMirrorView, value: String?) in
         view.startAt = value ?? "fit"
       }
