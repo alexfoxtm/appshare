@@ -4415,6 +4415,41 @@ it("dismisses the overflow when Keys toggles the strip", async () => {
   expect(ui.container.querySelector('[aria-label="Key row"]')).not.toBeNull();
 });
 
+it("reads Keys On in More options while the keyboard is up", async () => {
+  await using ui = await openPopover();
+  await startSharedControl(ui);
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await ui.rerender();
+    // The IME's band draws the key strip...
+    expect(ui.container.querySelector('[aria-label="Key row"]')).not.toBeNull();
+    await ui.press("More options");
+    const keys = () => ui.button("Keys")!;
+    // ...and the menu row reads the same accepted state: never Off over it.
+    expect(keys().getAttribute("aria-valuetext")).toBe("On");
+    expect(keys().getAttribute("aria-checked")).toBe("true");
+    // The IME leaves: its height is zero at once, but the strip keeps the
+    // lifted slot until the hide settles, so the row stays On.
+    keyboard.visible = false;
+    environment.keyboardReserved = 300;
+    await ui.rerender();
+    expect(ui.container.querySelector('[aria-label="Key row"]')).not.toBeNull();
+    expect(keys().getAttribute("aria-valuetext")).toBe("On");
+    // The settle lowers the reservation: the row, the strip and the toggle
+    // go Off together.
+    environment.keyboardReserved = 0;
+    await ui.rerender();
+    expect(ui.container.querySelector('[aria-label="Key row"]')).toBeNull();
+    expect(keys().getAttribute("aria-valuetext")).toBe("Off");
+    expect(keys().getAttribute("aria-checked")).toBe("false");
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+    environment.keyboardReserved = null;
+  }
+});
+
 it("keeps every menu row reachable in a tiny strip", async () => {
   keyboard.visible = true;
   keyboard.height = 300;
