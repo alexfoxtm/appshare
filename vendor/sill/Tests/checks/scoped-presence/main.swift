@@ -387,6 +387,25 @@ check(movedSingle?.contains("keepingConnection: true)") == true
         && movedSingle?.contains("publishPicker(id)") == true,
       "a moved single window keeps the device, its note and the list that offers the window again")
 
+let singleChoice = body(coordinator, from: "private func handleSingleWindowChoice(",
+                        to: "private enum SingleWindowStartFailure")
+check(singleChoice?.contains("Choose App: single window choose refused:") == true
+        && singleChoice?.contains("resetViewerMode(id, note: note, keepingConnection: true)") == true
+        && singleChoice?.contains("publishPicker(id)") == true,
+      "a refused exact choose is logged and answered on the kept connection")
+let singleStart = body(coordinator, from: "private func startSingleWindow(",
+                       to: "private func requestViewerMode(")
+check(singleStart?.contains("return .capture(captureReadiness.deviceNote)") == true
+        && singleStart?.contains("return .proof(reason)") == true
+        && singleStart?.contains("return .lookup(") == true,
+      "a one-window pick names why it did not start")
+check(singleStart?.contains("ExactWindowGrant.settleBudget") == true
+        && singleStart?.contains("content = next") == true,
+      "a transient exact-window miss retries the same window inside the settle budget")
+check(coordinator.contains("Choose App: single window pick failed: \\(failure.reason).")
+        && coordinator.contains("resetViewerMode(id, note: failure.note, keepingConnection: true)"),
+      "a failed one-window start is logged and noted instead of leaving the device waiting")
+
 let publication = try! String(contentsOfFile: "Sources/SillHost/ScopedPublication.swift", encoding: .utf8)
 let endCapture = body(publication, from: "func endCapture(", to: "/// Stop delivery for a reserved generation")
 check(endCapture?.contains("if !recoverable { value = nil; listening = nil }") == true

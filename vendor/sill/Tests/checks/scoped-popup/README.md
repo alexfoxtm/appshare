@@ -9,4 +9,6 @@ system input. The same fixture checks that a regular background owner, a cover, 
 foreign hit and protected content still refuse, and that the catalog requires a bundle
 identifier for an untitled window. It exercises agent flag parsing, unique geometry
 matching, final dispatch refusals, right clicks, vertical scroll, and cursor placement
-and restoration with synthetic readbacks.
+and restoration with synthetic readbacks. A native click is a session-tap down and up at
+the verified point with the shared window's fields, and its pointer home is restored only
+when the click moved it, it is still there, and no button is down.

@@ -3336,7 +3336,10 @@ final class StreamServer {
                                             permits: header.kind != .viewport && permitted))
                                         switch route {
                                         case .drop:
-                                            break
+                                            if header.kind == .windowPicker,
+                                               WindowPickerMessage.parseExactChoice(payload) != nil {
+                                                print("Choose App: exact choose dropped: not permitted.")
+                                            }
                                         case .scoped(let passSelection, let passWitness):
                                             let witness = passWitness ? foreground : nil
                                             if passSelection {
@@ -3349,6 +3352,11 @@ final class StreamServer {
                                         case .message:
                                             self.onMessage?(message, c, lockAtArrival)
                                         }
+                                    } else if header.kind == .windowPicker,
+                                              WindowPickerMessage.parseExactChoice(payload) != nil {
+                                        let why = client.pickerForeground() == nil ? "no foreground"
+                                            : modes.selected == nil ? "no selection" : "the lock changed"
+                                        print("Choose App: exact choose dropped: \(why).")
                                     }
                                 } else {
                                     let foreground = client.pickerForeground()

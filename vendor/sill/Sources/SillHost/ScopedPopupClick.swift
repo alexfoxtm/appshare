@@ -2270,21 +2270,11 @@ enum AppShareOwnHID {
 }
 
 /// Posts the verified click. Web tracking posts a HID-level click so Chromium sees pointerdown.
-/// A native click is the window's own event, posted to the app's process in the window's
-/// coordinates, and does not move the cursor.
+/// A native click goes to the session tap, where the window server routes it to the window under
+/// the point. Finder and TextEdit drop every event addressed to their process, even an `NSEvent`
+/// that carries the window number, so `postToPid` never reached them. The pointer is put back
+/// after the click.
 enum ScopedPopupClickPoster {
-    /// The point in the target window's coordinates, from its top-left corner: `point` and
-    /// `frame` are the screen's top-left ones.
-    static func windowRelative(_ point: CGPoint, in frame: CGRect) -> CGPoint {
-        CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
-    }
-
-    /// `NSEvent`'s location parameter for a window event: the window's own coordinates, whose
-    /// origin is its bottom-left corner, so the top-left offset is taken from its height.
-    static func eventLocation(_ relative: CGPoint, in frame: CGRect) -> CGPoint {
-        CGPoint(x: relative.x, y: frame.height - relative.y)
-    }
-
     /// Raise and activate the window before posting: a window that is not key or frontmost drops
     /// the click. The check runs after activation, which is what can change its answer.
     static func activateThenPost(activate: () -> Void, canPress: () -> Bool, post: () -> Bool) -> Bool {
@@ -2293,42 +2283,56 @@ enum ScopedPopupClickPoster {
         return post()
     }
 
-    /// The window-addressed down and up of a native click. An event built with `postToPid` alone has
-    /// no window, and AppKit drops a mouse event without one; `NSEvent` carries the window number
-    /// and the window-relative location into the posted event.
-    static func nativeEvents(button: CGMouseButton, count: Int64, at point: CGPoint, within frame: CGRect,
-                             windowID: UInt32,
-                             timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime) -> [CGEvent] {
-        let location = eventLocation(windowRelative(point, in: frame), in: frame)
+    /// The down and up of a native click at the verified point, their window fields set. The
+    /// window server assigns the window at the session tap; the fields name the shared one.
+    static func nativeEvents(button: CGMouseButton, count: Int64, at point: CGPoint,
+                             windowID: UInt32, source: CGEventSource?) -> [CGEvent] {
         let right = button == .right
-        func event(_ type: NSEvent.EventType) -> CGEvent? {
-            guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
-                                                 timestamp: timestamp, windowNumber: Int(windowID),
-                                                 context: nil, eventNumber: 0, clickCount: Int(count),
-                                                 pressure: 1),
-                  let cg = event.cgEvent else { return nil }
-            cg.setIntegerValueField(.mouseEventButtonNumber, value: Int64(button.rawValue))
-            cg.setIntegerValueField(.mouseEventClickState, value: count)
-            cg.setIntegerValueField(.mouseEventNumber, value: 0)
-            cg.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(windowID))
-            cg.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(windowID))
-            return cg
+        func event(_ type: CGEventType) -> CGEvent? {
+            guard let event = CGEvent(mouseEventSource: source, mouseType: type,
+                                      mouseCursorPosition: point, mouseButton: button) else { return nil }
+            event.flags = []
+            event.setIntegerValueField(.mouseEventButtonNumber, value: Int64(button.rawValue))
+            event.setIntegerValueField(.mouseEventClickState, value: count)
+            event.setIntegerValueField(.mouseEventNumber, value: 0)
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(windowID))
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(windowID))
+            return event
         }
         return [event(right ? .rightMouseDown : .leftMouseDown),
                 event(right ? .rightMouseUp : .leftMouseUp)].compactMap { $0 }
     }
 
+    /// Where to put the pointer back after a click: home only when the click moved it, it is still
+    /// where the click left it, and no button is down. Nil leaves it: the user has it now.
+    static func pointerHomeAfterClick(home: CGPoint?, clicked: CGPoint, current: CGPoint?,
+                                      buttonsDown: Bool) -> CGPoint? {
+        guard let home, let current, !buttonsDown,
+              ScopedWheelScroll.near(current, clicked, slop: ScopedWheelScroll.strandSlop),
+              !ScopedWheelScroll.near(home, clicked, slop: ScopedWheelScroll.strandSlop) else { return nil }
+        return home
+    }
+
     static func click(pid: pid_t, windowID: UInt32, at point: CGPoint, within frame: CGRect,
                       button: CGMouseButton, count: Int64, webTracking: Bool, canPress: () -> Bool,
+                      buttonsDown: () -> Bool = { false },
                       activate: () -> Void = {}) -> Bool {
         guard pid > 0, windowID > 0 else { return false }
         let right = button == .right
         if !webTracking {
             return activateThenPost(activate: activate, canPress: canPress) {
-                let events = nativeEvents(button: button, count: count, at: point, within: frame,
-                                          windowID: windowID)
+                guard let source = CGEventSource(stateID: .hidSystemState) else { return false }
+                source.localEventsSuppressionInterval = ScopedWheelScroll.warpSuppression
+                let home = CGEvent(source: nil)?.location
+                let events = nativeEvents(button: button, count: count, at: point,
+                                          windowID: windowID, source: source)
                 guard events.count == 2 else { return false }
-                for event in events { event.postToPid(pid) }
+                for event in events { event.post(tap: .cgSessionEventTap) }
+                let current = CGEvent(source: nil)?.location
+                if let restore = pointerHomeAfterClick(home: home, clicked: point, current: current,
+                                                       buttonsDown: buttonsDown()) {
+                    _ = ScopedWheelScroll.warp(to: restore, source: source)
+                }
                 return true
             }
         }

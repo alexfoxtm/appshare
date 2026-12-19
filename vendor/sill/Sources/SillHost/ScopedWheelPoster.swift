@@ -15,12 +15,7 @@ enum ScopedWheelPoster {
     /// Cursor placement for the legacy wheel fixture.
     @discardableResult
     static func warp(to point: CGPoint, source: CGEventSource?) -> Bool {
-        guard point.x.isFinite, point.y.isFinite else { return false }
-        source?.localEventsSuppressionInterval = ScopedWheelScroll.warpSuppression
-        let warped = CGWarpMouseCursorPosition(point)
-        CGAssociateMouseAndMouseCursorPosition(1)
-        source?.localEventsSuppressionInterval = ScopedWheelScroll.warpSuppression
-        return warped == .success
+        ScopedWheelScroll.warp(to: point, source: source)
     }
 
     /// On macOS 27, posting at the session tap left the HID wheel count and age unchanged.

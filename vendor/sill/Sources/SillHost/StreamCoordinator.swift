@@ -14080,10 +14080,14 @@ extension StreamCoordinator {
                         guard let choice, current() else { self.resetViewerMode(id); return }
                         guard self.singleWindowStart == nil, session.awaitingConsent(selection) else { return }
                         self.singleWindowStart = Task { @MainActor in
-                            let started = await self.startSingleWindow(choice, for: recipient, selection: selection,
+                            let failure = await self.startSingleWindow(choice, for: recipient, selection: selection,
                                                                        session: session, current: current)
                             guard session.selected == selection else { return }
-                            guard started else { self.resetViewerMode(id); return }
+                            guard failure == nil else {
+                                if let failure { print("Choose App: single window pick failed: \(failure.reason).") }
+                                self.resetViewerMode(id, note: failure?.note)
+                                return
+                            }
                             let dismiss = self.dismissSingleWindow
                             self.dismissSingleWindow = nil
                             dismiss?()
@@ -14511,17 +14515,41 @@ extension StreamCoordinator {
                                           session: HostViewerModeSession,
                                           foreground: (@Sendable () -> Bool)?) {
         let id = ObjectIdentifier(connection)
-        guard foreground?() == true,
-              let request = WindowPickerMessage.parseExactChoice(message.payload),
-              let offer = request.offer, let choiceID = request.id,
-              let selection = session.selected, selection.singleRequest != nil,
-              selection.lockRevision == lockGate.snapshot.revision,
-              let retained = singleWindowChoices[id], retained.selection == selection.id,
-              retained.request == offer, retained.recipient.connection === connection,
-              scopedRecipientIsCurrent(retained.recipient),
-              let choice = retained.choices[choiceID],
-              session.chooseWindow(choiceID, offer: offer, at: selection.lockRevision, foreground: true) != nil
-        else { return }
+        guard foreground?() == true else { return }
+        guard let request = WindowPickerMessage.parseExactChoice(message.payload),
+              let offer = request.offer, let choiceID = request.id else {
+            print("Choose App: single window choose was not an exact choice.")
+            return
+        }
+        // A well-formed choose that cannot be taken is answered, not dropped: the device is left
+        // waiting otherwise. Keeping the connection offers the picker again beside the note.
+        func refuse(_ why: String, note: String? = nil) {
+            print("Choose App: single window choose refused: \(why).")
+            guard let note, viewerModes[id] != nil else { return }
+            resetViewerMode(id, note: note, keepingConnection: true)
+            publishPicker(id)
+        }
+        guard let selection = session.selected, selection.singleRequest != nil else {
+            return refuse("no pending selection", note: "The window list was out of date. Choose a window again.")
+        }
+        guard selection.lockRevision == lockGate.snapshot.revision else {
+            return refuse("the lock changed", note: "The Mac's lock changed. Choose a window again.")
+        }
+        guard let retained = singleWindowChoices[id], retained.selection == selection.id else {
+            return refuse("the list is not this selection", note: "The window list was out of date. Choose a window again.")
+        }
+        guard retained.request == offer else {
+            return refuse("another offer", note: "The window list was out of date. Choose a window again.")
+        }
+        guard retained.recipient.connection === connection, scopedRecipientIsCurrent(retained.recipient) else {
+            return refuse("the recipient is gone")
+        }
+        guard let choice = retained.choices[choiceID] else {
+            return refuse("an unknown choice", note: "That window is no longer in the list. Choose another.")
+        }
+        guard session.chooseWindow(choiceID, offer: offer, at: selection.lockRevision, foreground: true) != nil else {
+            return refuse("the session did not take the choice", note: "The window list was out of date. Choose a window again.")
+        }
         // One list, one choose: the retained windows go with it, never to another owner.
         singleWindowIcons?.cancel()
         singleWindowIcons = nil
@@ -14544,10 +14572,58 @@ extension StreamCoordinator {
         singleWindowStart?.cancel()
         singleWindowStart = Task { @MainActor [weak self] in
             guard let self else { return }
-            let started = await self.startSingleWindow(choice, for: recipient, selection: selection,
-                                                       session: session, current: current, v2: true)
+            let failure = await self.startSingleWindow(choice, for: recipient,
+                                                      selection: selection, session: session,
+                                                      current: current, v2: true)
             guard session.selected == selection else { return }
-            if !started { self.resetViewerMode(id) }
+            guard let failure else { return }
+            print("Choose App: single window pick failed: \(failure.reason).")
+            self.resetViewerMode(id, note: failure.note, keepingConnection: true)
+            self.publishPicker(id)
+        }
+    }
+
+    /// Why the one exact window the device chose did not become a stream. Each one is logged and,
+    /// where it is the device's to see, noted on its list instead of leaving it waiting.
+    private enum SingleWindowStartFailure {
+        case notCurrent
+        case busy
+        case capture(String?)
+        case lookup(String?)
+        case proof(ExactWindowGrant.Reason)
+        case pipeline
+        case approval
+
+        var reason: String {
+            switch self {
+            case .notCurrent: return "the selection is no longer current"
+            case .busy: return "the Mac is already sharing a window"
+            case .capture: return "capture is not available"
+            case .lookup: return "the window lookup failed"
+            case .proof(let reason): return "the window did not prove: \(reason.rawValue)"
+            case .pipeline: return "the capture pipeline did not start"
+            case .approval: return "the grant was not approved"
+            }
+        }
+
+        var note: String? {
+            switch self {
+            case .notCurrent: return nil
+            case .busy: return "The Mac is already sharing a window. Try again when it ends."
+            case .capture(let note): return note
+            case .lookup(let note): return note ?? "The Mac couldn’t open that window. Choose it again."
+            case .proof(let reason):
+                switch reason {
+                case .lock: return CaptureReadiness.unavailable(.locked).deviceNote
+                case .route: return "The device connection changed. Reconnect to choose a window."
+                case .access: return nil
+                case .vanished: return ExactWindowGrant.staleNote
+                case .retitled: return "The window’s title changed. Refresh the list to choose it again."
+                case .bounds: return "The Mac couldn’t confirm the window’s position. Refresh the list to try again."
+                }
+            case .pipeline: return "The Mac couldn’t start sharing that window. Choose it again."
+            case .approval: return "The share didn’t start. Choose the window again."
+            }
         }
     }
 
@@ -14556,11 +14632,17 @@ extension StreamCoordinator {
     /// capture epoch with no staging, resizing, recovery, following or replacement.
     private func startSingleWindow(_ choice: ScopedWindowChoice, for recipient: ScopedRecipientChoice,
                                    selection: HostViewerModeSession.Selection, session: HostViewerModeSession,
-                                   current: @escaping () -> Bool, v2: Bool = false) async -> Bool {
-        guard #available(macOS 14.2, *), current(), choice.id > 0, !sharingOneWindow,
-              await requalifyCapture(), current() else { return false }
-        let (content, _) = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)
-        guard current(), !Task.isCancelled, !sharingOneWindow, captureAllowed(), let content else { return false }
+                                   current: @escaping () -> Bool, v2: Bool = false) async -> SingleWindowStartFailure? {
+        guard #available(macOS 14.2, *) else { return .notCurrent }
+        guard current(), choice.id > 0 else { return .notCurrent }
+        guard !sharingOneWindow else { return .busy }
+        guard await requalifyCapture() else { return .capture(captureReadiness.deviceNote) }
+        guard current() else { return .notCurrent }
+        let (first, failure) = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)
+        guard current(), !Task.isCancelled else { return .notCurrent }
+        guard !sharingOneWindow else { return .busy }
+        guard captureAllowed() else { return .capture(captureReadiness.deviceNote) }
+        guard var content = first else { return .lookup(failure?.note) }
         // Generation 2 control is offered only for the exact Accessibility window, proved twice
         // around a pause. No match never becomes a desktop or a wildcard grant: it is view-only.
         var match: AXUIElement?
@@ -14575,13 +14657,42 @@ extension StreamCoordinator {
             })
         }
         let control = v2 && match != nil
-        guard current(),
-              case .proved(let window, let share) = Self.proveExactWindow(
+        // The exact window only. A lock, a lost route, or a capture refusal is not "that window is
+        // gone", and a transient miss retries this same id inside the settle budget, as the
+        // generation 1 pick does (ExactWindowGrant). Another window is never substituted.
+        let settleUntil = ProcessInfo.processInfo.systemUptime + ExactWindowGrant.settleBudget
+        var attempts = 0
+        var proved: (window: SCWindow, share: ScopedWindowShare)?
+        while proved == nil {
+            attempts += 1
+            guard current() else { return .notCurrent }
+            switch Self.proveExactWindow(
                 choice, requiredTitle: choice.info.title, in: content.windows, recipient: recipient,
                 clipboard: false, microphone: false, control: control, appAudio: false, audioDisplay: nil,
                 refreshPickedInfo: true, singleWindowScope: selection.id,
                 singleWindowVersion: v2 ? ViewerSingleWindow.exactChoiceGeneration : nil,
-                allowsOffScreen: true) else { return false }
+                allowsOffScreen: true) {
+            case .proved(let window, let share):
+                proved = (window, share)
+            case .reject(.access):
+                return .capture(captureReadiness.deviceNote)
+            case .reject(let reason):
+                let last = attempts >= ExactWindowGrant.maxLooks
+                    || ProcessInfo.processInfo.systemUptime >= settleUntil
+                if last { return .proof(reason) }
+                try? await Task.sleep(for: .milliseconds(Int(ExactWindowGrant.retryPause * 1000)))
+                guard current(), !Task.isCancelled else { return .notCurrent }
+                let remaining = settleUntil - ProcessInfo.processInfo.systemUptime
+                guard remaining > 0 else { return .proof(reason) }
+                let (next, retryFailure) = await lookupPickerContent(
+                    timeout: min(CaptureAccessGate.probeTimeout, remaining), wanted: current)
+                guard current(), !Task.isCancelled else { return .notCurrent }
+                guard let next else { return .lookup(retryFailure?.note) }
+                content = next
+            }
+        }
+        guard let proved else { return .notCurrent }
+        let window = proved.window, share = proved.share
 
         // One capture epoch. No staging, resizing, recovery, following or window replacement.
         scopedStarting = selection.id
@@ -14605,15 +14716,15 @@ extension StreamCoordinator {
                                     width: size.width, height: size.height, describe: "the approved window",
                                     title: Self.menuTitle(for: window), kind: .window, picture: .window,
                                     scopedGeneration: selection.id, scopedStillWanted: current)
-        } catch { return false }
+        } catch { return .pipeline }
         if v2, control, let match {
             guard current(), !Task.isCancelled, scopedShare === share, active == share.source,
                   captureAllowed(), share.liveBounds() == share.frame,
-                  let live = sizer.scopedElement(for: window), CFEqual(live, match) else { return false }
+                  let live = sizer.scopedElement(for: window), CFEqual(live, match) else { return .proof(.bounds) }
             if !WindowSizer.isFocused(match, pid: share.process.processIdentifier) {
                 WindowSizer.focusPickedWindow(match, app: share.process, allowsAction: current)
                 try? await Task.sleep(for: .milliseconds(150))
-                guard current(), share.liveBounds() == share.frame else { return false }
+                guard current(), share.liveBounds() == share.frame else { return .proof(.bounds) }
             }
             share.fitElement = match
             share.usesPanelPointer = ScopedAXActions.usesPanelPointer(process: share.process, window: match,
@@ -14636,11 +14747,11 @@ extension StreamCoordinator {
               captureAllowed(), share.boundsMatchForGrant(), let epoch = share.captureEpoch,
               session.approve(selection, windowID: choice.id, at: lockGate.snapshot.revision,
                               control: control, sourceCurrent: sourceCurrent),
-              publication.activateCapture(epoch, generation: selection.id) else { return false }
+              publication.activateCapture(epoch, generation: selection.id) else { return .approval }
         share.wasPublished = true
         sendScopedCatalog()
         if let encoder { capture.recoverKeyframe(using: encoder) }
-        return true
+        return nil
     }
 
     private func requestViewerMode(_ request: ViewerModeRequest, session: HostViewerModeSession,
