@@ -173,7 +173,10 @@ function HoldProbe(props: {
   barsHidden: boolean;
   keyboardOwnsBottom?: boolean;
 }) {
-  const held = useMirrorInsetHold({ ...props, keyboardOwnsBottom: props.keyboardOwnsBottom ?? false });
+  const held = useMirrorInsetHold({
+    ...props,
+    keyboardOwnsBottom: props.keyboardOwnsBottom ?? false,
+  });
   records.push(held);
   return null;
 }

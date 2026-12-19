@@ -56,7 +56,12 @@ test("the hide keeps the bar's room on every edge it can occupy", () => {
     barsHidden: false,
     keyboardOwnsBottom: false,
   });
-  expect(heldMirrorInsets(hold, hidden, false)).toEqual({ top: 59, bottom: 34, left: 0, right: 84 });
+  expect(heldMirrorInsets(hold, hidden, false)).toEqual({
+    top: 59,
+    bottom: 34,
+    left: 0,
+    right: 84,
+  });
 });
 
 test("the bottom bar room is held too, not only the top and sides", () => {
