@@ -267,15 +267,15 @@ test("reports the exact HID usage of the navigation keys", async () => {
   }
 });
 
-test("gates paste off when no text sender exists", async () => {
+test("leaves paste out when no text sender exists", async () => {
   clipboardRead.mockReset().mockResolvedValue("hello");
   const screen = setup();
   try {
     await screen.mount();
-    const paste = screen.button("Paste from clipboard");
-    expect(paste.disabled).toBe(true);
-    expect(paste.getAttribute("aria-hint")).toBe("This build cannot send text to the Mac");
-    act(() => paste.click());
+    // A dead grey key must not ship: with no sender the key is not drawn.
+    expect(
+      screen.buttons().some((entry) => entry.getAttribute("aria-label") === "Paste from clipboard"),
+    ).toBe(false);
     expect(clipboardRead).not.toHaveBeenCalled();
   } finally {
     await screen.dispose();
