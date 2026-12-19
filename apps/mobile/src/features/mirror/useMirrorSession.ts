@@ -595,6 +595,8 @@ export function useMirrorSession(
   loadFailure?: { retry: (() => void) | undefined },
   /** The admitted press is returning from a background, not a new opening. */
   resuming = false,
+  /** The saved Mac's display name; the connection line falls back to its raw id when absent. */
+  macName?: string,
 ) {
   const preferencesRef = useRef({ streamPreferences, loadFailure });
   const preferencesError = useCallback(() => {
@@ -614,6 +616,9 @@ export function useMirrorSession(
     error: null,
     unavailableNotice: null,
   });
+  // The saved name labels the connection line; the raw id stands in only
+  // when no name is known.
+  const macLabel = macName?.trim() || macId;
   const [diagnosis] = useState(createHomeDiagnosis);
   const [directError, setDirectError] = useState<string | null>(null);
   const [acting, setActing] = useState(false);
@@ -1650,7 +1655,7 @@ export function useMirrorSession(
           if ((readFailure || readStart) && attempt) {
             diagnosis.dispatch(macId, attempt, readFailure, readStart, mayAct);
           }
-          await api.connectRoute(macId, attempt);
+          await api.connectRoute(macId, attempt, macLabel);
           if (alive && (readFailure || readStart)) diagnosis.settle(attempt, undefined, true);
         } catch (error) {
           if (!alive || !mayAct()) return;
@@ -1737,6 +1742,7 @@ export function useMirrorSession(
     };
   }, [
     macId,
+    macLabel,
     revision,
     retry,
     mayAct,
@@ -2329,7 +2335,7 @@ export function useMirrorSession(
         return;
       }
       attemptRef.current = attempt;
-      await api.connectRoute(macId, attempt);
+      await api.connectRoute(macId, attempt, macLabel);
       if (!current()) return;
       // The reconnect carries no share: the ask below starts the new one.
       setSnapshot((prev) => ({ ...prev, share: null }));
@@ -2353,6 +2359,7 @@ export function useMirrorSession(
     diagnosis,
     disconnecting,
     macId,
+    macLabel,
     mayAct,
     revision,
     snapshot.connection,

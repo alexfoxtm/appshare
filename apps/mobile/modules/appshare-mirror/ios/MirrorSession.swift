@@ -570,9 +570,10 @@ final class MirrorSession {
     return token
   }
 
-  func connectRoute(macId: String, attempt: String, admission: MirrorModuleLifecycle.Admission? = nil)
-    async throws -> [String: String]
-  {
+  func connectRoute(
+    macId: String, attempt: String, macName: String? = nil,
+    admission: MirrorModuleLifecycle.Admission? = nil
+  ) async throws -> [String: String] {
     guard let pendingRoute, pendingRoute.token == attempt,
       pendingRoute.macId == macId, pendingRoute.admission === admission
     else { throw MirrorModuleError.cancelled }
@@ -589,8 +590,11 @@ final class MirrorSession {
       throw MirrorModuleError.superseded
     }
     routeGate = pendingRoute.gate.map { (attempt: attempt, token: $0) }
+    let label = macName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     do {
-      let turn = try beginConnect(macId: macId, macName: macId, admission: admission, routeAttempt: attempt, selection: pendingRoute.selection)
+      let turn = try beginConnect(
+        macId: macId, macName: label.isEmpty ? macId : label, admission: admission,
+        routeAttempt: attempt, selection: pendingRoute.selection)
       return try await turn.value.get()
     } catch {
       releaseRouteGate(attempt)

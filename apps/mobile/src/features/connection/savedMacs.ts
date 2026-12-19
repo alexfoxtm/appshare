@@ -4,6 +4,8 @@ import type { Row } from "../../connection/homePairing";
 export type ViewIntent = "screen" | "window";
 
 export type HomeSelection = Pick<Row, "macId" | "revision"> & {
+  /** The saved Mac's display name at press time; the Mirror stage labels the connection with it. */
+  readonly macName?: string;
   readonly intent?: ViewIntent;
   /** Distinguishes two presses on the same Mac and revision. */
   readonly press?: number;
@@ -186,6 +188,7 @@ export function beginView(row: Row, intent?: ViewIntent): HomeSelection {
   pending = Object.freeze({
     macId: row.macId,
     revision: row.revision,
+    macName: row.name,
     ...(intent === undefined ? {} : { intent }),
     press: ++presses,
   });

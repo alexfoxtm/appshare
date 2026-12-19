@@ -223,11 +223,11 @@ class AppShareMirrorModule : Module() {
       session.prepareRoute(macId, foreground)
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("connectRoute").Coroutine { macId: String, attempt: String ->
+    AsyncFunction("connectRoute").Coroutine { macId: String, attempt: String, macName: String? ->
       val foreground = lifetime.foreground(owner)
       MirrorSessionStore.awaitHomeSettled()
       ensureObservers()
-      session.connectRoute(macId, attempt, foreground)
+      session.connectRoute(macId, attempt, foreground, macName)
     }.runOnQueue(Queues.MAIN)
 
     // The exact terminal fact of one attempt, read after its close: Android

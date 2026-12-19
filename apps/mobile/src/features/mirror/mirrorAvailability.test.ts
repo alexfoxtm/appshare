@@ -149,7 +149,7 @@ it("passes required route arguments to a supporting native module", async () => 
   expect(await mirror.isHomeMirrorAvailable()).toBe(true);
   const api = mirror.getAppShareMirror();
   const attempt = await api.prepareHomeRoute("mac-1", "r1");
-  await api.connectRoute("mac-1", attempt);
+  await api.connectRoute("mac-1", attempt, "Studio");
   await api.releaseRoute(attempt);
   const focus = api.beginRouteFocus("mac-1");
   expect(focus).toBe("focus-1");
@@ -165,7 +165,7 @@ it("passes required route arguments to a supporting native module", async () => 
   await api.stopSharingRoute("owner-1");
   await api.disconnectRoute("owner-1");
   expect(prepareHomeRoute.mock.calls).toEqual([["mac-1", "r1"]]);
-  expect(connectRoute.mock.calls).toEqual([["mac-1", "attempt-1"]]);
+  expect(connectRoute.mock.calls).toEqual([["mac-1", "attempt-1", "Studio"]]);
   expect(releaseRoute.mock.calls).toEqual([["attempt-1"]]);
   expect(beginRouteFocus.mock.calls).toEqual([["mac-1"]]);
   expect(endRouteFocus.mock.calls).toEqual([["focus-1"]]);

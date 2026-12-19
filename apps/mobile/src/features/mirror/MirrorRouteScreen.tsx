@@ -221,6 +221,7 @@ export function MirrorRouteScreen(props: {
       key={stageKey}
       screenKey={stageKey}
       macId={selection.macId}
+      macName={selection.macName}
       revision={selection.revision}
       intent={selection.intent}
       resuming={resumed}

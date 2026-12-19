@@ -604,6 +604,14 @@ it("names the Mac and says Connected only while it is", async () => {
   expect(ui.text()).not.toContain("Connected");
 });
 
+it("falls back to the Mac's raw id when no name is known", async () => {
+  current = session({
+    connection: { phase: "connected", macId: "mac-1", macName: "", owner: "attempt-a" },
+  });
+  await using ui = await renderStage();
+  expect(ui.text()).toContain("mac-1 · Connected · 4 windows");
+});
+
 it("sends the live choice id on a pick and keeps Cancel reachable", async () => {
   await using ui = await renderStage();
   await ui.press("Safari, Pull request #294");

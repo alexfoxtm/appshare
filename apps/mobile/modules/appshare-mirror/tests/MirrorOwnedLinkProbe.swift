@@ -250,7 +250,10 @@ struct MirrorOwnedLinkProbe {
       revision: "revision", current: { true }, observe: { _ in {} }, removed: {},
       canReconnect: canReconnect)
     let token = try session.prepareRoute(macId: "A", selection: selection)
-    _ = try await session.connectRoute(macId: "A", attempt: token)
+    _ = try await session.connectRoute(macId: "A", attempt: token, macName: "Studio")
+    check(
+      session.connection == .connected(macId: "A", macName: "Studio"),
+      "the route's connected state keeps the saved Mac name")
     return (session, transport, scheduler, selection)
   }
 
