@@ -364,6 +364,10 @@ it("draws every root row once, with Input, Scaling and Frame rate set in place",
       expect(ui.row(label)!.querySelector('[data-icon="chevron.right"]')).not.toBeNull();
     }
     expect(new Set(ui.labels()).size).toBe(ui.labels().length);
+    // The same model on Android as on iOS: a drawn key state reads On.
+    await ui.render({ keys: { open: true, available: true, onToggle: vi.fn() } });
+    expect(ui.row("Keys")!.getAttribute("aria-valuetext")).toBe("On");
+    expect(ui.row("Keys")!.getAttribute("aria-checked")).toBe("true");
   } finally {
     await ui.dispose();
   }
@@ -789,6 +793,15 @@ it("hides a row the Mac cannot use and keeps Gather a plain switch", async () =>
     // No greyed dead end: the unusable microphone row is gone.
     expect(ui.row("Use phone mic on the Mac")).toBeNull();
     expect(ui.row("Mac audio")).not.toBeNull();
+    // An offered microphone keeps the row, named as the Mac's input.
+    await ui.render({
+      audio: {
+        state: { revision: "audio-2", sound: "off", mic: "off" },
+        onChange: vi.fn(),
+      },
+      gatherOnMatch: { value: false, onChange: onGather },
+    });
+    expect(ui.row("Use phone mic on the Mac")).not.toBeNull();
     const gather = ui.container.querySelector<HTMLElement>(
       '[role="switch"][aria-label="Gather windows on Match"]',
     )!;

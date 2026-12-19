@@ -17,6 +17,7 @@ import type {
 } from "../../../modules/appshare-mirror/src/index.ts";
 import type { HomeDiscoverySnapshot } from "../../connection/homeDiscovery";
 import type { Row } from "../../connection/homePairing";
+import { rePairRequiredMessage } from "../connection/pairing";
 import { describeCloseGuidance, describeCloseReason } from "./mirrorCopy.ts";
 import { windowListState, type WindowListState } from "./mirrorOffers.ts";
 
@@ -308,7 +309,7 @@ function unreachableProblem(
     return {
       kind: "macUnreachable",
       title: m(msg("Pair with this Mac again")),
-      detail: m(msg("Remove the old pairing on this device, then pair again.")),
+      detail: m(rePairRequiredMessage),
       steps: [{ label: m(msg("The saved pairing is current")), state: "blocked" }],
       action: "retry",
     };
