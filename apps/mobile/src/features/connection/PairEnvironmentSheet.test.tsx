@@ -963,8 +963,12 @@ networkTest("an unnameable stale Mac still has a way to Saved Macs", async () =>
   const buttons = dialog.alert.mock.calls[0]![2];
   expect(buttons.map((button: { text: string }) => button.text)).toEqual([
     "Cancel",
-    "Show Saved Macs",
+    "Show Saved Mac",
   ]);
+  // The same sentence the error, the saved row and Mirror's diagnosis show.
+  expect(dialog.alert.mock.calls[0]![1]).toBe(
+    "Forget the old pairing on this device, then pair again.",
+  );
   await act(async () => {
     buttons[1].onPress?.();
   });

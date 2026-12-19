@@ -57,6 +57,7 @@ import { PairingScanCard } from "./PairingScanCard";
 import {
   appSharePairingErrorText,
   isPairingPathToggleDisabled,
+  rePairRequiredMessage,
   savedMacPairingAction,
   savedMacPairingActionLabel,
   savedMacPairingMessages,
@@ -718,14 +719,10 @@ export function PairEnvironmentSheet(props: {
       const row = await refusalRow("re-pair-required");
       if (!mountedRef.current) return;
       if (row === null) {
-        alert(
-          gt`Open Saved Macs to forget this Mac`,
-          gt`Its saved pairing couldn't be found here. Open Saved Macs, forget it there, then pair again.`,
-          [
-            { text: gt`Cancel`, style: "cancel" },
-            { text: gt`Show Saved Macs`, onPress: goToSavedMacs },
-          ],
-        );
+        alert(gt`Open Saved Macs to forget this Mac`, m(rePairRequiredMessage), [
+          { text: gt`Cancel`, style: "cancel" },
+          { text: gt`Show Saved Mac`, onPress: goToSavedMacs },
+        ]);
         return;
       }
       if (row.source === "network") {
