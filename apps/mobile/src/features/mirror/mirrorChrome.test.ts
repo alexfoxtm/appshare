@@ -369,6 +369,38 @@ describe("reserved bands and picture slot", () => {
     expect(merged.content.y + merged.content.height).toBe(840 - 20);
   });
 
+  test("Duo clamshell: the bar takes the lower page, the picture the upper one", () => {
+    const window = { width: 900, height: 1350 };
+    const safeArea = { top: 32, bottom: 20, left: 0, right: 0 };
+    const hinge = horizontalHinge(700, 900);
+    const chrome = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        duo: true,
+        window,
+        safeArea,
+        hinge,
+        metrics: {
+          ...window,
+          safeArea,
+          hasHinge: true,
+          horizontalSizeClass: "compact",
+          verticalBarEdge: "none",
+          reservedRegions: [],
+        },
+      }),
+    );
+    expect(chrome.device).toBe("duo");
+    expect(chrome.vertical).toBe(false);
+    // The picture owns the upper page, from the safe top to the crease.
+    expect(chrome.content).toEqual({ x: 0, y: 32, width: 900, height: 700 - 8 - 32 });
+    // The controls own the lower page, wholly under the crease.
+    expect(chrome.topBar).toEqual({ x: 0, y: 700 + 8 + 8 + 4, width: 900, height: 52 });
+    expect(overlap(chrome.content, chrome.topBar!)).toBe(false);
+    const creaseBand = { x: 0, y: 692, width: 900, height: 16 };
+    expect(overlap(chrome.topBar!, creaseBand)).toBe(false);
+  });
+
   test("Duo key strip spans the keyboard width; the rail floats over its end", () => {
     const window = { width: 1350, height: 900 };
     const safeArea = { top: 32, bottom: 20, left: 0, right: 56 };

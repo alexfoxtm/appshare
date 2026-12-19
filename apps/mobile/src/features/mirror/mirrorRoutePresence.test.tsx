@@ -172,18 +172,30 @@ it("keeps the stage through a foreground interruption and retires on background"
     expect(retire).not.toHaveBeenCalled();
     expect(state.unmounts).toBe(0);
 
-    // A real background is still an end: the route un-admits and the stage
-    // (with its authorized session) unmounts.
+    // A background is not an end until it outlives the posture grace: a fold
+    // can report one for a moment while the scene is handed over.
     state.appState = "background";
-    await act(async () => {
-      for (const listener of state.appListeners) listener("background");
-    });
-    expect(retire).toHaveBeenCalledOnce();
-    expect(state.unmounts).toBe(1);
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        for (const listener of state.appListeners) listener("background");
+      });
+      expect(retire).not.toHaveBeenCalled();
+      expect(state.unmounts).toBe(0);
+
+      // Still backgrounded past the grace: the route un-admits and the stage
+      // (with its authorized session) unmounts.
+      await act(async () => {
+        vi.advanceTimersByTime(1_500);
+      });
+      expect(state.unmounts).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
 
     // A navigation blur ends it too, whatever the app state.
     for (const listener of state.navListeners["blur"] ?? []) listener();
-    expect(retire).toHaveBeenCalledTimes(2);
+    expect(retire).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
@@ -372,13 +384,22 @@ it("resumes the same press after an iOS background instead of saying unavailable
     expect(state.stageProps).not.toBeNull();
     expect(state.consumeCalls).toBe(1);
 
-    // A real background is still an end: the stage and its session retire,
-    // while the consumed press stays for the return.
+    // A background that outlives the posture grace is still an end: the
+    // stage and its session retire, while the consumed press stays for the
+    // return.
     state.texts = [];
     state.appState = "background";
-    await act(async () => {
-      for (const listener of state.appListeners) listener("background");
-    });
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        for (const listener of state.appListeners) listener("background");
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(1_500);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(state.unmounts).toBe(1);
     expect(state.texts.join(" ")).not.toContain("Mirror isn’t available");
 
@@ -411,6 +432,106 @@ it("resumes the same press after an iOS background instead of saying unavailable
       for (const listener of state.navListeners["blur"] ?? []) listener();
     });
     expect(state.texts.join(" ")).toContain("Mirror isn’t available");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    state.appState = "active";
+  }
+});
+
+it("keeps the stage and the press through a background that is a posture handoff", async () => {
+  state.platform = "ios";
+  state.appState = "active";
+  state.appListeners.clear();
+  state.activityListeners.clear();
+  state.navListeners = {};
+  state.mirrorAvailable = true;
+  state.stageProps = null;
+  state.mounts = 0;
+  state.unmounts = 0;
+  state.consumeCalls = 0;
+  state.texts = [];
+  state.buttons = [];
+  const document = { nodeType: 9, addEventListener() {}, removeEventListener() {} };
+  const container = {
+    nodeType: 1,
+    tagName: "DIV",
+    namespaceURI: "http://www.w3.org/1999/xhtml",
+    ownerDocument: document,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  vi.stubGlobal("document", document);
+  vi.stubGlobal("window", { document, HTMLIFrameElement: EventTarget });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(container as unknown as HTMLElement);
+
+  try {
+    const { MirrorRouteScreen } = await import("./MirrorRouteScreen");
+    await act(async () => {
+      root.render(
+        createElement(MirrorRouteScreen, {
+          route: {
+            name: "Mirror",
+            key: "mirror-fold",
+            params: { selection: { macId: "mac-1", revision: "r1", intent: "screen" } },
+          },
+        } as never),
+      );
+    });
+    await act(async () => {
+      for (let index = 0; index < 4; index += 1) await Promise.resolve();
+    });
+    expect(state.mounts).toBe(1);
+    expect(state.consumeCalls).toBe(1);
+
+    // A fold hands the scene over and reports background for a moment. The
+    // stage stays mounted with the same press: no reconnect, no new press.
+    vi.useFakeTimers();
+    try {
+      state.appState = "background";
+      await act(async () => {
+        for (const listener of state.appListeners) listener("background");
+      });
+      // The app is back before the posture grace: nothing retires.
+      state.appState = "active";
+      await act(async () => {
+        for (const listener of state.appListeners) listener("active");
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(5_000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(state.unmounts).toBe(0);
+    expect(state.mounts).toBe(1);
+    expect(state.consumeCalls).toBe(1);
+    const stage = state.stageProps as { active: boolean; foreground: boolean } | null;
+    expect(stage?.foreground).toBe(true);
+    expect(stage?.active).toBe(true);
+
+    // A background that outlives the grace while the process is frozen still
+    // leaves: the clock is compared on the way back, not only by the timer.
+    vi.useFakeTimers();
+    try {
+      state.appState = "background";
+      await act(async () => {
+        for (const listener of state.appListeners) listener("background");
+      });
+      // Ten seconds pass with no timer running, as when the process was
+      // suspended: the pending grace timer never fired.
+      vi.setSystemTime(Date.now() + 10_000);
+      state.appState = "active";
+      await act(async () => {
+        for (const listener of state.appListeners) listener("active");
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(state.unmounts).toBe(1);
+    expect(state.mounts).toBe(2);
+    expect((state.stageProps as { resuming?: boolean } | null)?.resuming).toBe(true);
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

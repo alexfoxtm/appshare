@@ -23,6 +23,13 @@ public final class AppShareMirrorModule: Module {
   private static let homeReader = OSAllocatedUnfairLock<HomeReader?>(initialState: nil)
   private let ownerID = UUID()
   private let routeFocus = OSAllocatedUnfairLock<MirrorRouteFocus?>(initialState: nil)
+  /// The one pending background settlement and when it began, so a quick
+  /// return can cancel it and a lasting one still runs.
+  private struct BackgroundHold: Sendable {
+    let began: ContinuousClock.Instant
+    let task: Task<Void, Never>
+  }
+  private let backgroundHold = OSAllocatedUnfairLock<BackgroundHold?>(initialState: nil)
   private let keyRepeat = OSAllocatedUnfairLock<String?>(initialState: nil)
   // One default-path monitor per module instance: a coalesced path change is
   // one fast retry, and the session's floor holds a storm.
@@ -970,6 +977,8 @@ public final class AppShareMirrorModule: Module {
 
     OnDestroy {
       self.stopPathWatch()
+      // The module is going away: a held background must not settle after it.
+      self.endBackgroundHold(force: true)
       self.setRouteFocus(nil)
       let owner = self.ownerID
       Self.homeReader.withLock { reader in
@@ -991,22 +1000,20 @@ public final class AppShareMirrorModule: Module {
     }
 
     OnAppEntersBackground {
-      self.setRouteFocus(nil)
-      let owner = self.ownerID
-      Self.homeReader.withLock { reader in
-        if reader?.owner == owner { reader = nil }
-        Self.lifecycle.enterBackground(owner)
-      }
+      // A posture change can hand the scene over and report a background for
+      // a moment. Hold it for the same grace the JS route uses before ending
+      // the admission and the route connection; a lasting background still
+      // ends both. The route owns the focus lifetime either way.
+      self.holdBackground(self.ownerID)
       let retired = Self.retireTerminal()
       Task { @MainActor in
         HomeTerminalView.cancel(owners: retired)
         HomeFileCenter.shared.background()
-        let store = MirrorSessionStore.shared
-        if store.home != nil { store.session.retireEndedAdmission() }
       }
     }
 
     OnAppEntersForeground {
+      self.endBackgroundHold()
       Self.lifecycle.enterForeground(self.ownerID)
       Task { @MainActor in
         // A retry that survived a brief inactive period dials at once on return.
@@ -1018,6 +1025,7 @@ public final class AppShareMirrorModule: Module {
     // first step refuses a background app, and iOS has not changed the state
     // yet at that earlier event.
     OnAppBecomesActive {
+      self.endBackgroundHold()
       let owner = self.ownerID
       Task { @MainActor in
         // The same for the files screen: renew its admission and reconnect,
@@ -1026,6 +1034,66 @@ public final class AppShareMirrorModule: Module {
           HomeFileCenter.shared.appReturnedToForeground(admission: admission)
         }
       }
+    }
+  }
+
+  /**
+   * How long a reported background is held before it ends the admission and
+   * the route connection. Matches MIRROR_BACKGROUND_GRACE_MS in
+   * apps/mobile/src/features/mirror/mirrorPresence.ts: the JS route keeps the
+   * stage for the same time, so a posture handoff is a re-layout on both
+   * sides and a lasting background still leaves on both.
+   */
+  private static let backgroundGrace = Duration.milliseconds(1_500)
+
+  /**
+   * Holds a reported background for the posture grace. A quick return
+   * cancels it in `endBackgroundHold`; otherwise the admission ends and an
+   * ended admission retires the route connection exactly as before.
+   */
+  private func holdBackground(_ owner: UUID) {
+    let began = ContinuousClock.now
+    let grace = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: Self.backgroundGrace)
+      guard !Task.isCancelled, let self else { return }
+      // Only the hold that is still current may settle: a newer background
+      // owns the slot now.
+      let owns = self.backgroundHold.withLock { current -> Bool in
+        guard let held = current, held.began == began else { return false }
+        current = nil
+        return true
+      }
+      guard owns else { return }
+      Self.homeReader.withLock { reader in
+        if reader?.owner == owner { reader = nil }
+        Self.lifecycle.enterBackground(owner)
+      }
+      let store = MirrorSessionStore.shared
+      if store.home != nil { store.session.retireEndedAdmission() }
+    }
+    backgroundHold.withLock { current in
+      if let held = current {
+        // A hold past the grace is already settling: leave it, or its leave
+        // would be lost when a later quick return cancels this newer one.
+        guard ContinuousClock.now - held.began < Self.backgroundGrace else {
+          grace.cancel()
+          return
+        }
+        held.task.cancel()
+      }
+      current = BackgroundHold(began: began, task: grace)
+    }
+  }
+
+  /// Drops the hold only while it is still inside the grace. Past it the
+  /// clock decides, as in the route: a frozen process never ran its timer, and
+  /// that background still left. `force` is for a module that is going away.
+  private func endBackgroundHold(force: Bool = false) {
+    backgroundHold.withLock { current in
+      guard let held = current else { return }
+      if !force, ContinuousClock.now - held.began >= Self.backgroundGrace { return }
+      held.task.cancel()
+      current = nil
     }
   }
 

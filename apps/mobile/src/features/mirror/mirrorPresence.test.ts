@@ -1,6 +1,11 @@
 import { expect, it } from "vite-plus/test";
 
-import { mirrorPresence, retiresMirrorOnAppState } from "./mirrorPresence";
+import {
+  MIRROR_BACKGROUND_GRACE_MS,
+  mirrorBackgroundSettled,
+  mirrorPresence,
+  retiresMirrorOnAppState,
+} from "./mirrorPresence";
 
 it("keeps the session through a foreground interruption but stops interaction", () => {
   // iOS reports `inactive` for the notification panel, Control Centre, the
@@ -30,6 +35,25 @@ it("still ends the route on a real background", () => {
     foreground: false,
   });
   expect(retiresMirrorOnAppState("background", "ios")).toBe(true);
+});
+
+it("holds an iOS background as an interruption until the posture grace runs out", () => {
+  // A fold can hand the scene over and report background for a moment. Inside
+  // the grace it is an interruption like `inactive`: no controls, session kept.
+  expect(mirrorPresence("background", true, "ios", true)).toEqual({
+    interactive: false,
+    foreground: true,
+  });
+  // Once settled it is the real leave.
+  expect(mirrorPresence("background", true, "ios", false)).toEqual({
+    interactive: false,
+    foreground: false,
+  });
+  // Only time settles it: a fresh background is not a leave, an old one is.
+  expect(mirrorBackgroundSettled(1_000, 1_000 + MIRROR_BACKGROUND_GRACE_MS - 1)).toBe(false);
+  expect(mirrorBackgroundSettled(1_000, 1_000 + MIRROR_BACKGROUND_GRACE_MS)).toBe(true);
+  // No background, no leave.
+  expect(mirrorBackgroundSettled(null, 1_000_000)).toBe(false);
 });
 
 it("keeps an Android pause visible: split screen is not a leave", () => {
