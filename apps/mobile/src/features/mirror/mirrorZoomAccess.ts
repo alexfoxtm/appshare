@@ -391,11 +391,12 @@ export function useMirrorZoomAccess({
       phase: "begin" | "move" | "end" | "cancel",
       time: number,
       width: number,
-      point: { readonly x: number; readonly y: number },
+      x: number,
+      y: number,
     ) => {
       const view = live.current?.view;
       if (view == null || typeof view.trackpadEvent !== "function") return;
-      void view.trackpadEvent(phase, time, width, point).catch(() => {});
+      void view.trackpadEvent(phase, time, width, x, y).catch(() => {});
     },
     [],
   );

@@ -28,12 +28,7 @@ export function MirrorTouchpad(props: {
   readonly rect: MirrorRect;
   /** Absent while no live view can take the pointer: the surface stays inert. */
   readonly forward:
-    | ((
-        phase: MirrorTouchpadPhase,
-        time: number,
-        width: number,
-        point: { readonly x: number; readonly y: number },
-      ) => void)
+    | ((phase: MirrorTouchpadPhase, time: number, width: number, x: number, y: number) => void)
     | null;
   readonly disabled?: boolean;
 }) {
@@ -53,18 +48,17 @@ export function MirrorTouchpad(props: {
         onPanResponderGrant: (event) => {
           setUsed(true);
           const sample = sampleFrom(event);
-          forward?.("begin", sample.time, width, sample.point);
+          forward?.("begin", sample.time, width, sample.point.x, sample.point.y);
         },
         onPanResponderMove: (event) => {
           const sample = sampleFrom(event);
-          forward?.("move", sample.time, width, sample.point);
+          forward?.("move", sample.time, width, sample.point.x, sample.point.y);
         },
         onPanResponderRelease: (event) => {
           const sample = sampleFrom(event);
-          forward?.("end", sample.time, width, sample.point);
+          forward?.("end", sample.time, width, sample.point.x, sample.point.y);
         },
-        onPanResponderTerminate: () =>
-          forward?.("cancel", Date.now() / 1000, width, { x: 0, y: 0 }),
+        onPanResponderTerminate: () => forward?.("cancel", Date.now() / 1000, width, 0, 0),
       }),
     [enabled, forward, width],
   );

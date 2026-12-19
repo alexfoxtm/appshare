@@ -16,7 +16,6 @@ import type {
   InstalledApp,
   InstalledAppOpenResult,
   MirrorError,
-  Point,
   QualityChange,
   QualityField,
   ShareState,
@@ -729,15 +728,15 @@ export type AppShareMirrorViewHandle = {
   fill: (opts?: { animated?: boolean }) => Promise<Viewport>;
   /**
    * One sample from the Flex control surface's touchpad: surface-local dp,
-   * with the surface's width as the isotropic divisor. The native view owns
-   * the pointer, the grant and the button balance; resolves when the sample
-   * was queued, rejects only when no view is mounted.
+   * the surface's width dividing both axes. The native function takes `x`
+   * and `y` as separate doubles, never one point object.
    */
   trackpadEvent: (
     phase: "begin" | "move" | "end" | "cancel",
     time: number,
     surfaceWidth: number,
-    point: Point,
+    x: number,
+    y: number,
   ) => Promise<void>;
 };
 
@@ -799,8 +798,8 @@ function AppShareMirrorViewWithCommands(props: AppShareMirrorViewProps) {
       setZoom: (zoom, opts) => invokeView(innerRef, (view) => view.setZoom(zoom, opts)),
       zoomBy: (factor, opts) => invokeView(innerRef, (view) => view.zoomBy(factor, opts)),
       fill: (opts) => invokeView(innerRef, (view) => fillView(view, opts)),
-      trackpadEvent: (phase, time, surfaceWidth, point) =>
-        invokeView(innerRef, (view) => view.trackpadEvent(phase, time, surfaceWidth, point)),
+      trackpadEvent: (phase, time, surfaceWidth, x, y) =>
+        invokeView(innerRef, (view) => view.trackpadEvent(phase, time, surfaceWidth, x, y)),
     }),
     [ref],
   );
@@ -881,8 +880,8 @@ export function getAppShareMirrorViewCommands(
     setZoom: (zoom, opts) => call(() => view.setZoom(zoom, opts)),
     zoomBy: (factor, opts) => call(() => view.zoomBy(factor, opts)),
     fill: (opts) => call(() => fillView(view, opts)),
-    trackpadEvent: (phase, time, surfaceWidth, point) =>
-      call(() => view.trackpadEvent(phase, time, surfaceWidth, point)),
+    trackpadEvent: (phase, time, surfaceWidth, x, y) =>
+      call(() => view.trackpadEvent(phase, time, surfaceWidth, x, y)),
   };
 }
 
