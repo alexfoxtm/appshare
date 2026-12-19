@@ -155,7 +155,6 @@ it("lists every root row in one order, with its current state", async () => {
   try {
     const menu = await ui.render(
       fullProps({
-        onOpenWindow: vi.fn(),
         gatherOnMatch: { value: false, onChange: vi.fn() },
         resolution: { value: 1920, onChange: vi.fn() },
         audio: {
@@ -166,7 +165,6 @@ it("lists every root row in one order, with its current state", async () => {
       }),
     );
     expect(menu.keys()).toEqual([
-      "window",
       "spaces",
       "keys",
       "select-text",
@@ -179,8 +177,6 @@ it("lists every root row in one order, with its current state", async () => {
       "scaling",
       "split",
       "quality",
-      "frame-rate",
-      "resolution",
       "hide-controls",
     ]);
     expect(menu.find("keys")?.checked).toBe(false);
@@ -210,6 +206,93 @@ it("offers the automatic keyboard as a native menu switch, on by default", async
     // No row where the stage has no setting to offer.
     const off = await ui.render(fullProps({ keyboardAutomatically: null }));
     expect(off.find("keyboard-automatically")).toBeUndefined();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("draws one exact menu tree, so a platform-only row cannot slip in", async () => {
+  const ui = setup();
+  try {
+    const menu = await ui.render(
+      fullProps({
+        quality: {
+          settings,
+          busy: false,
+          disabled: false,
+          note: null,
+          onChange: vi.fn(),
+          fields: true,
+          changeField: vi.fn(),
+          screenShare: true,
+        },
+        frameRate: { value: 60, disabled: false, onChange: vi.fn() },
+        resolution: { value: 1920, onChange: vi.fn() },
+        hideControls: { onPress: vi.fn() },
+        windowShare: true,
+        gatherOnMatch: { value: false, onChange: vi.fn() },
+        audio: {
+          state: { revision: "audio-1", sound: "on", mic: "off" },
+          onChange: vi.fn(),
+        },
+        sendFiles: { onPress: vi.fn() },
+      }),
+    );
+    const tree = (rows: readonly DuoRailMenuAction[]): [string, string][] =>
+      rows.flatMap((row) =>
+        row.actions === undefined
+          ? [[row.key, row.label]]
+          : [[row.key, row.label], ...tree(row.actions)],
+      );
+    expect(tree(menu.actions)).toEqual([
+      ["window-note", "Direct Touch only"],
+      ["spaces", "Spaces"],
+      ["spaces:1", "Space 1"],
+      ["spaces:2", "Space 2, current"],
+      ["spaces:3", "Space 3"],
+      ["keys", "Keys"],
+      ["select-text", "Select text"],
+      ["help", "Gestures & help"],
+      ["input", "Input"],
+      ["input:directTouch", "Direct Touch"],
+      ["input:touchpad", "Trackpad"],
+      ["audio:sound", "Mac audio"],
+      ["audio:mic", "Use this device's mic on the Mac"],
+      ["send-files", "Send File to Mac…"],
+      ["gather", "Gather windows on Match"],
+      ["scaling", "Scaling"],
+      ["scaling:fit", "Fit screen"],
+      ["scaling:fill", "Fill screen"],
+      ["scaling:reset", "Reset zoom"],
+      ["split", "Split at fold"],
+      ["quality", "Quality"],
+      ["quality:auto", "Auto"],
+      ["quality:4000000", "Low, 4 Mbps"],
+      ["quality:15000000", "Balanced, 15 Mbps"],
+      ["quality:25000000", "High, 25 Mbps"],
+      ["quality:maxFPS", "Mac frame rate"],
+      ["quality:maxFPS:auto", "Auto"],
+      ["quality:maxFPS:30", "30 fps"],
+      ["quality:maxFPS:60", "60 fps"],
+      ["quality:captureScale", "Mac resolution"],
+      ["quality:captureScale:auto", "Auto"],
+      ["quality:captureScale:1", "Standard"],
+      ["quality:captureScale:2", "Retina"],
+      ["quality:running", "Running: 1512×982 at 60 fps · 15 Mbps"],
+      ["quality:deviceFPS", "Device frame rate"],
+      ["quality:deviceFPS:auto", "Auto"],
+      ["quality:deviceFPS:30", "30 fps"],
+      ["quality:deviceFPS:60", "60 fps"],
+      ["quality:deviceFPS:120", "120 fps"],
+      ["quality:deviceResolution", "Device resolution"],
+      ["quality:deviceResolution:0", "Auto"],
+      ["quality:deviceResolution:1280", "720p"],
+      ["quality:deviceResolution:1920", "1080p"],
+      ["quality:deviceResolution:2560", "1440p"],
+      ["quality:deviceResolution:3840", "4K"],
+      ["quality:hint", "Mac-wide setting"],
+      ["hide-controls", "Hide controls"],
+    ]);
   } finally {
     await ui.dispose();
   }
@@ -287,6 +370,80 @@ it.each(keysStates)(
   },
 );
 
+it("keeps every stream setting on one Quality page, with no duplicate root rows", async () => {
+  const ui = setup();
+  try {
+    const menu = await ui.render(
+      fullProps({
+        quality: {
+          settings,
+          busy: false,
+          disabled: false,
+          note: null,
+          onChange: vi.fn(),
+          fields: true,
+          changeField: vi.fn(),
+        },
+        frameRate: { value: 30, disabled: false, onChange: vi.fn() },
+        resolution: { value: 1920, onChange: vi.fn() },
+      }),
+    );
+    expect(menu.keys()).not.toContain("frame-rate");
+    expect(menu.keys()).not.toContain("resolution");
+    const qualityKeys = menu.find("quality")!.actions!.map((row) => row.key);
+    expect(qualityKeys).toEqual(
+      expect.arrayContaining([
+        "quality:auto",
+        "quality:maxFPS",
+        "quality:captureScale",
+        "quality:deviceFPS",
+        "quality:deviceResolution",
+      ]),
+    );
+    expect(menu.find("quality:deviceFPS")?.description).toBe("30 fps");
+    expect(menu.find("quality:deviceResolution")?.description).toBe("1080p");
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("offers the device caps on Quality even when the Mac cannot set quality", async () => {
+  const ui = setup();
+  try {
+    const menu = await ui.render(
+      fullProps({
+        quality: {
+          settings: { supported: false },
+          busy: false,
+          disabled: false,
+          note: null,
+          onChange: vi.fn(),
+        },
+        resolution: { value: 0, onChange: vi.fn() },
+      }),
+    );
+    expect(menu.find("quality")).toBeDefined();
+    expect(menu.find("quality")!.actions!.map((row) => row.key)).toEqual([
+      "quality:deviceFPS",
+      "quality:deviceResolution",
+      "quality:hint",
+    ]);
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("never repeats Match inside Scaling: Share Source owns it", async () => {
+  const ui = setup();
+  try {
+    const menu = await ui.render(fullProps());
+    expect(menu.find("scaling:match")).toBeUndefined();
+    expect(menu.find("scaling")!.actions!.map((row) => row.key)).not.toContain("scaling:match");
+  } finally {
+    await ui.dispose();
+  }
+});
+
 it("keeps optional entry points away when their page would be empty", async () => {
   const ui = setup();
   try {
@@ -344,8 +501,8 @@ it("nests Quality: Auto, presets, Mac fields and their notes", async () => {
     // Nothing is pinned: Auto owns the check until the Mac reports a pin.
     expect(quality.actions!.find((row) => row.key === "quality:15000000")?.checked).toBe(false);
     expect(quality.actions!.find((row) => row.key === "quality:auto")?.checked).toBe(true);
-    // The Mac's frame-rate page names its scope on a screen share.
-    expect(menu.find("quality:maxFPS")?.label).toContain("Mac frame rate");
+    // The Mac's frame-rate page names its scope on a screen share in two words.
+    expect(menu.find("quality:maxFPS")?.label).toBe("Mac frame rate");
     expect(menu.find("quality:maxFPS:30")?.checked).toBe(true);
     act(() => menu.find("quality:4000000")!.onPress!());
     act(() => menu.find("quality:maxFPS:60")!.onPress!());
@@ -385,19 +542,20 @@ it("names each field's setting in its Auto row and leaves the quality Auto alone
   };
   try {
     const menu = await ui.render(fullProps({ quality }));
-    expect(menu.find("quality:auto")?.label).toBe(
-      "Auto. The Mac's quality now: Balanced · 15 Mbps",
-    );
-    expect(menu.find("quality:maxFPS:auto")?.label).toBe("Auto. Frame rate on the Mac: 60 fps");
-    expect(menu.find("quality:captureScale:auto")?.label).toBe(
-      "Auto. Resolution on the Mac: Retina",
-    );
+    expect(menu.find("quality:auto")?.label).toBe("Auto");
+    expect(menu.find("quality:auto")?.description).toBe("Balanced · 15 Mbps");
+    expect(menu.find("quality:maxFPS:auto")?.label).toBe("Auto");
+    expect(menu.find("quality:maxFPS:auto")?.description).toBe("60 fps");
+    expect(menu.find("quality:captureScale:auto")?.label).toBe("Auto");
+    expect(menu.find("quality:captureScale:auto")?.description).toBe("Retina");
 
     // HostSettings always carries a value; this covers the defensive branch.
     const noValue = { ...settings, maxFPS: null, captureScale: null } as unknown as HostSettings;
     const bare = await ui.render(fullProps({ quality: { ...quality, settings: noValue } }));
     expect(bare.find("quality:maxFPS:auto")?.label).toBe("Auto");
+    expect(bare.find("quality:maxFPS:auto")?.description).toBeUndefined();
     expect(bare.find("quality:captureScale:auto")?.label).toBe("Auto");
+    expect(bare.find("quality:captureScale:auto")?.description).toBeUndefined();
   } finally {
     await ui.dispose();
   }
@@ -415,6 +573,8 @@ it("drops the Quality entry point when the Mac cannot set it", async () => {
           note: null,
           onChange: vi.fn(),
         },
+        frameRate: null,
+        resolution: undefined,
       }),
     );
     expect(menu.find("quality")).toBeUndefined();
@@ -467,11 +627,10 @@ it("disables every desktop while a switch is running", async () => {
   }
 });
 
-it("keeps Fit, Fill, Match and Reset in Scaling, with the crop sentence", async () => {
+it("keeps Fit, Fill and Reset in Scaling, with the crop sentence", async () => {
   const ui = setup();
   const onSelect = vi.fn();
   const onReset = vi.fn();
-  const onMatch = vi.fn();
   try {
     const menu = await ui.render(
       fullProps({
@@ -485,7 +644,6 @@ it("keeps Fit, Fill, Match and Reset in Scaling, with the crop sentence", async 
           onReset,
           crop: { scale: 1.25, edges: ["left", "right"], dragPans: true },
         },
-        match: { onPress: onMatch },
       }),
     );
     const scaling = menu.find("scaling")!;
@@ -494,10 +652,8 @@ it("keeps Fit, Fill, Match and Reset in Scaling, with the crop sentence", async 
       "Cropped 1.25× · left and right edges hidden. Drag to pan.",
     );
     act(() => scaling.actions!.find((row) => row.key === "scaling:fit")!.onPress!());
-    act(() => scaling.actions!.find((row) => row.key === "scaling:match")!.onPress!());
     act(() => scaling.actions!.find((row) => row.key === "scaling:reset")!.onPress!());
     expect(onSelect).toHaveBeenCalledExactlyOnceWith("fit");
-    expect(onMatch).toHaveBeenCalledOnce();
     expect(onReset).toHaveBeenCalledOnce();
   } finally {
     await ui.dispose();
@@ -605,9 +761,9 @@ it("marks one choice in each inline choice submenu", async () => {
         .actions!.filter((row) => row.checked)
         .map((row) => row.key);
     expect(checked("input")).toEqual(["input:touchpad"]);
-    expect(checked("frame-rate")).toEqual(["frame-rate:60"]);
-    expect(checked("resolution")).toEqual(["resolution:0"]);
-    expect(menu.find("resolution")!.actions!.map((row) => row.label)).toEqual([
+    expect(checked("quality:deviceFPS")).toEqual(["quality:deviceFPS:60"]);
+    expect(checked("quality:deviceResolution")).toEqual(["quality:deviceResolution:0"]);
+    expect(menu.find("quality:deviceResolution")!.actions!.map((row) => row.label)).toEqual([
       "Auto",
       "720p",
       "1080p",
@@ -615,8 +771,8 @@ it("marks one choice in each inline choice submenu", async () => {
       "4K",
     ]);
     act(() => menu.find("input:directTouch")!.onPress!());
-    act(() => menu.find("frame-rate:120")!.onPress!());
-    act(() => menu.find("resolution:1280")!.onPress!());
+    act(() => menu.find("quality:deviceFPS:120")!.onPress!());
+    act(() => menu.find("quality:deviceResolution:1280")!.onPress!());
     expect(onInput).toHaveBeenCalledExactlyOnceWith("directTouch");
     expect(onRate).toHaveBeenCalledExactlyOnceWith(120);
     expect(onResolution).toHaveBeenCalledExactlyOnceWith(1280);
@@ -703,7 +859,6 @@ it("gives iOS and Android the same rows, labels and order", async () => {
   const root = createRoot(container);
   let captured: DuoRailMenuAction[] = [];
   const props = fullProps({
-    onOpenWindow: vi.fn(),
     gatherOnMatch: { value: false, onChange: vi.fn() },
     resolution: { value: 1920, onChange: vi.fn() },
     audio: {

@@ -51,7 +51,6 @@ import {
 } from "./mirrorSpaces.ts";
 
 export type MirrorMenuProps = {
-  readonly onOpenWindow?: (() => void) | null;
   readonly input?: {
     readonly mode: MirrorInputMode;
     readonly enabled: boolean;
@@ -74,8 +73,6 @@ export type MirrorMenuProps = {
       readonly dragPans: boolean;
     } | null;
   };
-  /** Match the Mac's display to this device, when the aspects are far apart. */
-  readonly match?: { readonly onPress: () => void } | null;
   readonly quality?: {
     readonly settings: HostSettings | null;
     readonly busy: boolean;
@@ -232,18 +229,10 @@ export function useMirrorMenuActions(props: MirrorMenuProps): DuoRailMenuAction[
   const locale = useFormattingLocale();
   const actions: DuoRailMenuAction[] = [];
 
-  if (props.onOpenWindow) {
-    actions.push({
-      key: "window",
-      label: gt`Window`,
-      icon: sf("macwindow"),
-      onPress: props.onOpenWindow,
-    });
-  }
   if (props.windowShare) {
     actions.push({
       key: "window-note",
-      label: gt`Window shares use Direct Touch.`,
+      label: gt`Direct Touch only`,
       disabled: true,
     });
   }
@@ -371,7 +360,7 @@ export function useMirrorMenuActions(props: MirrorMenuProps): DuoRailMenuAction[
       const active = status === "on" || status === "pending";
       actions.push({
         key: `audio:${feature}`,
-        label: feature === "sound" ? gt`Mac audio` : gt`Use phone mic on the Mac`,
+        label: feature === "sound" ? gt`Mac audio` : gt`Use this device's mic on the Mac`,
         description:
           status === "pending"
             ? gt`Cancel request`
@@ -476,17 +465,6 @@ export function useMirrorMenuActions(props: MirrorMenuProps): DuoRailMenuAction[
           if (props.scaling.mode !== "fill") props.scaling.onSelect("fill");
         },
       },
-      ...(props.match
-        ? [
-            {
-              key: "scaling:match",
-              label: gt`Use the whole screen`,
-              description: gt`Match this device`,
-              icon: sf("iphone"),
-              onPress: props.match.onPress,
-            },
-          ]
-        : []),
       ...(props.scaling.onReset
         ? [
             {
@@ -513,9 +491,19 @@ export function useMirrorMenuActions(props: MirrorMenuProps): DuoRailMenuAction[
     });
   }
 
+  // One Quality page owns every stream setting: the Mac's preset and caps,
+  // then this device's frame-rate and resolution caps. No duplicate root rows.
   const quality = props.quality;
-  const qualityActions =
-    quality === null || quality === undefined ? [] : qualityRows(quality, gt, resolve);
+  const streamRows = [
+    ...(quality === null || quality === undefined ? [] : qualityRows(quality, gt, resolve)),
+    ...deviceFrameRateRows(props.frameRate ?? null, gt),
+    ...deviceResolutionRows(props.resolution, gt),
+  ];
+  // The note explains the page, so it never creates one by itself.
+  const qualityActions: DuoRailMenuAction[] =
+    streamRows.length === 0
+      ? []
+      : [...streamRows, { key: "quality:hint", label: gt`Mac-wide setting`, disabled: true }];
   if (qualityActions.length > 0) {
     const summary = quality?.settings ? qualitySummary(quality.settings, resolve) : null;
     actions.push({
@@ -524,41 +512,6 @@ export function useMirrorMenuActions(props: MirrorMenuProps): DuoRailMenuAction[
       description: summary?.current,
       icon: sf("slider.horizontal.3"),
       actions: qualityActions,
-    });
-  }
-
-  if (props.frameRate !== null && props.frameRate?.disabled !== true) {
-    const frameRate = props.frameRate;
-    if (frameRate) {
-      const choices = ["auto", 30, 60, 120] as const;
-      const name = (value: (typeof choices)[number]) =>
-        value === "auto" ? gt`Auto` : `${value} fps`;
-      actions.push({
-        key: "frame-rate",
-        label: gt`Frame rate`,
-        icon: sf("timer"),
-        actions: choices.map((value) => ({
-          key: `frame-rate:${value}`,
-          label: name(value),
-          checked: frameRate.value === value,
-          onPress: () => frameRate.onChange(value),
-        })),
-      });
-    }
-  }
-
-  if (props.resolution) {
-    const resolution = props.resolution;
-    actions.push({
-      key: "resolution",
-      label: gt`Resolution`,
-      icon: sf("desktopcomputer"),
-      actions: MIRROR_MAX_STREAM_LONG_EDGE_CHOICES.map((value) => ({
-        key: `resolution:${value}`,
-        label: value === 0 ? gt`Auto` : value === 3840 ? "4K" : `${(value * 9) / 16}p`,
-        checked: resolution.value === value,
-        onPress: () => resolution.onChange(value),
-      })),
     });
   }
 
@@ -596,7 +549,8 @@ function qualityRows(
   const rows: DuoRailMenuAction[] = [
     {
       key: "quality:auto",
-      label: summary === null ? gt`Auto` : gt`Auto. The Mac's quality now: ${summary.current}`,
+      label: gt`Auto`,
+      description: summary?.current,
       checked: selection === "auto",
       disabled: locked,
       onPress: () => quality.onChange(null),
@@ -620,26 +574,22 @@ function qualityRows(
       const waiting = qualityFieldPending(settings, field);
       const name = (value: number) =>
         field === "maxFPS" ? maxFPSName(value) : captureScaleName(value, resolve);
-      const scope =
-        quality.screenShare === true
-          ? field === "maxFPS"
-            ? gt`Mac frame rate (all devices)`
-            : gt`Mac capture scale (all devices)`
-          : undefined;
-      const title = field === "maxFPS" ? gt`Frame rate` : gt`Resolution`;
+      // The Mac's cap is one Mac-wide setting: the submenu says so in two
+      // words instead of a sentence, and Auto carries the running value.
+      // Name the scope, not just the unit: a screen share can draw the Mac's
+      // cap and this device's cap on the same page.
+      const title = field === "maxFPS" ? gt`Mac frame rate` : gt`Mac resolution`;
       const currentName = current === null ? null : name(current);
       const currentReason = qualityFieldCurrentReason(settings, field, resolve);
       rows.push({
         key: `quality:${field}`,
-        label: scope ?? title,
+        label: title,
         icon: sf(field === "maxFPS" ? "timer" : "rectangle.expand.vertical"),
         actions: [
           {
             key: `quality:${field}:auto`,
-            label:
-              currentName === null
-                ? gt`Auto`
-                : gt`Auto. ${{ setting: title }} on the Mac: ${{ value: currentName }}`,
+            label: gt`Auto`,
+            description: currentName ?? undefined,
             checked: selected === "auto",
             disabled: locked,
             onPress: () => changeField(field, null),
@@ -656,16 +606,14 @@ function qualityRows(
                 {
                   key: `quality:${field}:current`,
                   label: gt`${currentName}, not offered`,
-                  description: currentReason,
+                  description: currentReason ?? undefined,
                   disabled: true,
                 },
               ]
             : []),
           ...(waiting === null
             ? []
-            : [
-                { key: `quality:${field}:waiting`, label: gt`Waiting for the Mac`, disabled: true },
-              ]),
+            : [{ key: `quality:${field}:waiting`, label: gt`Waiting…`, disabled: true }]),
         ],
       });
     }
@@ -675,10 +623,53 @@ function qualityRows(
     rows.push({ key: "quality:running", label: gt`Running: ${summary.running}`, disabled: true });
   if (quality.note !== null)
     rows.push({ key: "quality:note", label: quality.note, disabled: true });
-  rows.push({
-    key: "quality:hint",
-    label: gt`Sets the quality on the Mac for every device. The stream restarts for a moment.`,
-    disabled: true,
-  });
   return rows;
+}
+
+/** This device's frame-rate cap, on the Quality page with the Mac's own cap. */
+function deviceFrameRateRows(
+  frameRate: MirrorMenuProps["frameRate"],
+  gt: ReturnType<typeof useGT>,
+): DuoRailMenuAction[] {
+  if (!frameRate || frameRate.disabled) return [];
+  const choices = ["auto", 30, 60, 120] as const;
+  const name = (value: (typeof choices)[number]) => (value === "auto" ? gt`Auto` : `${value} fps`);
+  return [
+    {
+      key: "quality:deviceFPS",
+      label: gt`Device frame rate`,
+      description: frameRate.value === "auto" ? gt`Auto` : `${frameRate.value} fps`,
+      icon: sf("timer"),
+      actions: choices.map((value) => ({
+        key: `quality:deviceFPS:${value}`,
+        label: name(value),
+        checked: frameRate.value === value,
+        onPress: () => frameRate.onChange(value),
+      })),
+    },
+  ];
+}
+
+/** This device's resolution cap, on the same Quality page. */
+function deviceResolutionRows(
+  resolution: MirrorMenuProps["resolution"],
+  gt: ReturnType<typeof useGT>,
+): DuoRailMenuAction[] {
+  if (!resolution) return [];
+  const name = (value: number) =>
+    value === 0 ? gt`Auto` : value === 3840 ? "4K" : `${(value * 9) / 16}p`;
+  return [
+    {
+      key: "quality:deviceResolution",
+      label: gt`Device resolution`,
+      description: name(resolution.value),
+      icon: sf("desktopcomputer"),
+      actions: MIRROR_MAX_STREAM_LONG_EDGE_CHOICES.map((value) => ({
+        key: `quality:deviceResolution:${value}`,
+        label: name(value),
+        checked: resolution.value === value,
+        onPress: () => resolution.onChange(value),
+      })),
+    },
+  ];
 }

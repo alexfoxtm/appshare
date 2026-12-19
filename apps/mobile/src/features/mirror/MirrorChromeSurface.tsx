@@ -137,7 +137,12 @@ const PRESS_DURATION_MS = 120;
  */
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
+/** What the Mac is sharing right now: a display, the matched display, or a window. */
+export type MirrorShareSource = "screen" | "match" | "window";
+
 export type MirrorChromeActions = {
+  /** The active share source, so the control's glyph states the mode. */
+  readonly shareSource?: MirrorShareSource;
   readonly displayButtonRef?: Ref<ElementRef<typeof Pressable>>;
   /** The `?` trigger, so closing the help sheet can return focus to it. */
   readonly helpButtonRef?: Ref<ElementRef<typeof Pressable>>;
@@ -205,8 +210,8 @@ function SessionMicControl(props: { readonly control: MirrorMicrophoneControl })
         : notice === "denied"
           ? gt`Microphone access was denied`
           : notice === "stopped"
-            ? gt`Phone microphone stopped`
-            : gt`Another phone took the microphone`,
+            ? gt`This device's microphone stopped`
+            : gt`Another device took the microphone`,
     );
   }, [notice, gt]);
   return <MirrorMicButton state={props.control.state} onPress={props.control.onPress} />;
@@ -317,6 +322,13 @@ function RoundButton(props: {
   );
 }
 
+/** The one Share Source glyph per mode: the control never lies about the mode. */
+export function shareSourceIcon(
+  source: MirrorShareSource | undefined,
+): "macwindow" | "iphone" | "desktopcomputer" {
+  return source === "window" ? "macwindow" : source === "match" ? "iphone" : "desktopcomputer";
+}
+
 function DisplayButton(
   props: MirrorChromeActions & {
     readonly iconOnly: boolean;
@@ -334,7 +346,7 @@ function DisplayButton(
         buttonRef={props.displayButtonRef}
         label={gt`Open display options`}
         value={props.displayName}
-        icon="desktopcomputer"
+        icon={shareSourceIcon(props.shareSource)}
         onPress={props.onOpenDisplay}
         disabled={props.displayDisabled}
         expanded={props.displayOpen === true}
@@ -365,7 +377,11 @@ function DisplayButton(
         <View
           className={`${props.compact === true ? "size-6" : "size-7"} items-center justify-center rounded-full ${CHROME_AVATAR}`}
         >
-          <SymbolView name="desktopcomputer" size={16} tintColorClassName={CHROME_BODY_TINT} />
+          <SymbolView
+            name={shareSourceIcon(props.shareSource)}
+            size={16}
+            tintColorClassName={CHROME_BODY_TINT}
+          />
         </View>
       </HiddenIcon>
       {/* The name gives way first: `min-w-0` lets a long name or large type
@@ -423,7 +439,9 @@ export function MirrorTopBar(
     gap: BAR_GAP,
     nameMin: MIRROR_BAR_NAME_MIN,
   });
-  const nameVisible = Platform.OS === "ios" && fit.nameVisible;
+  // One width-based rule on every device: the name shows when it fits, and
+  // the pill drops it (icon and chevron only) when it does not.
+  const nameVisible = fit.nameVisible;
   const compact = fit.compact;
   const row = [
     "flex-row items-center",
@@ -442,7 +460,7 @@ export function MirrorTopBar(
       />
       <DisplayButton
         {...props}
-        iconOnly={Platform.OS === "android"}
+        iconOnly={!nameVisible}
         nameVisible={nameVisible}
         compact={compact}
       />
@@ -555,7 +573,7 @@ export function MirrorCornerButtons(props: {
           }}
         >
           <RoundButton
-            label={gt`Send clipboard`}
+            label={gt`Paste`}
             icon={{ ios: "doc.on.clipboard", android: "content_paste" }}
             onPress={onClipboard}
           />

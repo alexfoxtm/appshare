@@ -263,6 +263,26 @@ test("a menu slot draws a system menu with its rows, and keeps its place in the 
   }
 });
 
+test("an untitled menu stays untitled, so the overflow never repeats the rail label", async () => {
+  const view = await render(
+    <DuoRail
+      more={{
+        type: "menu",
+        icon: "ellipsis",
+        label: "More options",
+        actions: [{ key: "row", label: "Row", onPress: () => {} }],
+      }}
+    />,
+  );
+  try {
+    const menu = view.container.querySelector<HTMLElement>('[data-menu="More options"]')!;
+    // The accessible name is More options; the menu itself has no title.
+    expect(menu.getAttribute("data-title")).toBeNull();
+  } finally {
+    await view.dispose();
+  }
+});
+
 test("selected actions carry their prominent style and tint through", async () => {
   const view = await render(
     <DuoRail

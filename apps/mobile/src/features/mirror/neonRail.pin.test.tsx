@@ -212,10 +212,12 @@ vi.mock("../../components/ui/Toolbar", () => ({
       Button: (props: {
         readonly accessibilityLabel: string;
         readonly disabled?: boolean;
+        readonly icon?: unknown;
         readonly onPress?: () => void;
       }) => (
         <button
           aria-label={props.accessibilityLabel}
+          data-icon={String(props.icon)}
           disabled={props.disabled}
           onClick={props.onPress}
         />
@@ -347,40 +349,47 @@ test("the rail keeps its exact item set and order per device grammar", async () 
   }
 });
 
-test("the Match offer joins the system bar only when the stage offers it", async () => {
-  const onMatch = vi.fn();
+test("the Share Source control keeps one rail glyph and names its active mode", async () => {
   const withMatch = await render(
-    <MirrorSystemBar
-      {...railActions}
-      shown
-      keyboard={fullKeyboard}
-      inputMode={fullInputMode}
-      match={{ onPress: onMatch }}
-    />,
+    <MirrorSystemBar {...railActions} shown keyboard={fullKeyboard} inputMode={fullInputMode} />,
   );
   try {
-    // Right after Display: the offer shares that display, it is not a mode.
-    // Keyboard and More stay at the foot.
+    // Match is a row inside Share Source: the rail never grows a second glyph.
+    expect(withMatch.button("Match this device")).toBeNull();
     expect(withMatch.labels()).toEqual([
       "Disconnect",
       "Open display options",
-      "Match this device",
       "Switch to Trackpad",
       "Show keyboard",
       "More options",
     ]);
-    await act(async () => withMatch.button("Match this device")!.click());
-    expect(onMatch).toHaveBeenCalledOnce();
   } finally {
     await withMatch.dispose();
   }
-  const without = await render(
-    <MirrorSystemBar {...railActions} shown keyboard={fullKeyboard} inputMode={fullInputMode} />,
-  );
-  try {
-    expect(without.button("Match this device")).toBeNull();
-  } finally {
-    await without.dispose();
+  const modes = [
+    { source: undefined, icon: "desktopcomputer", label: "Open display options" },
+    { source: "match" as const, icon: "iphone", label: "Open display options, Matched Display" },
+    { source: "window" as const, icon: "macwindow", label: "Open display options, App Window" },
+  ];
+  for (const mode of modes) {
+    const view = await render(
+      <MirrorSystemBar
+        {...railActions}
+        shown
+        shareSource={mode.source}
+        keyboard={null}
+        inputMode={null}
+      />,
+    );
+    try {
+      const control = view.container.querySelector<HTMLButtonElement>(
+        `button[aria-label="${mode.label}"]`,
+      );
+      expect(control, mode.label).not.toBeNull();
+      expect(control!.dataset.icon, mode.label).toBe(mode.icon);
+    } finally {
+      await view.dispose();
+    }
   }
 });
 

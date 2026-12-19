@@ -352,10 +352,12 @@ vi.mock("../../components/ui/Toolbar", () => {
       Button: (props: {
         readonly accessibilityLabel: string;
         readonly disabled?: boolean;
+        readonly icon?: unknown;
         readonly onPress?: () => void;
       }) => (
         <button
           aria-label={props.accessibilityLabel}
+          data-icon={String(props.icon)}
           disabled={props.disabled}
           onClick={props.onPress}
         />
@@ -456,7 +458,7 @@ async function renderStage(overrides: Partial<ComponentProps<typeof MirrorStage>
   });
   const button = (label: string) =>
     container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
-  const card = () => container.querySelector<HTMLElement>('[aria-label="Display options"]');
+  const card = () => container.querySelector<HTMLElement>('[aria-label="Share Source"]');
   const byTestId = (testID: string) =>
     container.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
   return {
@@ -502,6 +504,65 @@ beforeEach(() => {
   harness.send.dispatch.mockClear();
   harness.send.dialog = null;
   current = session();
+});
+
+// The Duo rail exists only in the iOS grammar; the android transform draws the top bar.
+const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
+
+it.skipIf(isAndroid)("gives Share Source one glyph and one name per active mode", async () => {
+  harness.width = 951;
+  harness.height = 669;
+  harness.metrics = {
+    width: 951,
+    height: 669,
+    hasHinge: true,
+    horizontalSizeClass: "compact",
+    verticalBarEdge: "right",
+    safeArea: { top: 0, bottom: 34, left: 0, right: 84 },
+    reservedRegions: [],
+  };
+  const matched = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
+  const modes = [
+    {
+      name: "Mac display",
+      session: { share: { phase: "sharing", target: "screen", displayId: "a" } },
+      icon: "desktopcomputer",
+      label: "Open display options",
+    },
+    {
+      name: "matched display",
+      session: {
+        share: { phase: "sharing", target: "screen", displayId: matched },
+        shownScreen: { id: matched, label: "Match this device" },
+      },
+      icon: "iphone",
+      label: "Open display options, Matched Display",
+    },
+    {
+      name: "app window",
+      session: {
+        share: {
+          phase: "sharing",
+          target: "window",
+          app: "Xcode",
+          title: "MirrorStage.tsx",
+        },
+      },
+      icon: "macwindow",
+      label: "Open display options, App Window",
+    },
+  ];
+  for (const mode of modes) {
+    current = session(mode.session);
+    const ui = await renderStage();
+    try {
+      const control = ui.button(mode.label);
+      expect(control, mode.name).not.toBeNull();
+      expect(control!.dataset.icon, mode.name).toBe(mode.icon);
+    } finally {
+      await ui[Symbol.asyncDispose]();
+    }
+  }
 });
 
 it("keeps an open Display card closable while a window request blocks new ones", async () => {
@@ -955,9 +1016,9 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   await ui.rerender();
   expect(ui.button("Microphone")).not.toBeNull();
   expect(harness.announce).toHaveBeenCalledOnce();
-  expect(harness.announce).toHaveBeenCalledWith("Phone microphone stopped");
+  expect(harness.announce).toHaveBeenCalledWith("This device's microphone stopped");
   // The same sentence is now drawn, not only spoken.
-  expect(ui.text()).toContain("Phone microphone stopped");
+  expect(ui.text()).toContain("This device's microphone stopped");
 
   // The same off publication again is not a second stop.
   await ui.rerender();
@@ -1000,8 +1061,8 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   });
   await ui.rerender();
   expect(harness.announce).toHaveBeenCalledTimes(2);
-  expect(harness.announce).toHaveBeenLastCalledWith("Another phone took the microphone");
-  expect(ui.text()).toContain("Another phone took the microphone");
+  expect(harness.announce).toHaveBeenLastCalledWith("Another device took the microphone");
+  expect(ui.text()).toContain("Another device took the microphone");
 
   // The button's on command is the arm string, not the older mic feature.
   await ui.press("Microphone");
