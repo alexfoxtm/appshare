@@ -94,7 +94,7 @@ vi.mock("react-native", () => {
         {children}
       </div>
     ),
-    ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+    ScrollView: ({ children }: { children?: ReactNode }) => <div data-scroll="">{children}</div>,
     ActivityIndicator: () => null,
     BackHandler: {
       addEventListener: () => ({ remove: () => {} }),
@@ -289,30 +289,49 @@ test("the landscape bar reads as one Toolbar region with every item named", asyn
   }
 });
 
-test("the bar keeps one Toolbar region and no item is announced twice", async () => {
-  const view = await render(topBar());
-  try {
-    // One region, not one per item: the buttons stay inside it.
-    const toolbars = view.container.querySelectorAll('[role="toolbar"]');
-    expect(toolbars).toHaveLength(1);
-    const toolbar = toolbars[0]!;
-    for (const button of view.buttons()) {
-      expect(toolbar.contains(button)).toBe(true);
-      // Each item keeps its own name; none inherits the region's.
-      expect(button.getAttribute("aria-label")).not.toBe("Toolbar");
-      // No wrapper between the item and the region adds a second label.
-      for (let node = button.parentElement; node && node !== toolbar; node = node.parentElement) {
-        expect(node.getAttribute("aria-label")).toBeNull();
+test.each([
+  { name: "wide bar", width: 412, scrolls: false },
+  { name: "narrow bar", width: 200, scrolls: isAndroid },
+])(
+  "the $name keeps one Toolbar region and no item is announced twice",
+  async ({ width, scrolls }) => {
+    const view = await render(topBar({ rect: { x: 0, y: 0, width, height: 56 } }));
+    try {
+      // The narrow Android bar scrolls inside the same region; the scrolling
+      // wrapper must not rename the bar or add a second region around it.
+      const scroller = view.container.querySelector("[data-scroll]");
+      expect(scroller !== null).toBe(scrolls);
+      // One region, not one per item: all controls stay inside it.
+      const toolbars = view.container.querySelectorAll('[role="toolbar"]');
+      expect(toolbars).toHaveLength(1);
+      const toolbar = toolbars[0]!;
+      expect(toolbar.getAttribute("aria-label")).toBe("Toolbar");
+      expect(view.buttons()).toHaveLength(6);
+      if (scroller) {
+        expect(toolbar.contains(scroller)).toBe(true);
+        for (const button of view.buttons()) {
+          expect(scroller.contains(button)).toBe(true);
+        }
       }
+      for (const button of view.buttons()) {
+        expect(toolbar.contains(button)).toBe(true);
+        // Each item keeps its own name; none inherits the region's.
+        expect(button.getAttribute("aria-label")).not.toBe("Toolbar");
+        // No wrapper between the item and the region adds a second label,
+        // including the scroll container and its inner row.
+        for (let node = button.parentElement; node && node !== toolbar; node = node.parentElement) {
+          expect(node.getAttribute("aria-label")).toBeNull();
+        }
+      }
+      // The More trigger stands for the Menus button: its own label only.
+      const more = view.button("More options");
+      expect(more.getAttribute("aria-label")).toBe("More options");
+      expect(more.closest("[aria-label]")).toBe(more);
+    } finally {
+      await view.dispose();
     }
-    // The More trigger stands for the Menus button: its own label only.
-    const more = view.button("More options");
-    expect(more.getAttribute("aria-label")).toBe("More options");
-    expect(more.closest("[aria-label]")).toBe(more);
-  } finally {
-    await view.dispose();
-  }
-});
+  },
+);
 
 test("the rail states selected, disabled and expanded for every item", async () => {
   const view = await render(
