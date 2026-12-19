@@ -100,6 +100,35 @@ describe("describeMicrophoneNotice", () => {
   });
 });
 
+describe("control hold copy", () => {
+  test.each([
+    [
+      "taken",
+      mirrorStatusCopy.controlTaken,
+      "Another device is using this Mac. Tap to take control.",
+    ],
+    ["taken chip", mirrorStatusCopy.controlTakenChip, "Another device has control"],
+    [
+      "stopped",
+      mirrorStatusCopy.controlStopped,
+      "Control is off on your Mac. Choose Allow Control there.",
+    ],
+    ["stopped chip", mirrorStatusCopy.controlStoppedChip, "Control is off"],
+  ] as const)("%s renders its fixed line", (_name, read, expected) => {
+    expect(read()).toBe(expected);
+  });
+
+  test("each chip is shorter than the full banner sentence", () => {
+    for (const [chip, banner] of [
+      [mirrorStatusCopy.controlTakenChip(), mirrorStatusCopy.controlTaken()],
+      [mirrorStatusCopy.controlStoppedChip(), mirrorStatusCopy.controlStopped()],
+    ] as const) {
+      expect(chip).not.toBe(banner);
+      expect(chip.length).toBeLessThan(banner.length);
+    }
+  });
+});
+
 describe("window wait copy", () => {
   test.each([
     ["Safari", "Safari is not sending a picture yet"],

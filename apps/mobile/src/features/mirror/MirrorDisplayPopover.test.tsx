@@ -2672,6 +2672,30 @@ it("settles the other-device line into a chip on the bar", async () => {
   }
 });
 
+it("settles the stopped control line into its own chip", async () => {
+  vi.useFakeTimers();
+  try {
+    await using ui = await openPopover();
+    const held = (controlHold: "taken" | "stopped"): Sources => ({
+      ...screens,
+      screen: { ...screens.screen, canControl: false, controlHold },
+    });
+    const banner = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice"]');
+    const chip = () =>
+      ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice-chip"]');
+    const stopped = "Control is off on your Mac. Choose Allow Control there.";
+    await startSharedControl(ui);
+    await act(async () => ui.emit(held("stopped")));
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(banner()?.textContent).toBe(stopped);
+    await act(async () => vi.advanceTimersByTimeAsync(4_000));
+    expect(banner()).toBeNull();
+    expect(chip()?.textContent).toBe("Control is off");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("names Accessibility on the picture and in Display without requesting control", async () => {
   await using ui = await openPopover({ openDisplay: false });
   await act(async () => {
@@ -5384,6 +5408,72 @@ duoOnly.each(duoRailHolds)(
     } finally {
       keyboard.visible = false;
       keyboard.height = 0;
+      environment.screenReader = true;
+      vi.useRealTimers();
+    }
+  },
+);
+
+const duoBars = [
+  {
+    edge: "right" as const,
+    insets: { top: 0, bottom: 34, left: 0, right: 84 },
+    attachedX: 635,
+    tuckedX: 635,
+  },
+  {
+    edge: "left" as const,
+    insets: { top: 0, bottom: 34, left: 84, right: 0 },
+    attachedX: 96,
+    tuckedX: 719,
+  },
+] as const;
+
+duoOnly.each(duoBars)(
+  "settles the control chip against the Duo $edge rail, then drops it when the rail tucks",
+  async ({ edge, insets, attachedX, tuckedX }) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    environment.screenReader = false;
+    const window = { width: 951, height: 669 };
+    try {
+      await using ui = await openPopover({
+        isPad: false,
+        window,
+        insets,
+        metrics: {
+          ...window,
+          hasHinge: true,
+          horizontalSizeClass: "compact",
+          verticalBarEdge: edge,
+          safeArea: insets,
+          reservedRegions: [],
+        },
+      });
+      await startSharedControl(ui);
+      const chip = () =>
+        ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice-chip"]');
+      const held: Sources = {
+        ...screens,
+        screen: { ...screens.screen, canControl: false, controlHold: "taken" },
+      };
+      await act(async () => ui.emit(held));
+      // The hold is named after 1 s; its banner then settles after 4 s.
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      await act(async () => vi.advanceTimersByTimeAsync(4_000));
+      const attached = chip();
+      expect(attached?.textContent).toBe("Another device has control");
+      expect(Number.parseFloat(attached!.style.left)).toBe(attachedX);
+      expect(Number.parseFloat(attached!.style.top)).toBe(46);
+      // The rail tucks after 8 s without interaction; the settled chip stays
+      // and re-anchors to the stream without a bar.
+      await act(async () => vi.advanceTimersByTimeAsync(3_000));
+      expect(ui.button("More options")).toBeNull();
+      const free = chip();
+      expect(free?.textContent).toBe("Another device has control");
+      expect(Number.parseFloat(free!.style.left)).toBe(tuckedX);
+      expect(Number.parseFloat(free!.style.top)).toBe(12);
+    } finally {
       environment.screenReader = true;
       vi.useRealTimers();
     }
