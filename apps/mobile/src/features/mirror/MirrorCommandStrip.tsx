@@ -7,7 +7,15 @@
 import * as Clipboard from "expo-clipboard";
 import { useGT } from "gt-react-native";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, Pressable, ScrollView, View } from "react-native";
+import {
+  AppState,
+  Pressable,
+  ScrollView,
+  View,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
 import {
@@ -28,6 +36,19 @@ const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w
 /** A hold repeats after this long, then about twelve times a second. */
 const HOLD_DELAY_MS = 400;
 const REPEAT_INTERVAL_MS = 83;
+
+/** The strip's own surface: the edge fade paints over the row in it. */
+const STRIP_SURFACE = "#141517";
+/** The sideways fade that says the row continues past the edge. */
+const EDGE_FADE_WIDTH = 18;
+/**
+ * The row's trailing inset. At the end of the scroll the last key would
+ * otherwise end under the fade (the screenshot's cut-off "hor" of home);
+ * the padding keeps it whole, just inside the fade.
+ */
+const EDGE_FADE_PAD = EDGE_FADE_WIDTH;
+/** Scroll noise below this is not an edge. */
+const EDGE_EPSILON = 4;
 
 /** One finger's hold on one repeatable key. */
 type KeyHold = {
@@ -147,6 +168,52 @@ export function MirrorCommandStrip(props: {
   readonly screenReader?: boolean;
 }) {
   const gt = useGT();
+  // The row's viewport, content and offset decide which edge still hides keys:
+  // a one-row strip has no room for a second row, so the fade is its cue.
+  const scrollMetricsRef = useRef({
+    contentWidth: 0,
+    offsetX: 0,
+    viewportWidth: 0,
+    showLeftFade: false,
+    showRightFade: false,
+  });
+  const [scrollEdges, setScrollEdges] = useState({ showLeftFade: false, showRightFade: false });
+  const updateScrollEdges = useCallback(() => {
+    const metrics = scrollMetricsRef.current;
+    const maxOffset = Math.max(0, metrics.contentWidth - metrics.viewportWidth);
+    const showLeftFade = metrics.offsetX > EDGE_EPSILON;
+    const showRightFade = metrics.offsetX < maxOffset - EDGE_EPSILON;
+    if (metrics.showLeftFade === showLeftFade && metrics.showRightFade === showRightFade) return;
+    metrics.showLeftFade = showLeftFade;
+    metrics.showRightFade = showRightFade;
+    setScrollEdges({ showLeftFade, showRightFade });
+  }, []);
+  const onScrollLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { width } = event.nativeEvent.layout;
+      if (scrollMetricsRef.current.viewportWidth === width) return;
+      scrollMetricsRef.current.viewportWidth = width;
+      updateScrollEdges();
+    },
+    [updateScrollEdges],
+  );
+  const onScrollContentSize = useCallback(
+    (contentWidth: number) => {
+      if (scrollMetricsRef.current.contentWidth === contentWidth) return;
+      scrollMetricsRef.current.contentWidth = contentWidth;
+      updateScrollEdges();
+    },
+    [updateScrollEdges],
+  );
+  const onScrollOffset = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const offsetX = event.nativeEvent.contentOffset.x;
+      if (Math.abs(scrollMetricsRef.current.offsetX - offsetX) < 1) return;
+      scrollMetricsRef.current.offsetX = offsetX;
+      updateScrollEdges();
+    },
+    [updateScrollEdges],
+  );
   const [latched, setLatched] = useState<MirrorModifierBits>(MIRROR_NO_MODIFIERS);
   // The ref is the press-time truth: two presses in one tick must not both
   // read a stale latch.
@@ -320,16 +387,25 @@ export function MirrorCommandStrip(props: {
     <View
       accessibilityRole="toolbar"
       accessibilityLabel={gt`Command keys`}
-      className="flex-row items-center"
+      className="relative min-w-0 flex-row items-center"
     >
       <ScrollView
         horizontal
         bounces={false}
         showsHorizontalScrollIndicator={false}
         keyboardShouldPersistTaps="always"
+        // The row is bounded by the strip's safe-area rect, never by its
+        // content: without the shrink a long key set runs off the edge.
+        style={{ flexGrow: 1, flexShrink: 1 }}
+        onLayout={onScrollLayout}
+        onContentSizeChange={onScrollContentSize}
+        onScroll={onScrollOffset}
+        scrollEventThrottle={16}
         // A sideways drag takes the row away from the key: the hold ends.
         onScrollBeginDrag={endHold}
-        contentContainerStyle={{ alignItems: "center", gap: 6 }}
+        // The trailing pad gives the last key the fade's width back, so it is
+        // never half-drawn under the edge.
+        contentContainerStyle={{ alignItems: "center", gap: 6, paddingRight: EDGE_FADE_PAD }}
       >
         {MIRROR_MODIFIER_KEYS.map((entry) => (
           <KeyButton
@@ -405,6 +481,44 @@ export function MirrorCommandStrip(props: {
           onPress={paste}
         />
       </ScrollView>
+      {scrollEdges.showLeftFade ? (
+        <View
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          testID="mirror-key-strip-fade-left"
+          style={{
+            position: "absolute",
+            top: 0,
+            bottom: 0,
+            left: 0,
+            width: EDGE_FADE_WIDTH,
+            experimental_backgroundImage: `linear-gradient(to right, ${STRIP_SURFACE} 0%, transparent 100%)`,
+          }}
+          className="items-center justify-center"
+        >
+          <AppText className="text-xs text-[#8E8E93]">‹</AppText>
+        </View>
+      ) : null}
+      {scrollEdges.showRightFade ? (
+        <View
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          testID="mirror-key-strip-fade-right"
+          style={{
+            position: "absolute",
+            top: 0,
+            bottom: 0,
+            right: 0,
+            width: EDGE_FADE_WIDTH,
+            experimental_backgroundImage: `linear-gradient(to right, transparent 0%, ${STRIP_SURFACE} 100%)`,
+          }}
+          className="items-center justify-center"
+        >
+          <AppText className="text-xs text-[#8E8E93]">›</AppText>
+        </View>
+      ) : null}
     </View>
   );
 }

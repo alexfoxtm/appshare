@@ -40,6 +40,8 @@ export type CloseReason =
   | "networkLost"
   | "windowClosed"
   | "refused"
+  // The Mac's own goodbye: Remote Access or internet access was turned off.
+  | "remoteAccessOff"
   | "timeout"
   | "macLocked"
   | "macSessionUnavailable"
@@ -262,7 +264,13 @@ export type MirrorError = {
   message: string;
 };
 
-export type StartAt = "fit" | "cover";
+/**
+ * Where a screen share starts. `auto` takes the cover when the picture and the pane are close
+ * to the same shape, else the fit. On the Galaxy the Kotlin view allows a wider cover - 2.0 -
+ * when filling crops only the picture's sides; the iOS view's first frame and the re-chosen
+ * Fit or Fill after a fold read `MIRROR_AUTO_FILL_MAX_COVER`.
+ */
+export type StartAt = "fit" | "cover" | "auto";
 
 /**
  * Kind 16's host settings for a quality control (`HostSettingsState`, sill's
@@ -311,11 +319,9 @@ export type HostSettings =
     };
 
 /**
- * One picture for a window choice, as `onWindowArtwork` delivers it: a
- * bounded data URI an Image can draw. An icon is the app's PNG shared by
- * every row with an equal app name; a still is one window's JPEG drawn only
- * in its own row. In memory only, for the one live choices list; never a
- * file and never logged.
+ * One picture for a window choice, as `onWindowArtwork` delivers it: a bounded data URI. An
+ * icon is the app's PNG shared by every row with an equal app name; a still is one window's
+ * JPEG drawn only in its own row. In memory only, for the live list; never a file or logged.
  */
 export type WindowArtworkKind = "icon" | "still";
 

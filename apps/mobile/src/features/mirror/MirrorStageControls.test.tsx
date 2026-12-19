@@ -30,6 +30,11 @@ const harness = vi.hoisted(() => ({
     safeArea: { top: number; bottom: number; left: number; right: number };
     reservedRegions: never[];
   },
+  posture: null as null | {
+    orientation: "horizontal" | "vertical";
+    bent: boolean | null;
+    rect: { x: number; y: number; width: number; height: number };
+  },
 }));
 
 const sources = {
@@ -109,7 +114,7 @@ vi.mock("./useMirrorKeyboard", () => ({
     reservedHeight: harness.keyboardHeight,
   }),
 }));
-vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => null }));
+vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => harness.posture }));
 vi.mock("./useMirrorDisconnectName", () => ({
   useMirrorDisconnectName: () => ({ name: "Studio", owner: "attempt-a", isCurrent: () => true }),
 }));
@@ -236,6 +241,24 @@ vi.mock("@react-navigation/native", () => ({
     replace: (name: string, params: unknown) => ({ type: "replace", name, params }),
   },
 }));
+// The system bar's items are UIKit bar buttons; here each one draws as a labelled button.
+vi.mock("../../components/ui/Toolbar", () => ({
+  Toolbar: Object.assign((props: { readonly children?: ReactNode }) => <>{props.children}</>, {
+    Button: (props: {
+      readonly accessibilityLabel: string;
+      readonly disabled?: boolean;
+      readonly onPress?: () => void;
+    }) => (
+      <button
+        aria-label={props.accessibilityLabel}
+        disabled={props.disabled}
+        onClick={props.onPress}
+      />
+    ),
+    Spacer: () => null,
+  }),
+}));
+vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
 vi.mock("expo", () => ({
   Platform: { OS: "ios" },
   requireNativeView: () => () => null,
@@ -342,6 +365,7 @@ beforeEach(() => {
   harness.keyboardHeight = 0;
   harness.restarts = 0;
   harness.metrics = null;
+  harness.posture = null;
   harness.announce.mockClear();
   harness.send.begins.length = 0;
   harness.send.dispatch.mockClear();
@@ -372,6 +396,83 @@ it("keeps an open Display card closable while a window request blocks new ones",
   expect(ui.button("Open display options")!.disabled).toBe(true);
   await ui.press("Open display options");
   expect(ui.card()).toBeNull();
+});
+
+it("hides the input toggle during a window share: Direct Touch is the only input", async () => {
+  await using ui = await renderStage();
+  expect(ui.button("Switch to Trackpad")).not.toBeNull();
+
+  current = session({
+    share: {
+      phase: "sharing",
+      target: "window",
+      app: "Finder",
+      title: "Desktop",
+      picture: { width: 100, height: 100 },
+    },
+  });
+  await ui.rerender();
+  // The rail/top bar no longer offers a mode a window share cannot use.
+  expect(ui.button("Switch to Trackpad")).toBeNull();
+  expect(ui.button("Switch to Direct Touch")).toBeNull();
+});
+
+it("tucks the Duo rail after idle in pointer mode, even on a reported hinge", async () => {
+  vi.useFakeTimers();
+  try {
+    harness.width = 951;
+    harness.height = 669;
+    harness.metrics = {
+      width: 951,
+      height: 669,
+      hasHinge: true,
+      horizontalSizeClass: "compact",
+      verticalBarEdge: "right",
+      safeArea: { top: 0, bottom: 34, left: 0, right: 84 },
+      reservedRegions: [],
+    };
+    // A flat-open Duo still reports its hinge. That must not pin the rail:
+    // the picture already keeps off the fold, so the rail can leave.
+    harness.posture = {
+      orientation: "vertical",
+      bent: null,
+      rect: { x: 474, y: 0, width: 3, height: 669 },
+    };
+    current = session({
+      share: {
+        phase: "sharing",
+        target: "screen",
+        displayId: "a",
+        picture: { width: 1600, height: 1000 },
+      },
+      control: {
+        phase: "active",
+        keyboardVisible: false,
+        canToggleKeyboard: false,
+        setKeyboard: async () => null,
+        inputMode: {
+          mode: "touchpad",
+          pending: false,
+          canSelect: true,
+          select: async () => null,
+        },
+        keys: null,
+      },
+    });
+    await using ui = await renderStage();
+    // Pointer mode is on and the rail is up.
+    expect(ui.button("Switch to Direct Touch")).not.toBeNull();
+    expect(ui.button("More options")).not.toBeNull();
+    // Idle: the rail leaves, so the Mac picture's right edge is free.
+    await ui.advance(5_000);
+    expect(ui.button("More options")).toBeNull();
+    expect(ui.button("Open display options")).toBeNull();
+    // The edge handle brings it back.
+    await ui.press("Show controls");
+    expect(ui.button("More options")).not.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("stages a stalled window start, offers Try again, and a late picture removes both", async () => {
@@ -520,7 +621,8 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   await ui.press("Microphone");
   expect(setMirrorAudio).toHaveBeenLastCalledWith("microphone.arm", true);
 
-  // The same control in the Duo rail: a hinged, wide phone keeps it too.
+  // The vertical side bar lists only the spec's items: the microphone is a
+  // More row there, never a bar glyph of its own.
   harness.width = 844;
   harness.height = 390;
   harness.metrics = {
@@ -533,7 +635,7 @@ it("mounts the session microphone from the Mac's publication and sends its comma
     reservedRegions: [],
   };
   await ui.rerender();
-  expect(ui.button("Microphone")).not.toBeNull();
+  expect(ui.button("Microphone")).toBeNull();
 });
 
 it("confirms before leaving a live Mirror session to send files", async () => {

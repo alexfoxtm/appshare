@@ -1,10 +1,68 @@
 import { useGT } from "gt-react-native";
+import { useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
+import { Tabs } from "react-native-screens";
 
-import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 
 export type ConnectionsTab = "favorites" | "devices" | "windows";
+
+function useConnectionsTabs(): ReadonlyArray<{
+  readonly id: ConnectionsTab;
+  readonly icon: "star" | "desktopcomputer" | "macwindow";
+  readonly label: string;
+}> {
+  const gt = useGT();
+  return [
+    { id: "favorites", icon: "star", label: gt`Favorites` },
+    { id: "devices", icon: "desktopcomputer", label: gt`Devices` },
+    { id: "windows", icon: "macwindow", label: gt`Windows` },
+  ];
+}
+
+/**
+ * The home tabs as the system's own bar: the labeled sidebar where the Duo's bar
+ * stands vertically, the plain tab bar elsewhere. Only the selected tab draws the list.
+ */
+export function ConnectionsSystemTabs(props: {
+  readonly tab: ConnectionsTab;
+  readonly onChange: (tab: ConnectionsTab) => void;
+  readonly children: ReactNode;
+}) {
+  const tabs = useConnectionsTabs();
+  const metrics = useNativeLayoutMetrics();
+  const verticalBar = (metrics?.verticalBarEdge ?? "none") !== "none";
+  // The provenance of the last selection native confirmed; a request builds on it.
+  const [provenance, setProvenance] = useState(0);
+  return (
+    <Tabs.Host
+      navStateRequest={{ selectedScreenKey: props.tab, baseProvenance: provenance }}
+      onTabSelected={({ nativeEvent }) => {
+        setProvenance(nativeEvent.provenance);
+        const next = tabs.find((item) => item.id === nativeEvent.selectedScreenKey);
+        if (next && next.id !== props.tab) props.onChange(next.id);
+      }}
+      ios={
+        verticalBar
+          ? { tabBarControllerMode: "tabSidebar", tabBarSidebarPreferredPlacement: "sidebar" }
+          : undefined
+      }
+    >
+      {tabs.map((item) => (
+        <Tabs.Screen
+          key={item.id}
+          screenKey={item.id}
+          title={item.label}
+          ios={{ icon: { type: "sfSymbol", name: item.icon } }}
+        >
+          {props.tab === item.id ? props.children : null}
+        </Tabs.Screen>
+      ))}
+    </Tabs.Host>
+  );
+}
 
 const ACTIVE_TAB_COLOR_DARK = "#4C9AFF";
 const ACTIVE_TAB_COLOR_LIGHT = "#0A66D6";
@@ -17,19 +75,9 @@ export function ConnectionsTabBar(props: {
   readonly leftInset: number;
   readonly rightInset: number;
 }) {
-  const gt = useGT();
+  const tabs = useConnectionsTabs();
   const muted = props.dark ? "rgba(255, 255, 255, 0.55)" : "rgba(0, 0, 0, 0.6)";
   const active = props.dark ? ACTIVE_TAB_COLOR_DARK : ACTIVE_TAB_COLOR_LIGHT;
-  const tabs: ReadonlyArray<{
-    readonly id: ConnectionsTab;
-    readonly icon: AppSymbolName;
-    readonly label: string;
-  }> = [
-    { id: "favorites", icon: "star", label: gt`Favorites` },
-    { id: "devices", icon: "desktopcomputer", label: gt`Devices` },
-    { id: "windows", icon: "macwindow", label: gt`Windows` },
-  ];
-
   return (
     <View
       accessibilityRole="tablist"

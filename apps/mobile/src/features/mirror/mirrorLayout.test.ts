@@ -15,6 +15,7 @@ import {
   derivePopoverSlot,
   deriveRailPickerBounds,
   floatingCapsuleBottom,
+  galaxyPictureSpansWindow,
   isDeckPanelReachable,
   MIRROR_MENU_MIN_HEIGHT,
   splitAtFoldRenders,
@@ -108,6 +109,23 @@ describe("Duo (iOS division, bent null)", () => {
   test("folded Duo (no hinge) is flat", () => {
     const layout = deriveMirrorLayout({ ...duoOpen, hinge: null });
     expect(layout.posture).toBe("flat");
+  });
+
+  test("book with no angle: the capsule and popover keep one page of the fold", () => {
+    const layout = deriveMirrorLayout({
+      ...duoOpen,
+      hinge: {
+        orientation: "vertical",
+        bent: null,
+        rect: { x: 671, y: 0, width: 8, height: 900 },
+      },
+    });
+    expect(layout.posture).toBe("book");
+    expect(layout.deckRect).toBeNull();
+    expect(layout.capsule.mode).toBe("floating");
+    // Crease centre 675 is past the window's, so the controls take the left page.
+    expect(layout.capsule.side).toBe("left");
+    expect(layout.popoverBounds).toEqual({ x: 0, y: 0, width: 663, height: 900 });
   });
 });
 
@@ -1159,5 +1177,48 @@ describe("menu anchor pane", () => {
     expect(menu.rect.y).toBeGreaterThanOrEqual(24);
     expect(menu.rect.y + menu.rect.height).toBeLessThanOrEqual(412);
     expect(menu.rect.height).toBeLessThanOrEqual(324);
+  });
+});
+
+test("the capsule labels follow the Android width class", () => {
+  const at = (width: number) =>
+    deriveMirrorLayout({ ...phone, window: { width, height: 900 } }).capsule.labels;
+  expect(at(599)).toBe(false);
+  expect(at(600)).toBe(true);
+});
+
+describe("the Galaxy picture spanning the window", () => {
+  const base = {
+    platform: "android" as const,
+    hinge: null,
+    inputDeck: null,
+    screenReader: false,
+  };
+
+  test("the flat inner screen spans the window with the chrome over it", () => {
+    // No IME or key-strip input exists: both float over the picture's foot
+    // instead of shrinking it into a letterboxed box.
+    expect(galaxyPictureSpansWindow(base)).toBe(true);
+  });
+
+  test("a fold, a deck or a screen reader keeps the chrome's slot", () => {
+    expect(
+      galaxyPictureSpansWindow({
+        ...base,
+        hinge: {
+          orientation: "vertical",
+          bent: true,
+          rect: { x: 400, y: 0, width: 8, height: 800 },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      galaxyPictureSpansWindow({ ...base, inputDeck: { x: 0, y: 500, width: 752, height: 300 } }),
+    ).toBe(false);
+    expect(galaxyPictureSpansWindow({ ...base, screenReader: true })).toBe(false);
+  });
+
+  test("only the Galaxy: an iOS window keeps its reserved bands", () => {
+    expect(galaxyPictureSpansWindow({ ...base, platform: "ios" })).toBe(false);
   });
 });

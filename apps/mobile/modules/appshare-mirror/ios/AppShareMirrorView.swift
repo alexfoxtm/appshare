@@ -32,7 +32,7 @@ final class AppShareMirrorView: ExpoView {
   let onTextSelectionChange = EventDispatcher()
 
   var startAt: String = "fit" {
-    didSet { if startAt != "fit" && startAt != "cover" { startAt = "fit" } }
+    didSet { if startAt != "fit" && startAt != "cover" && startAt != "auto" { startAt = "fit" } }
   }
   var pinchEnabled = true
   // Only a new prop batch may publish choices. Layout and rehosting can
@@ -190,6 +190,13 @@ final class AppShareMirrorView: ExpoView {
   private var twoFingerLease: MirrorControlStroke?
   private var scrollRemote = false
   private var panAnchor: MirrorGeometry.Point?
+  /**
+   * A drag pans while the picture is cropped: the down is held as a
+   * candidate click, and moving past the slop turns it into a pan instead of
+   * committing the press. A hold still commits, so dragging on the Mac stays
+   * reachable. Cleared by that commit, a pan, a lift or a teardown.
+   */
+  private var panCandidate: MirrorGeometry.Point?
   private var mayControlStroke = false
   private var twoFingerTap: MirrorGeometry.Point?
   private var keyboardBridge: MirrorKeyboardBridge?
@@ -211,6 +218,11 @@ final class AppShareMirrorView: ExpoView {
   private var textSelectionOwner: Int?
   /// The last placement sent to the surface: a repeated sample is a no-op.
   private var placement = MirrorGeometry.PicturePlacement()
+  /// This window's screen rate: the scene's screen can change without a layout
+  /// pass (Stage Manager moves a window between displays), so it is watched.
+  private var screenObservation: NSKeyValueObservation?
+  private var screenRateTimer: Timer?
+  private var lastDisplayFPS: Int?
 
   func prepareLiveHost(_ surface: MirrorPictureSurface, session: MirrorSession) {
     if liveSession !== session { detach() }
@@ -259,6 +271,7 @@ final class AppShareMirrorView: ExpoView {
   func attach() {
     MainActor.assumeIsolated {
       guard canAttachToSession else { return }
+      watchScreenRate()
       // Two contacts must both reach this view so a second finger can
       // cancel a pending tap instead of being swallowed by UIKit.
       isMultipleTouchEnabled = true
@@ -283,6 +296,7 @@ final class AppShareMirrorView: ExpoView {
       }
       session.onShareEnded = { [weak self] in self?.clearPicture() }
       session.onCapturePointerRelease = { [weak self] in self?.capturePointerRelease() }
+      session.onCursorShapeChanged = { [weak self] in self?.cursorShapeChanged() }
       session.canPresentControl = { [weak self, weak session] in
         guard let self, let session, self.callbackRegistration == registration,
           session.viewCallbackOwner == registration, session.liveViewHost === self,
@@ -290,6 +304,7 @@ final class AppShareMirrorView: ExpoView {
         return surface.canAcceptControl(for: self)
       }
       session.onControlChanged = { [weak self] in self?.controlChanged() }
+      cursorShapeChanged()
       if liveSurface != nil {
         syncPane(publishForHost: true)
       } else {
@@ -301,6 +316,7 @@ final class AppShareMirrorView: ExpoView {
 
   func detach() {
     MainActor.assumeIsolated {
+      stopScreenRateWatch()
       // Whatever this view still holds dies with it: the gesture, the hold
       // timer, the trailing delivery and the keyboard. A committed press is
       // balanced once; nothing new is sent.
@@ -321,6 +337,7 @@ final class AppShareMirrorView: ExpoView {
         session.onPictureSizeChanged = nil
         session.onShareEnded = nil
         session.onCapturePointerRelease = nil
+        session.onCursorShapeChanged = nil
         session.onControlChanged = nil
         session.canPresentControl = nil
         session.controlViewDetached(registration)
@@ -330,8 +347,51 @@ final class AppShareMirrorView: ExpoView {
         // presentation's keyboard generation is not its to retire.
         discardKeyboard()
       }
+      macCursor = nil
+      hoverAt = nil
+      hideMacCursor()
+      pointerInteraction.invalidate()
       callbackRegistration = nil
     }
+  }
+
+  /// Follow this window's screen. A scene moved between screens has no public
+  /// notification, so the scene's screen is observed and checked once a
+  /// second; only an actual rate change reaches the Mac (#209).
+  @MainActor
+  private func watchScreenRate() {
+    screenObservation = nil
+    if let scene = window?.windowScene {
+      screenObservation = scene.observe(\.screen, options: [.new]) { [weak self] _, _ in
+        DispatchQueue.main.async { MainActor.assumeIsolated { self?.screenRateChanged() } }
+      }
+    }
+    if screenRateTimer == nil {
+      let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
+        guard let self else { timer.invalidate(); return }
+        MainActor.assumeIsolated { self.screenRateChanged() }
+      }
+      RunLoop.main.add(timer, forMode: .common)
+      screenRateTimer = timer
+    }
+    screenRateChanged()
+  }
+
+  @MainActor
+  private func stopScreenRateWatch() {
+    screenObservation = nil
+    screenRateTimer?.invalidate()
+    screenRateTimer = nil
+    lastDisplayFPS = nil
+  }
+
+  @MainActor
+  private func screenRateChanged() {
+    guard window != nil else { return }
+    let next = MirrorScreenRate.maximum(of: window)
+    guard next != lastDisplayFPS else { return }
+    lastDisplayFPS = next
+    session.displayFPSDidChange(next)
   }
 
   override func didMoveToWindow() {
@@ -369,14 +429,16 @@ final class AppShareMirrorView: ExpoView {
       self.target = target
       // A window share always starts at fit and ignores `startAt`; a screen
       // share starts at `startAt`. Read once here, never on rotation (§5.5).
-      if target == .window || startAt == "fit" {
+      let cover = MirrorGeometry.coverZoom(pane: pane, picture: size)
+      if target == .window || startAt == "fit"
+        || (startAt == "auto" && cover > MirrorGeometry.autoFillMaxCover) {
         base = MirrorBaseScale.fit
         zoom = MirrorGeometry.minZoom
       } else {
         base = MirrorBaseScale.fill
-        zoom = MirrorGeometry.coverZoom(pane: pane, picture: size)
+        zoom = cover
       }
-      lastDrawable = LastDrawable(pane: pane, cover: MirrorGeometry.coverZoom(pane: pane, picture: size))
+      lastDrawable = LastDrawable(pane: pane, cover: cover)
       pan = .zero
       gesture = "idle"
       sendViewportChange()
@@ -546,6 +608,7 @@ final class AppShareMirrorView: ExpoView {
       touchFeedback.frame = frame
       CATransaction.commit()
       touchFeedback.clear()
+      pointerRegionChanged()
     }
     if frame.width <= 0 || frame.height <= 0 { touchFeedback.clear() }
   }
@@ -614,6 +677,7 @@ final class AppShareMirrorView: ExpoView {
     guard activeTouches.isEmpty, let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture)
     else { return currentViewport() }
     cancelZoomAnimation()
+    let baseChanged = base != MirrorBaseScale.fit
     base = MirrorBaseScale.fit
     gesture = "idle"
     let start = MirrorZoomAnimation.Frame(zoom: zoom, pan: pan)
@@ -624,7 +688,8 @@ final class AppShareMirrorView: ExpoView {
     // is still travelling there.
     let viewport = currentViewport()
     if let animation = MirrorZoomAnimation.plan(
-      animated: animated, reduceMotion: UIAccessibility.isReduceMotionEnabled,
+      animated: MirrorZoomAnimation.animates(animated: animated, baseChanged: baseChanged),
+      reduceMotion: UIAccessibility.isReduceMotionEnabled,
       start: start, target: target,
       anchor: MirrorGeometry.Point(x: pane.width / 2, y: pane.height / 2),
       pane: pane, fitted: MirrorGeometry.fittedSize(pane: pane, picture: picture),
@@ -754,6 +819,20 @@ final class AppShareMirrorView: ExpoView {
     zoomAnimationStart = nil
   }
 
+  /// Fill's base is a floor even when a touch stops its animation: the drawing
+  /// lands on the cover instead of resting letterboxed while still reporting
+  /// Fill. Fit is not held, so a Fit animation still stops where it is.
+  private func holdBaseFloor() {
+    guard base == MirrorBaseScale.fill, let picture,
+      MirrorGeometry.isDrawable(pane: pane, picture: picture) else { return }
+    let floor = base.floor(pane: pane, picture: picture)
+    guard zoom < floor else { return }
+    zoom = floor
+    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
+    pan = MirrorGeometry.clampPan(
+      pan, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: floor))
+  }
+
   // MARK: - Layout (§5.5)
 
   override func layoutSubviews() {
@@ -782,8 +861,9 @@ final class AppShareMirrorView: ExpoView {
     }
     deliverForLayout(paneChanged: paneChanged)
     if paneChanged || publishForHost {
-      session.paneDidChange(
-        next, displayFPS: window?.screen.maximumFramesPerSecond ?? 60, localCursor: true)
+      let displayFPS = MirrorScreenRate.maximum(of: window)
+      lastDisplayFPS = displayFPS
+      session.paneDidChange(next, displayFPS: displayFPS, localCursor: true)
     }
     if publishForHost, preferencesChanged {
       preferencesChanged = false
@@ -861,7 +941,14 @@ final class AppShareMirrorView: ExpoView {
     pane: MirrorGeometry.Size, picture: MirrorGeometry.Size,
     oldCover: Double?, oldPane: MirrorGeometry.Size
   ) {
-    // A resize or a new picture invalidates the frames the animation planned.
+    // A resize or a new picture supersedes the frames the animation planned,
+    // not the command: land on its target so Fit stays at 1 and Fill retargets
+    // the new cover. Stopping at the last frame would stick a Fit from Fill at
+    // an intermediate zoom such as 1.4x.
+    if let animation = zoomAnimation {
+      zoom = animation.target.zoom
+      pan = animation.target.pan
+    }
     cancelZoomAnimation()
     let resolved = resolveGeometry(
       zoom: zoom, pan: pan, pane: pane, picture: picture, oldCover: oldCover, oldPane: oldPane)
@@ -925,6 +1012,24 @@ final class AppShareMirrorView: ExpoView {
   private var mousePrimary = false
   private var mouseDragged = false
   private lazy var wheel = UIPanGestureRecognizer(target: self, action: #selector(wheelChanged))
+  /// The Mac's pointer shape (kind 14), drawn under the hover location while
+  /// an indirect pointer is over the picture. iPadOS has no public API for a
+  /// custom pointer image, so the system pointer is hidden and this layer is
+  /// shown instead.
+  private var macCursor: MirrorCursorSprite?
+  /// The last indirect-pointer location, in this view's coordinates.
+  private var hoverAt: CGPoint?
+  /// The one pointer region over the picture; style is hidden only for it.
+  private static let picturePointerRegion = "mirror.picture"
+  private lazy var macCursorLayer: CALayer = {
+    let cursor = CALayer()
+    cursor.opacity = 0
+    cursor.zPosition = 2
+    cursor.contentsGravity = .resize
+    layer.addSublayer(cursor)
+    return cursor
+  }()
+  private lazy var pointerInteraction = UIPointerInteraction(delegate: self)
 
   private func installHardwareInput() {
     guard wheel.view == nil else { return }
@@ -936,6 +1041,7 @@ final class AppShareMirrorView: ExpoView {
     hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
     hover.cancelsTouchesInView = false
     addGestureRecognizer(hover)
+    addInteraction(pointerInteraction)
   }
 
   private func cancelHardwareInput() {
@@ -943,6 +1049,66 @@ final class AppShareMirrorView: ExpoView {
     hardware.cancel()
     hoverLink?.invalidate()
     hoverLink = nil
+  }
+
+  /// The drawn picture's rectangle in this view, or nil when nothing is drawn.
+  private var pictureFrame: CGRect? {
+    guard let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture) else { return nil }
+    let rect = pictureDrawing(picture).rect
+    return CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
+  }
+
+  /// The session's Mac pointer shape changed: keep the last usable image when
+  /// the new one does not decode, and let the pointer region re-read it.
+  @MainActor
+  private func cursorShapeChanged() {
+    macCursor = session.cursorSprite
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    if let cursor = macCursor, cursor.size.width > 0, cursor.size.height > 0 {
+      macCursorLayer.contents = cursor.image
+      macCursorLayer.bounds = CGRect(origin: .zero, size: cursor.size)
+      macCursorLayer.anchorPoint = CGPoint(
+        x: cursor.hotspot.x / cursor.size.width,
+        y: cursor.hotspot.y / cursor.size.height)
+      let scale = window?.screen.scale ?? traitCollection.displayScale
+      macCursorLayer.contentsScale = scale > 0 ? scale : 2
+    } else {
+      macCursorLayer.contents = nil
+    }
+    CATransaction.commit()
+    pointerRegionChanged()
+  }
+
+  /// Draws the Mac's pointer under the hover location, tip on the point, when
+  /// that location is over the picture. Touch and Pencil never come here: the
+  /// hover recognizer takes only indirect pointers.
+  private func placeMacCursor() {
+    guard let at = hoverAt, macCursor != nil, let frame = pictureFrame,
+      frame.contains(at), liveSurface?.isSelectingText != true
+    else {
+      hideMacCursor()
+      return
+    }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    macCursorLayer.position = at
+    macCursorLayer.opacity = 1
+    CATransaction.commit()
+  }
+
+  private func hideMacCursor() {
+    guard macCursorLayer.opacity != 0 else { return }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    macCursorLayer.opacity = 0
+    CATransaction.commit()
+  }
+
+  /// The picture moved or the shape changed: the pointer region follows it.
+  private func pointerRegionChanged() {
+    pointerInteraction.invalidate()
+    placeMacCursor()
   }
 
   private var pointerLease: MirrorControlLease? {
@@ -965,11 +1131,20 @@ final class AppShareMirrorView: ExpoView {
   }
 
   @objc private func hoverChanged(_ recognizer: UIHoverGestureRecognizer) {
+    let at = recognizer.location(in: self)
+    switch recognizer.state {
+    case .began, .changed:
+      hoverAt = at
+      placeMacCursor()
+    default:
+      hoverAt = nil
+      hideMacCursor()
+    }
     guard liveSurface?.isSelectingText != true else { return }
     hardware.cancel()
     guard recognizer.state == .began || recognizer.state == .changed,
           wheelLease == nil, secondaryTouch == nil else { return }
-    hardwareSample(recognizer.location(in: self))
+    hardwareSample(at)
     if hardware.hasHover && hoverLink == nil {
       let link = CADisplayLink(target: self, selector: #selector(flushHover))
       hoverLink = link
@@ -1132,8 +1307,10 @@ final class AppShareMirrorView: ExpoView {
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-    // A touch owns the picture: an animated command stops where it is.
+    // A touch owns the picture: an animated command stops where it is, and a
+    // stopped Fill lands on its cover rather than a letterboxed frame.
     cancelZoomAnimation()
+    holdBaseFloor()
     if activeTouches.isEmpty { takeControlIfHeld() }
     hardware.cancel()
     var touches = touches
@@ -1198,6 +1375,7 @@ final class AppShareMirrorView: ExpoView {
       twoFingerLease?.end()
       twoFingerLease = firstFingerLocal ? nil : session.beginControlStroke(from: self, registration: callbackRegistration)
       scrollRemote = false
+      panCandidate = nil
       strokeMode = .none // decided on the first decisive move
       strokeStart = Stroke(zoom: zoom, pan: pan)
       twoFinger = MirrorTwoFingerGesture(slop: Self.touchSlop, pinchEnabled: pinchEnabled)
@@ -1447,6 +1625,7 @@ final class AppShareMirrorView: ExpoView {
   private func cancelStroke() {
     releasePointer(at: nil)
     pendingFraction = nil
+    panCandidate = nil
     twoFingerTap = nil
     doubleTap.cancel()
     pendingStroke?.end()
@@ -1500,6 +1679,7 @@ final class AppShareMirrorView: ExpoView {
       strokeLease = nil
     }
     panAnchor = nil
+    panCandidate = nil
     touchFeedback.clear()
     if !activeTouches.isEmpty { strokeMode = .cancelled }
   }
@@ -1507,6 +1687,7 @@ final class AppShareMirrorView: ExpoView {
   private func endStroke() {
     let mode = strokeMode
     strokeMode = .none
+    panCandidate = nil
     pinch = nil
     twoFinger = nil
     scrollInFrame = false
@@ -1623,6 +1804,7 @@ final class AppShareMirrorView: ExpoView {
     holdFired = false
     pendingFraction = nil
     panAnchor = nil
+    panCandidate = nil
     cancelHoldTimer()
     guard let picture else { return }
     let raw = frameFraction(at: point, picture: picture)
@@ -1640,6 +1822,9 @@ final class AppShareMirrorView: ExpoView {
     // Capture the lease now. Only fingers wait for gesture classification.
     pendingStroke = stroke
     pendingFraction = MirrorGeometry.clampToFrame(frac, picture: picture)
+    // While the picture is cropped a drag is a pan. Keep the click pending
+    // until the slop decides: a hold commits it, a drag pans instead.
+    if hasRoomToPan(picture) { panCandidate = point }
     if mouse {
       commitPointer()
       return
@@ -1649,6 +1834,14 @@ final class AppShareMirrorView: ExpoView {
       self.holdFired = true
       self.commitPointer()
     }
+  }
+
+  /// Whether this drawing is larger than the pane on either axis, so a pan
+  /// would reveal something. Fill without a crop has nothing to pan to.
+  private func hasRoomToPan(_ picture: MirrorGeometry.Size) -> Bool {
+    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
+    let limits = MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: zoom)
+    return limits.x > 0 || limits.y > 0
   }
 
   /// The delayed press becomes real only here: a committed hold or a drag
@@ -1663,6 +1856,8 @@ final class AppShareMirrorView: ExpoView {
       pendingStroke = nil
       return
     }
+    // The hold chose the Mac's press: the drag belongs to it now, not a pan.
+    panCandidate = nil
     pendingFraction = nil
     pendingStroke = nil
     strokeLease = stroke
@@ -1686,6 +1881,19 @@ final class AppShareMirrorView: ExpoView {
       strokeLease?.send(MirrorInput.pointer(action: "move", x: frac.x, y: frac.y))
       touchFeedback.beginDrag()
       touchFeedback.moveHold(at: frac)
+      return
+    }
+    if let anchor = panCandidate {
+      guard hypot(point.x - downPoint.x, point.y - downPoint.y) > Self.touchSlop else { return }
+      // The drag is a pan: drop the pending click, send nothing, and let the
+      // rest of the stroke ride the ordinary local pan anchor.
+      cancelHoldTimer()
+      panCandidate = nil
+      pendingFraction = nil
+      pendingStroke?.end()
+      pendingStroke = nil
+      panBy(MirrorGeometry.Point(x: point.x - anchor.x, y: point.y - anchor.y))
+      panAnchor = point
       return
     }
     guard pendingFraction != nil else { return }
@@ -1991,6 +2199,7 @@ final class AppShareMirrorView: ExpoView {
     scrollRemote = false
     strokeLease = nil
     panAnchor = nil
+    panCandidate = nil
     touchFeedback.clear()
     hideKeyboard()
   }
@@ -2014,6 +2223,7 @@ final class AppShareMirrorView: ExpoView {
     scrollRemote = false
     strokeLease = nil
     panAnchor = nil
+    panCandidate = nil
     touchFeedback.clear()
     hideKeyboard()
   }
@@ -2031,6 +2241,8 @@ final class AppShareMirrorView: ExpoView {
     // Nothing of the old gesture may draw over the frozen frame.
     hideAim(immediate: true)
     touchFeedback.clear()
+    hideMacCursor()
+    pointerInteraction.invalidate()
     guard surface.beginTextSelection() else { return false }
     textSelectionOwner = session.ownerEpoch
     onTextSelectionChange(["selecting": true])
@@ -2040,6 +2252,7 @@ final class AppShareMirrorView: ExpoView {
   private func endTextSelection(_ reason: MirrorTextSelectionEnd) {
     textSelectionOwner = nil
     liveSurface?.endTextSelection(reason)
+    pointerRegionChanged()
   }
 
   /// The keyboard bridge: shown only for an armed control view, hidden and
@@ -2161,6 +2374,33 @@ final class AppShareMirrorView: ExpoView {
   private func cancelHoldTimer() {
     holdTimer?.invalidate()
     holdTimer = nil
+  }
+}
+
+extension AppShareMirrorView: UIPointerInteractionDelegate {
+  /// The Mac's pointer replaces the system one only over the drawn picture,
+  /// and only when a Mac shape can be drawn: the bar, the letterbox and Select
+  /// text keep the iPad pointer.
+  func pointerInteraction(
+    _ interaction: UIPointerInteraction, regionFor request: UIPointerRegionRequest,
+    defaultRegion: UIPointerRegion
+  ) -> UIPointerRegion? {
+    guard macCursor != nil, liveSurface?.isSelectingText != true,
+      let frame = pictureFrame, frame.contains(request.location)
+    else { return nil }
+    return UIPointerRegion(rect: frame, identifier: Self.picturePointerRegion as NSString)
+  }
+
+  func pointerInteraction(
+    _ interaction: UIPointerInteraction, styleFor region: UIPointerRegion
+  ) -> UIPointerStyle? {
+    // UIKit also asks for the default region, which covers the whole view:
+    // hiding the pointer there would take it from the bar and the letterbox,
+    // where no Mac cursor is drawn.
+    guard region.identifier as? String == Self.picturePointerRegion, macCursor != nil,
+      liveSurface?.isSelectingText != true
+    else { return nil }
+    return UIPointerStyle.hidden()
   }
 }
 

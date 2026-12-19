@@ -18,6 +18,7 @@ import type {
   ShareState,
   Sources,
 } from "../../../modules/appshare-mirror/src/index.ts";
+import type { MirrorRouteInactive } from "./mirrorPresence";
 
 vi.mock("react-native", () => ({
   Platform: { OS: "android", isPad: false },
@@ -115,7 +116,7 @@ function makeApi() {
   };
   let connectionCalls = 0;
   let focusSequence = 0;
-  let onRouteInactive: (() => void) | undefined;
+  let onRouteInactive: ((reason: MirrorRouteInactive) => void) | undefined;
   const api = {
     prepareHomeRoute: vi.fn(async (_macId: string, _revision: string) => "attempt-a"),
     connectRoute: async (_macId: string, attempt: string) => {
@@ -149,13 +150,13 @@ function makeApi() {
       focus.ends.push(ended);
       if (focus.current === ended) focus.current = undefined;
     },
-    subscribeToRouteInactive: (retire: () => void) => {
+    subscribeToRouteInactive: (retire: (reason: MirrorRouteInactive) => void) => {
       onRouteInactive = retire;
       return () => {
         onRouteInactive = undefined;
       };
     },
-    blur: () => onRouteInactive?.(),
+    blur: () => onRouteInactive?.("blur"),
     shareRoute: async (owner: string, focusId: string) => {
       if (owner !== currentAttempt) throw { code: "superseded" };
       calls.push("shareScreen");

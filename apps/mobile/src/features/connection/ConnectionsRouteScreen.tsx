@@ -12,17 +12,18 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Path } from "react-native-svg";
 
 import type { RootStackParamList } from "../../Stack";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { useDuoEdgeRail, useDuoEdgeRailInset } from "../../components/ui/DuoEdgeRail";
 import { Menu } from "../../components/ui/Menu";
+import { DuoRail } from "../../components/ui/DuoRail";
 import { home } from "../../connection/homePairing";
 import { canScanPairingCode } from "../../connection/pairing-command";
+import { NativeStackScreenOptions } from "../../native/StackHeader";
+import { useSystemBars } from "../../native/useSystemBars";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import {
   LabelledHomeTabContext,
@@ -32,8 +33,7 @@ import {
 import { useNavigationContentClearance } from "../navigation/useNavigationContentClearance";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ConnectionScrollView } from "./ConnectionScrollView";
-import { ConnectionsDuoRail } from "./ConnectionsDuoRail";
-import { ConnectionsTabBar, type ConnectionsTab } from "./DeviceNavigation";
+import { ConnectionsSystemTabs, ConnectionsTabBar, type ConnectionsTab } from "./DeviceNavigation";
 import { type DraftUrls, LocalEnvironmentList } from "./LocalEnvironmentList";
 import { LinkedEnvironmentsSection } from "./LinkedEnvironmentsSection";
 import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
@@ -107,17 +107,13 @@ export function ConnectionsRouteScreen({
   const unpinnedEnvironments = connectedEnvironments.filter((environment) => !environment.isPinned);
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const duoRail = useDuoEdgeRail();
+  const systemBars = useSystemBars();
   const { width: windowWidth } = useWindowDimensions();
   const narrow = windowWidth - insets.left - insets.right < COMPACT_HEADER_WIDTH;
-  const compactPad = Platform.OS === "ios" && Platform.isPad && !duoRail && narrow;
+  const compactPad = Platform.OS === "ios" && Platform.isPad && !systemBars && narrow;
   const labelledTab = use(LabelledHomeTabContext);
   const [expandedId, setExpandedId] = useState<EnvironmentId | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
-  const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
-  // The rail and the content resolve the same viewport: while the search field
-  // owns the keyboard, both reserve for it.
-  const railInset = useDuoEdgeRailInset(undefined, searchOpen && !pairingOpen ? keyboardHeight : 0);
   const searchInput = useRef<TextInputInstance>(null);
   const pinIntent = useRef<PinIntent | null>(null);
   const [pinFailure, setPinFailure] = useState<PinIntent | null>(null);
@@ -163,7 +159,7 @@ export function ConnectionsRouteScreen({
   const openPairing = () => {
     if (!navigation.isFocused() || !offerPairing) return;
     // The sheet owns the foreground: keep the query, give up the keyboard.
-    if (duoRail && searchOpen) searchInput.current?.blur();
+    if (systemBars && searchOpen) searchInput.current?.blur();
     setPairingOpen(true);
   };
   // The root compose button asks this route to open pairing. Consume the
@@ -173,10 +169,10 @@ export function ConnectionsRouteScreen({
     if (route.params?.compose === undefined || !focused) return;
     navigation.setParams({ compose: undefined });
     if (!offerPairing) return;
-    if (duoRail && searchOpen) searchInput.current?.blur();
+    if (systemBars && searchOpen) searchInput.current?.blur();
     // oxlint-disable-next-line react/set-state-in-effect -- opening the sheet is the response to the consumed request
     setPairingOpen(true);
-  }, [route.params?.compose, focused, offerPairing, navigation, duoRail, searchOpen]);
+  }, [route.params?.compose, focused, offerPairing, navigation, systemBars, searchOpen]);
   const hostedRootNavigation = useHomeTabsHosted() && Platform.OS === "android";
   // The hosted root already has a compose FAB on its navigation surface, so the
   // screen keeps no second Add Mac in the header.
@@ -226,11 +222,11 @@ export function ConnectionsRouteScreen({
   const foregroundColor = dark ? "#ffffff" : "#000000";
   const mutedColor = dark ? "rgba(255, 255, 255, 0.55)" : "rgba(0, 0, 0, 0.6)";
   const showHeading = !hostedRootNavigation || labelledTab !== tab;
-  const tightHeader = compactPad || (hostedRootNavigation && showHeading && narrow && !duoRail);
+  const tightHeader = compactPad || (hostedRootNavigation && showHeading && narrow && !systemBars);
   const headerPadding = tightHeader ? 12 : HEADER_HORIZONTAL_PADDING;
   // A phone-width header carries five controls beside the title. Below 440 they
   // take the iPad-compact sizes so the title keeps a readable slot.
-  const narrowPhone = narrow && !duoRail && !compactPad;
+  const narrowPhone = narrow && !systemBars && !compactPad;
   const tightTitle = tightHeader || narrowPhone;
   const iconButton = {
     width: compactPad || narrowPhone ? (Platform.OS === "android" ? 48 : 44) : HEADER_ICON_SIZE,
@@ -244,328 +240,267 @@ export function ConnectionsRouteScreen({
   const openNetwork = () => navigation.navigate("SettingsAppShareNetwork");
   const canGoBack = focused && navigation.canGoBack();
 
+  const searchField = searchOpen ? (
+    <View style={{ marginTop: 2, marginBottom: 6 }}>
+      <TextInput
+        ref={searchInput}
+        accessibilityLabel={gt`Search by name`}
+        autoFocus
+        keyboardAppearance={dark ? "dark" : "light"}
+        onChangeText={(text) => {
+          if (!searchOpenRef.current) return;
+          setQuery(text);
+        }}
+        placeholder={gt`Search by name`}
+        placeholderTextColor={mutedColor}
+        returnKeyType="search"
+        style={{
+          minHeight: 44,
+          borderRadius: 12,
+          paddingHorizontal: 14,
+          fontSize: 16,
+          color: foregroundColor,
+          backgroundColor: dark ? "rgba(255, 255, 255, 0.1)" : "rgba(0, 0, 0, 0.05)",
+        }}
+        value={query}
+      />
+    </View>
+  ) : null;
+  const list = (
+    <ConnectionScrollView
+      className="flex-1"
+      showsVerticalScrollIndicator={false}
+      contentContainerStyle={{
+        paddingBottom: 18 + navigationClearance,
+        paddingHorizontal: HEADER_HORIZONTAL_PADDING,
+        paddingTop: 8,
+      }}
+    >
+      <View collapsable={false} className="gap-5">
+        {/* Beside the system bars the field scrolls with the list, under their insets. */}
+        {systemBars ? searchField : null}
+        {focused && !pairingOpen ? (
+          <SavedMacMirrorSection
+            key={savedMacsVersion}
+            tab={tab}
+            layout={layout}
+            query={query}
+            favorites={favorites}
+            onToggleFavorite={toggleFavorite}
+            onReconcileFavorites={reconcileFavorites}
+            onClearQuery={() => setQuery("")}
+            emptyAction={
+              offerPairing ? (
+                <View className="gap-2">
+                  <Text className="text-center font-t3-medium text-foreground">
+                    {gt`Tap + to add a Mac. Once paired, tap its name to see its screen.`}
+                  </Text>
+                  <Text className="text-center text-sm leading-5 text-foreground-muted">
+                    {local
+                      ? gt`On your Mac, open AppShare → Pair Device… No account needed.`
+                      : gt`On your Mac, open Settings → AppShare Network → Pair Device…`}
+                  </Text>
+                  <Text className="text-center text-sm leading-5 text-foreground-muted">
+                    {gt`A Mac paired in an older AppShare has to be paired again.`}
+                  </Text>
+                </View>
+              ) : undefined
+            }
+          />
+        ) : null}
+        {tab === "devices" ? (
+          <>
+            {filteredPinned.length > 0 ? (
+              <View collapsable={false} className="gap-3">
+                <View className="px-1">
+                  <Text
+                    accessibilityRole="header"
+                    className="text-sm font-t3-bold uppercase text-foreground-muted"
+                  >
+                    {gt`Pinned`}
+                  </Text>
+                </View>
+                <LocalEnvironmentList
+                  environments={filteredPinned}
+                  getEditorRevision={getEditorRevision}
+                  expandedId={expandedId}
+                  draftUrls={draftUrls}
+                  onDraftUrlChange={handleDraftUrlChange}
+                  onToggle={handleToggle}
+                  onReconnect={onReconnectEnvironment}
+                  onRemove={onRemoveEnvironmentPress}
+                  onSetEnabled={onSetEnvironmentEnabled}
+                  onSetPinned={handleSetPinned}
+                  pinFailureId={pinFailure?.pinned === false ? pinFailure.environmentId : null}
+                  onUpdate={onUpdateEnvironment}
+                />
+              </View>
+            ) : null}
+            {filteredUnpinned.length > 0 ? (
+              <View collapsable={false} className={filteredPinned.length > 0 ? "gap-3" : undefined}>
+                {filteredPinned.length > 0 ? (
+                  <View className="px-1">
+                    <Text
+                      accessibilityRole="header"
+                      className="text-sm font-t3-bold uppercase text-foreground-muted"
+                    >
+                      {gt`Other environments`}
+                    </Text>
+                  </View>
+                ) : null}
+                <LocalEnvironmentList
+                  environments={filteredUnpinned}
+                  getEditorRevision={getEditorRevision}
+                  expandedId={expandedId}
+                  draftUrls={draftUrls}
+                  onDraftUrlChange={handleDraftUrlChange}
+                  onToggle={handleToggle}
+                  onReconnect={onReconnectEnvironment}
+                  onRemove={onRemoveEnvironmentPress}
+                  onSetEnabled={onSetEnvironmentEnabled}
+                  onSetPinned={handleSetPinned}
+                  pinFailureId={pinFailure?.pinned ? pinFailure.environmentId : null}
+                  onUpdate={onUpdateEnvironment}
+                />
+              </View>
+            ) : null}
+          </>
+        ) : null}
+        {offerPairing ? null : (
+          <Text className="text-center text-sm leading-5 text-foreground-muted">
+            <PairingUnavailable />
+          </Text>
+        )}
+        {tab === "devices"
+          ? filteredConnected
+              .filter((environment) => environment.connectionState === "connected")
+              .map((environment) => (
+                <Fragment key={environment.environmentId}>
+                  <LinkedEnvironmentsSection
+                    environmentId={environment.environmentId}
+                    environmentLabel={environment.environmentLabel}
+                  />
+                  <LinkSeveralEnvironmentsAction
+                    environmentId={environment.environmentId}
+                    environmentLabel={environment.environmentLabel}
+                  />
+                </Fragment>
+              ))
+          : null}
+      </View>
+    </ConnectionScrollView>
+  );
+  const pairingSheet =
+    focused && pairingOpen ? (
+      <PairEnvironmentSheet
+        inline={systemBars}
+        onSaved={() => {
+          // The Mac is already saved: show it now, so it can be opened
+          // without leaving the screen or waiting for the sheet to close.
+          refreshSavedMacs();
+          if (searchOpen) toggleSearch();
+          selectTab("devices");
+        }}
+        onDevicesMayHaveChanged={refreshSavedMacs}
+        onClose={() => {
+          setPairingOpen(false);
+          refreshSavedMacs();
+        }}
+      />
+    ) : null;
+
+  // On the iPhone Duo the controls and the tabs are the system's own bars, which the
+  // system stands on the side in the poses that call for it.
+  if (systemBars) {
+    return (
+      <View className="flex-1" style={{ backgroundColor }}>
+        <NativeStackScreenOptions
+          options={{
+            headerShown: true,
+            headerTransparent: true,
+            headerShadowVisible: false,
+            headerTintColor: foregroundColor,
+            headerTitleStyle: { color: foregroundColor },
+            title: tabTitle,
+          }}
+        />
+        <DuoRail
+          actions={[
+            {
+              icon: searchOpen ? "xmark" : "magnifyingglass",
+              label: searchOpen ? gt`Clear search` : gt`Search`,
+              onPress: toggleSearch,
+              visibilityPriority: "high",
+            },
+            offerPairing
+              ? {
+                  icon: "plus",
+                  label: gt`Add Mac`,
+                  onPress: openPairing,
+                  visibilityPriority: "high",
+                }
+              : null,
+            { icon: layoutIcon, label: layoutLabel, onPress: () => toggleLayout() },
+            {
+              icon: "point.3.connected.trianglepath.dotted",
+              label: gt`AppShare Network`,
+              onPress: openNetwork,
+              visibilityPriority: "low",
+            },
+            {
+              icon: "person.crop.circle",
+              label: gt`Settings`,
+              onPress: () => navigation.navigate("SettingsAppearance"),
+              visibilityPriority: "low",
+            },
+          ]}
+        />
+        <ConnectionsSystemTabs tab={tab} onChange={selectTab}>
+          {list}
+        </ConnectionsSystemTabs>
+        {pairingSheet}
+      </View>
+    );
+  }
+
   return (
     <View className="flex-1" style={{ backgroundColor }}>
       <View
         style={{
           paddingTop: insets.top + 6,
           paddingLeft: insets.left + headerPadding,
-          paddingRight: duoRail ? headerPadding : insets.right + headerPadding,
-          marginRight: railInset,
+          paddingRight: insets.right + headerPadding,
         }}
       >
-        {duoRail ? (
-          // The Duo keeps only the heading up here: every control is on the rail.
-          <Text
-            accessibilityRole="header"
-            className="font-t3-bold"
-            style={{ minHeight: 48, fontSize: 24, lineHeight: 48, color: foregroundColor }}
-          >
-            {tabTitle}
-          </Text>
-        ) : (
-          <View
-            style={{
-              minHeight: 48,
-              flexDirection: "row",
-              alignItems: "center",
-              gap: tightHeader ? 8 : narrowPhone ? 4 : 12,
-            }}
-          >
-            {canGoBack ? (
-              <Pressable
-                accessibilityLabel={gt`Back`}
-                accessibilityRole="button"
-                hitSlop={compactPad ? 0 : 8}
-                onPress={() => navigation.goBack()}
-                style={{
-                  width: compactPad ? 44 : 36,
-                  height: HEADER_ICON_SIZE,
-                  justifyContent: "center",
-                }}
-              >
-                <SymbolView name="chevron.left" size={20} tintColor={foregroundColor} />
-              </Pressable>
-            ) : null}
-            {hostedRootNavigation ? null : (
-              <Pressable
-                accessibilityLabel={gt`Settings`}
-                accessibilityRole="button"
-                hitSlop={8}
-                onPress={() => navigation.navigate("SettingsAppearance")}
-                style={{
-                  width: 32,
-                  height: 32,
-                  borderRadius: 16,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  backgroundColor: AMBER,
-                }}
-              >
-                <PersonGlyph />
-              </Pressable>
-            )}
-            {showHeading ? (
-              <Text
-                accessibilityRole="header"
-                className="font-t3-bold"
-                numberOfLines={1}
-                style={
-                  tightTitle
-                    ? { flex: 1, fontSize: 20, color: foregroundColor }
-                    : { flexShrink: 1, fontSize: 24, color: foregroundColor }
-                }
-              >
-                {tabTitle}
-              </Text>
-            ) : null}
-            {tightTitle ? null : <View style={{ flex: 1 }} />}
-            {compactPad ? (
-              <Menu
-                accessibilityLabel={gt`More actions`}
-                accessibilityRole="button"
-                accessible
-                actions={[
-                  {
-                    id: "layout",
-                    title: layoutLabel,
-                    image: layoutIcon,
-                  },
-                  {
-                    id: "network",
-                    title: gt`AppShare Network`,
-                    image: "point.3.connected.trianglepath.dotted",
-                  },
-                ]}
-                onPressAction={({ nativeEvent }) => {
-                  if (nativeEvent.event === "layout") toggleLayout();
-                  else if (nativeEvent.event === "network") openNetwork();
-                }}
-              >
-                <View pointerEvents="none" style={iconButton}>
-                  <SymbolView name="ellipsis" size={22} tintColor={foregroundColor} />
-                </View>
-              </Menu>
-            ) : (
-              <>
-                {searchOpen ? null : (
-                  <Pressable
-                    accessibilityLabel={layoutLabel}
-                    accessibilityRole="button"
-                    hitSlop={8}
-                    onPress={() => toggleLayout()}
-                    style={iconButton}
-                  >
-                    <SymbolView name={layoutIcon} size={20} tintColor={foregroundColor} />
-                  </Pressable>
-                )}
-                <Pressable
-                  accessibilityLabel={gt`AppShare Network`}
-                  accessibilityRole="button"
-                  hitSlop={6}
-                  onPress={openNetwork}
-                  style={iconButton}
-                >
-                  <SymbolView
-                    name="point.3.connected.trianglepath.dotted"
-                    size={22}
-                    tintColor={foregroundColor}
-                  />
-                </Pressable>
-              </>
-            )}
-            {showInlinePairing ? (
-              <Pressable
-                accessibilityLabel={gt`Add Mac`}
-                accessibilityRole="button"
-                hitSlop={compactPad ? 0 : 8}
-                onPress={openPairing}
-                style={iconButton}
-              >
-                <SymbolView name="plus" size={24} tintColor={foregroundColor} />
-              </Pressable>
-            ) : null}
+        <View
+          style={{
+            minHeight: 48,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: tightHeader ? 8 : narrowPhone ? 4 : 12,
+          }}
+        >
+          {canGoBack ? (
             <Pressable
-              accessibilityLabel={searchOpen ? gt`Clear search` : gt`Search`}
+              accessibilityLabel={gt`Back`}
               accessibilityRole="button"
               hitSlop={compactPad ? 0 : 8}
-              onPress={toggleSearch}
-              style={iconButton}
-            >
-              <SymbolView
-                name={searchOpen ? "xmark" : "magnifyingglass"}
-                size={23}
-                tintColor={foregroundColor}
-              />
-            </Pressable>
-          </View>
-        )}
-        {searchOpen ? (
-          <View style={{ marginTop: 2, marginBottom: 6 }}>
-            <TextInput
-              ref={searchInput}
-              accessibilityLabel={gt`Search by name`}
-              autoFocus
-              keyboardAppearance={dark ? "dark" : "light"}
-              onChangeText={(text) => {
-                if (!searchOpenRef.current) return;
-                setQuery(text);
-              }}
-              placeholder={gt`Search by name`}
-              placeholderTextColor={mutedColor}
-              returnKeyType="search"
+              onPress={() => navigation.goBack()}
               style={{
-                minHeight: 44,
-                borderRadius: 12,
-                paddingHorizontal: 14,
-                fontSize: 16,
-                color: foregroundColor,
-                backgroundColor: dark ? "rgba(255, 255, 255, 0.1)" : "rgba(0, 0, 0, 0.05)",
+                width: compactPad ? 44 : 36,
+                height: HEADER_ICON_SIZE,
+                justifyContent: "center",
               }}
-              value={query}
-            />
-          </View>
-        ) : null}
-      </View>
-      <ConnectionScrollView
-        className="flex-1"
-        // The rail reserves the right band once; the scroll view keeps only
-        // its left edge and the vertical bars' automatic insets.
-        duoRailReserved={duoRail}
-        style={duoRail ? { marginRight: railInset } : undefined}
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={{
-          paddingBottom: 18 + navigationClearance,
-          paddingHorizontal: HEADER_HORIZONTAL_PADDING,
-          paddingTop: 8,
-        }}
-      >
-        <View collapsable={false} className="gap-5">
-          {focused && !pairingOpen ? (
-            <SavedMacMirrorSection
-              key={savedMacsVersion}
-              tab={tab}
-              layout={layout}
-              query={query}
-              favorites={favorites}
-              onToggleFavorite={toggleFavorite}
-              onReconcileFavorites={reconcileFavorites}
-              onClearQuery={() => setQuery("")}
-              emptyAction={
-                offerPairing ? (
-                  <View className="gap-2">
-                    <Text className="text-center font-t3-medium text-foreground">
-                      {gt`Tap + to add a Mac. Once paired, tap its name to see its screen.`}
-                    </Text>
-                    <Text className="text-center text-sm leading-5 text-foreground-muted">
-                      {local
-                        ? gt`On your Mac, open AppShare → Pair Device… No account needed.`
-                        : gt`On your Mac, open Settings → AppShare Network → Pair Device…`}
-                    </Text>
-                  </View>
-                ) : undefined
-              }
-            />
+            >
+              <SymbolView name="chevron.left" size={20} tintColor={foregroundColor} />
+            </Pressable>
           ) : null}
-          {tab === "devices" ? (
-            <>
-              {filteredPinned.length > 0 ? (
-                <View collapsable={false} className="gap-3">
-                  <View className="px-1">
-                    <Text
-                      accessibilityRole="header"
-                      className="text-sm font-t3-bold uppercase text-foreground-muted"
-                    >
-                      {gt`Pinned`}
-                    </Text>
-                  </View>
-                  <LocalEnvironmentList
-                    environments={filteredPinned}
-                    getEditorRevision={getEditorRevision}
-                    expandedId={expandedId}
-                    draftUrls={draftUrls}
-                    onDraftUrlChange={handleDraftUrlChange}
-                    onToggle={handleToggle}
-                    onReconnect={onReconnectEnvironment}
-                    onRemove={onRemoveEnvironmentPress}
-                    onSetEnabled={onSetEnvironmentEnabled}
-                    onSetPinned={handleSetPinned}
-                    pinFailureId={pinFailure?.pinned === false ? pinFailure.environmentId : null}
-                    onUpdate={onUpdateEnvironment}
-                  />
-                </View>
-              ) : null}
-              {filteredUnpinned.length > 0 ? (
-                <View
-                  collapsable={false}
-                  className={filteredPinned.length > 0 ? "gap-3" : undefined}
-                >
-                  {filteredPinned.length > 0 ? (
-                    <View className="px-1">
-                      <Text
-                        accessibilityRole="header"
-                        className="text-sm font-t3-bold uppercase text-foreground-muted"
-                      >
-                        {gt`Other environments`}
-                      </Text>
-                    </View>
-                  ) : null}
-                  <LocalEnvironmentList
-                    environments={filteredUnpinned}
-                    getEditorRevision={getEditorRevision}
-                    expandedId={expandedId}
-                    draftUrls={draftUrls}
-                    onDraftUrlChange={handleDraftUrlChange}
-                    onToggle={handleToggle}
-                    onReconnect={onReconnectEnvironment}
-                    onRemove={onRemoveEnvironmentPress}
-                    onSetEnabled={onSetEnvironmentEnabled}
-                    onSetPinned={handleSetPinned}
-                    pinFailureId={pinFailure?.pinned ? pinFailure.environmentId : null}
-                    onUpdate={onUpdateEnvironment}
-                  />
-                </View>
-              ) : null}
-            </>
-          ) : null}
-          {offerPairing ? null : (
-            <Text className="text-center text-sm leading-5 text-foreground-muted">
-              <PairingUnavailable />
-            </Text>
-          )}
-          {tab === "devices"
-            ? filteredConnected
-                .filter((environment) => environment.connectionState === "connected")
-                .map((environment) => (
-                  <Fragment key={environment.environmentId}>
-                    <LinkedEnvironmentsSection
-                      environmentId={environment.environmentId}
-                      environmentLabel={environment.environmentLabel}
-                    />
-                    <LinkSeveralEnvironmentsAction
-                      environmentId={environment.environmentId}
-                      environmentLabel={environment.environmentLabel}
-                    />
-                  </Fragment>
-                ))
-            : null}
-        </View>
-      </ConnectionScrollView>
-      {duoRail ? (
-        <ConnectionsDuoRail
-          onBack={canGoBack ? () => navigation.goBack() : null}
-          tab={tab}
-          onChangeTab={selectTab}
-          searchOpen={searchOpen && !pairingOpen}
-          hidden={pairingOpen}
-          onToggleSearch={toggleSearch}
-          layout={layout}
-          onToggleLayout={() => toggleLayout()}
-          onAddMac={offerPairing ? openPairing : null}
-          onNetwork={() => navigation.navigate("SettingsAppShareNetwork")}
-          onAppearance={() => navigation.navigate("SettingsAppearance")}
-          appearanceGlyph={
-            <View
+          {hostedRootNavigation ? null : (
+            <Pressable
+              accessibilityLabel={gt`Settings`}
+              accessibilityRole="button"
+              hitSlop={8}
+              onPress={() => navigation.navigate("SettingsAppearance")}
               style={{
                 width: 32,
                 height: 32,
@@ -576,10 +511,106 @@ export function ConnectionsRouteScreen({
               }}
             >
               <PersonGlyph />
-            </View>
-          }
-        />
-      ) : hostedRootNavigation ? null : (
+            </Pressable>
+          )}
+          {showHeading ? (
+            <Text
+              accessibilityRole="header"
+              className="font-t3-bold"
+              numberOfLines={1}
+              style={
+                tightTitle
+                  ? { flex: 1, fontSize: 20, color: foregroundColor }
+                  : { flexShrink: 1, fontSize: 24, color: foregroundColor }
+              }
+            >
+              {tabTitle}
+            </Text>
+          ) : null}
+          {tightTitle ? null : <View style={{ flex: 1 }} />}
+          {compactPad ? (
+            <Menu
+              accessibilityLabel={gt`More actions`}
+              accessibilityRole="button"
+              accessible
+              actions={[
+                {
+                  id: "layout",
+                  title: layoutLabel,
+                  image: layoutIcon,
+                },
+                {
+                  id: "network",
+                  title: gt`AppShare Network`,
+                  image: "point.3.connected.trianglepath.dotted",
+                },
+              ]}
+              onPressAction={({ nativeEvent }) => {
+                if (nativeEvent.event === "layout") toggleLayout();
+                else if (nativeEvent.event === "network") openNetwork();
+              }}
+            >
+              <View pointerEvents="none" style={iconButton}>
+                <SymbolView name="ellipsis" size={22} tintColor={foregroundColor} />
+              </View>
+            </Menu>
+          ) : (
+            <>
+              {searchOpen ? null : (
+                <Pressable
+                  accessibilityLabel={layoutLabel}
+                  accessibilityRole="button"
+                  hitSlop={8}
+                  onPress={() => toggleLayout()}
+                  style={iconButton}
+                >
+                  <SymbolView name={layoutIcon} size={20} tintColor={foregroundColor} />
+                </Pressable>
+              )}
+              <Pressable
+                accessibilityLabel={gt`AppShare Network`}
+                accessibilityRole="button"
+                hitSlop={6}
+                onPress={openNetwork}
+                style={iconButton}
+              >
+                <SymbolView
+                  name="point.3.connected.trianglepath.dotted"
+                  size={22}
+                  tintColor={foregroundColor}
+                />
+              </Pressable>
+            </>
+          )}
+          {showInlinePairing ? (
+            <Pressable
+              accessibilityLabel={gt`Add Mac`}
+              accessibilityRole="button"
+              hitSlop={compactPad ? 0 : 8}
+              onPress={openPairing}
+              style={iconButton}
+            >
+              <SymbolView name="plus" size={24} tintColor={foregroundColor} />
+            </Pressable>
+          ) : null}
+          <Pressable
+            accessibilityLabel={searchOpen ? gt`Clear search` : gt`Search`}
+            accessibilityRole="button"
+            hitSlop={compactPad ? 0 : 8}
+            onPress={toggleSearch}
+            style={iconButton}
+          >
+            <SymbolView
+              name={searchOpen ? "xmark" : "magnifyingglass"}
+              size={23}
+              tintColor={foregroundColor}
+            />
+          </Pressable>
+        </View>
+        {searchField}
+      </View>
+      {list}
+      {hostedRootNavigation ? null : (
         <ConnectionsTabBar
           bottomInset={insets.bottom}
           dark={dark}
@@ -589,22 +620,7 @@ export function ConnectionsRouteScreen({
           tab={tab}
         />
       )}
-      {focused && pairingOpen ? (
-        <PairEnvironmentSheet
-          onSaved={() => {
-            // The Mac is already saved: show it now, so it can be opened
-            // without leaving the screen or waiting for the sheet to close.
-            refreshSavedMacs();
-            if (searchOpen) toggleSearch();
-            selectTab("devices");
-          }}
-          onDevicesMayHaveChanged={refreshSavedMacs}
-          onClose={() => {
-            setPairingOpen(false);
-            refreshSavedMacs();
-          }}
-        />
-      ) : null}
+      {pairingSheet}
     </View>
   );
 }

@@ -13,9 +13,11 @@ import type {
   WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { MirrorStage } from "./MirrorStage";
+import type { MirrorRouteInactive } from "./mirrorPresence";
 import { MIRROR_KEEP_AWAKE_IDLE_MS, MIRROR_KEEP_AWAKE_TAG } from "./mirrorKeepAwake";
 import { helpPanelMinimums } from "./MirrorChromeSurface";
 import { deriveMirrorLayout, derivePopoverSlot, type MirrorRect } from "./mirrorLayout.ts";
+import { MIRROR_RECHOICE_SETTLE_MS } from "./mirrorZoomAccess.ts";
 
 /** The inlined Platform.OS of this transform, as other platform tests read it. */
 const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
@@ -42,6 +44,7 @@ const environment = vi.hoisted(() => ({
     height: number;
     hasHinge?: boolean;
     horizontalSizeClass: "compact" | "regular";
+    verticalSizeClass?: "compact" | "regular";
     verticalBarEdge: "none" | "left" | "right";
     safeArea: { top: number; bottom: number; left: number; right: number };
     reservedRegions: readonly {
@@ -233,6 +236,7 @@ let loadState: "loading" | "failed" | "ready" = "ready";
 const retryLoad = vi.fn();
 let viewStream: {
   accessibilityActions?: readonly { name: string; label?: string }[];
+  startAt?: string;
   onTakeControl?: () => void;
   maxFrameRate?: number;
   maxStreamLongEdge?: number;
@@ -461,6 +465,7 @@ vi.mock("react-native", () => {
       Value: AnimatedValue,
       timing: (value: AnimatedValue, config: { toValue: number }) => ({
         start: () => value.setValue(config.toValue),
+        stop: () => {},
       }),
     },
     Easing: { out: (easing: unknown) => easing, quad: "quad" },
@@ -488,6 +493,18 @@ vi.mock("react-native", () => {
       </div>
     ),
     ActivityIndicator: () => <span data-spinner="true" />,
+    Switch: (props: {
+      value?: boolean;
+      onValueChange?: (value: boolean) => void;
+      accessibilityLabel?: string;
+    }) => (
+      <button
+        role="switch"
+        aria-checked={props.value}
+        aria-label={props.accessibilityLabel}
+        onClick={() => props.onValueChange?.(!props.value)}
+      />
+    ),
     Platform: {
       OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
       get isPad() {
@@ -613,6 +630,24 @@ vi.mock("@react-navigation/native", () => {
   };
   return { useNavigation: () => navigation };
 });
+// The system bar's items are UIKit bar buttons; here each one draws as a labelled button.
+vi.mock("../../components/ui/Toolbar", () => ({
+  Toolbar: Object.assign((props: { readonly children?: ReactNode }) => <>{props.children}</>, {
+    Button: (props: {
+      readonly accessibilityLabel: string;
+      readonly disabled?: boolean;
+      readonly onPress?: () => void;
+    }) => (
+      <button
+        aria-label={props.accessibilityLabel}
+        disabled={props.disabled}
+        onClick={props.onPress}
+      />
+    ),
+    Spacer: () => null,
+  }),
+}));
+vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
 vi.mock("expo-image", () => ({ Image: () => null }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.7.0" } } }));
 vi.mock("react-native-safe-area-context", () => ({
@@ -733,6 +768,7 @@ const available: Sources = {
 };
 type PopoverEnvironment = {
   directScreen?: boolean;
+  directWindow?: boolean;
   loading?: boolean;
   window?: { width: number; height: number };
   insets?: { top: number; bottom: number; left: number; right: number };
@@ -757,7 +793,14 @@ type PopoverEnvironment = {
   onClose?: () => void;
   /** The Mac's remembered display, passed to the stage for preselection. */
   rememberedDisplayId?: string;
+  /**
+   * The press key the kept screen state is filed under. Each stage gets its
+   * own by default; a recreation case passes the same key twice.
+   */
+  screenKey?: string;
 };
+
+let screenKeySequence = 0;
 
 async function openPopover(options: PopoverEnvironment = {}) {
   vi.resetAllMocks();
@@ -867,11 +910,11 @@ async function openPopover(options: PopoverEnvironment = {}) {
   // The stage, the session and the zoom handle subscribe independently: track
   // each registration, so one unsubscribe cannot hide two leaked ones.
   const routeInactive = {
-    retires: new Set<() => void>(),
+    retires: new Set<(reason: MirrorRouteInactive) => void>(),
     mounted: 0,
     unmounted: 0,
   };
-  const subscribeToRouteInactive = (retire: () => void) => {
+  const subscribeToRouteInactive = (retire: (reason: MirrorRouteInactive) => void) => {
     routeInactive.retires.add(retire);
     routeInactive.mounted += 1;
     return () => {
@@ -880,11 +923,14 @@ async function openPopover(options: PopoverEnvironment = {}) {
     };
   };
   const onClose = options.onClose ?? (() => {});
+  // One press key per stage: a recreation case passes the same key again.
+  const screenKey = options.screenKey ?? `fixture-${++screenKeySequence}`;
   // A fresh element every time: the mocks read the mutable environment at render.
   const stage = () => (
     <MirrorStage
+      screenKey={screenKey}
       macId="fixture-mac"
-      intent={options.directScreen ? "screen" : undefined}
+      intent={options.directScreen ? "screen" : options.directWindow ? "window" : undefined}
       revision="fixture-revision"
       active={environment.active}
       foreground={environment.foreground}
@@ -942,7 +988,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
      * single-slot harness did: the docking policy under test is the stage's.
      */
     async blur() {
-      await act(async () => [...routeInactive.retires].at(-1)?.());
+      await act(async () => [...routeInactive.retires].at(-1)?.("blur"));
     },
     controls: () => container.querySelector<HTMLElement>('[data-testid="mirror-chrome"]'),
     card: () => container.querySelector<HTMLElement>('[aria-label="Display options"]'),
@@ -1067,6 +1113,13 @@ async function startSharedControl(ui: Awaited<ReturnType<typeof openPopover>>) {
   await act(async () => ui.emitViewport(viewport));
 }
 
+it("starts a share on the auto rule, so a near shape opens filled", async () => {
+  // iOS used to pass "fit", so its first frame never took the cover even a sliver away.
+  await using ui = await openPopover();
+  await startSharedControl(ui);
+  expect(viewStream.startAt).toBe("auto");
+});
+
 it("keeps the Spaces row at a width where the capsule shortcut cannot fit", async () => {
   // 390 pt: the capsule pane is 358, short of the 705 the shortcut needs with
   // every other control showing. The menu row has its own page and must stay.
@@ -1155,6 +1208,22 @@ it("reports a failed preference load and never replays the failed press", async 
   expect(retryLoad).toHaveBeenCalledOnce();
   loadState = "ready";
   await ui.rerender();
+  expect(native.shareRoute).not.toHaveBeenCalled();
+});
+
+it("answers a Windows press in window terms when the Mac offers no window picker", async () => {
+  await using ui = await openPopover({ openDisplay: false, directWindow: true });
+  await act(async () =>
+    ui.emit({
+      screen: { offered: true, canControl: false, displays: [] },
+      window: { offered: false },
+    }),
+  );
+  expect(ui.container.textContent).toContain("The Mac isn’t offering a window right now.");
+  // The mirror sentence is not repeated under the window problem.
+  expect(ui.container.textContent).not.toContain("The Mac is not offering a mirror right now.");
+  // The screen list stays reachable as the named fallback, never as the only answer.
+  expect(ui.button("Display")).not.toBeNull();
   expect(native.shareRoute).not.toHaveBeenCalled();
 });
 
@@ -1840,9 +1909,10 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
   environment.posture = crease;
   await ui.rerender();
   const innerRect = expectGeometry(inner);
-  // An upright inner display keeps the horizontal strip on iOS too, so the
-  // picture spans the window exactly as it does on Galaxy.
-  expect(innerRect.width).toBe(inner.width);
+  // An upright inner display keeps the horizontal strip on iOS too, but the
+  // picture keeps one page of the fold: past the crease on the bent Galaxy,
+  // the wider side on iOS. It never spans the crease.
+  expect(innerRect.width).toBe(isAndroid ? inner.width - 388 : crease.rect.x - 8);
   expectOneLiveView();
   expect(captured.viewAttaches).toBe(1);
   expect(connectCalls).toBe(1);
@@ -1861,9 +1931,10 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
   await ui.dismissPicker();
 
   // Native answers the resize with the new pane. The zoom press captured on
-  // the cover render is stale now and must not reach the resized picture.
+  // the cover render is stale now and must not reach the resized picture. A
+  // cover this close keeps Fill on every display, so no fold picks again here.
   const innerViewport: Viewport = {
-    ...viewport,
+    ...closeCover,
     zoom: 3,
     pane: { width: inner.width, height: 784 },
   };
@@ -1903,11 +1974,11 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
   expect(native.endRouteFocus).not.toHaveBeenCalled();
 
   // The retired view's late answers are dropped, not applied to its successor.
-  await act(async () => retiredViewport({ ...viewport, zoom: 7 }));
+  await act(async () => retiredViewport({ ...closeCover, zoom: 7 }));
   await act(async () => retiredAction("zoomIn"));
   expect(native.zoomBy).toHaveBeenCalledTimes(1);
   const rehosted: Viewport = {
-    ...viewport,
+    ...closeCover,
     zoom: 4,
     pane: { width: cover.width, height: 784 },
   };
@@ -1920,6 +1991,230 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
     { view: 1, command: "zoomBy" },
     { view: 2, command: "zoomBy" },
   ]);
+});
+
+// The Galaxy keeps the mode across a fold; iOS still picks again.
+it.skipIf(isAndroid)("picks Fit or Fill from the settled pane, not an in-between one", async () => {
+  const cover = { width: 360, height: 840 };
+  const inner = { width: 712, height: 844 };
+  await using ui = await openPopover({ window: cover });
+  await startSharedControl(ui);
+  // Filled on the cover, where the crop is small.
+  await act(async () =>
+    ui.emitViewport({ ...closeCover, zoom: 1.1, pane: { width: 360, height: 700 } }),
+  );
+  expect(native.fit).not.toHaveBeenCalled();
+  vi.useFakeTimers();
+  try {
+    environment.window = inner;
+    environment.posture = {
+      orientation: "vertical",
+      bent: true,
+      rect: { x: 356, y: 0, width: 24, height: 844 },
+    };
+    await ui.rerender();
+
+    // The first pane after the size class flips is still moving. Its tiny crop would
+    // pick Fill if it were read, leaving the destination letterboxed.
+    await act(async () =>
+      ui.emitViewport({
+        ...viewport,
+        zoom: 1.05,
+        coverZoom: 1.05,
+        maxZoom: 5.25,
+        pane: { width: 600, height: 700 },
+      }),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(MIRROR_RECHOICE_SETTLE_MS - 1));
+    expect(native.fill).not.toHaveBeenCalled();
+    expect(native.fit).not.toHaveBeenCalled();
+
+    // The pane stops changing. It crops far more, so the same rule picks Fit.
+    const settled: Viewport = {
+      ...viewport,
+      zoom: 1.9,
+      coverZoom: 1.9,
+      maxZoom: 9.5,
+      pane: { width: 712, height: 700 },
+    };
+    const fitted: Viewport = {
+      ...settled,
+      zoom: 1,
+      isFit: true,
+      isCover: false,
+      fitAvailable: false,
+    };
+    native.fit.mockResolvedValue(fitted);
+    await act(async () => ui.emitViewport(settled));
+    await act(async () => vi.advanceTimersByTimeAsync(MIRROR_RECHOICE_SETTLE_MS));
+    expect(native.fill).not.toHaveBeenCalled();
+    expect(native.fit).toHaveBeenCalledOnce();
+    // A later layout cannot cancel it short: the re-choice never animates.
+    expect(native.fit).toHaveBeenCalledWith({ animated: false });
+
+    // Later reports on the same display leave the choice alone.
+    await act(async () =>
+      ui.emitViewport({ ...fitted, zoom: 2, isFit: false, fitAvailable: true }),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(MIRROR_RECHOICE_SETTLE_MS));
+    expect(native.fit).toHaveBeenCalledOnce();
+
+    // Folding back finds a small crop again and fills.
+    environment.window = cover;
+    environment.posture = null;
+    await ui.rerender();
+    const small: Viewport = {
+      ...fitted,
+      coverZoom: 1.1,
+      maxZoom: 5.5,
+      pane: { width: 360, height: 700 },
+    };
+    native.fill.mockResolvedValue({ ...small, zoom: 1.1, isFit: false, isCover: true });
+    await act(async () => ui.emitViewport(small));
+    await act(async () => vi.advanceTimersByTimeAsync(MIRROR_RECHOICE_SETTLE_MS));
+    expect(native.fill).toHaveBeenCalledOnce();
+    expect(native.fill).toHaveBeenCalledWith({ animated: false });
+    expect(captured.viewCommands).toEqual([
+      { view: 1, command: "fit" },
+      { view: 1, command: "fill" },
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.skipIf(!isAndroid)("a fold keeps Fill and re-applies it to the new pane", async () => {
+  const cover = { width: 360, height: 840 };
+  const inner = { width: 712, height: 844 };
+  const crease = {
+    orientation: "vertical" as const,
+    bent: true,
+    rect: { x: 356, y: 0, width: 24, height: 844 },
+  };
+  await using ui = await openPopover({ window: cover });
+  await startSharedControl(ui);
+  // Filled on the cover.
+  await act(async () => ui.emitViewport({ ...closeCover, pane: { width: 360, height: 700 } }));
+  vi.useFakeTimers();
+  try {
+    environment.window = inner;
+    environment.posture = crease;
+    await ui.rerender();
+    // The new pane reports a fit, as a regrown view would. The person's Fill
+    // is kept and applied to this pane, not replaced by the auto rule.
+    const settled = {
+      ...viewport,
+      zoom: 1,
+      isFit: true,
+      isCover: false,
+      fitAvailable: false,
+      pane: { width: 712, height: 700 },
+    };
+    native.fill.mockResolvedValue({ ...settled, zoom: 1.9, isFit: false, isCover: true });
+    await act(async () => ui.emitViewport(settled));
+    await act(async () => vi.advanceTimersByTimeAsync(MIRROR_RECHOICE_SETTLE_MS));
+    expect(native.fit).not.toHaveBeenCalled();
+    expect(native.fill).toHaveBeenCalledOnce();
+    expect(native.fill).toHaveBeenCalledWith({ animated: false });
+    // Fill resolves the cover from the committed pane: no scale crosses the bridge.
+    expect(native.fill.mock.calls[0]).toHaveLength(1);
+    // The same session is kept: a fold is not a new dial.
+    expect(connectCalls).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.skipIf(!isAndroid)("a fold keeps Trackpad and the keyboard", async () => {
+  const cover = { width: 360, height: 840 };
+  const inner = { width: 712, height: 844 };
+  const crease = {
+    orientation: "vertical" as const,
+    bent: true,
+    rect: { x: 356, y: 0, width: 24, height: 844 },
+  };
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover({ window: cover });
+    await startSharedControl(ui);
+    native.setRouteInputMode.mockResolvedValue({
+      mode: "touchpad",
+      requested: "touchpad",
+      available: ["directTouch", "touchpad"],
+    });
+    await ui.press("Switch to Trackpad");
+    expect(ui.button("Switch to Direct Touch")).not.toBeNull();
+    await ui.rerender();
+    expect(ui.button("Hide keyboard")).not.toBeNull();
+
+    environment.window = inner;
+    environment.posture = crease;
+    await ui.rerender();
+    expect(ui.button("Switch to Direct Touch")).not.toBeNull();
+    expect(ui.button("Hide keyboard")).not.toBeNull();
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it.skipIf(!isAndroid)("a recreated screen restores Fill, Trackpad and the keyboard", async () => {
+  const key = "fixture-recreation";
+  {
+    const first = await openPopover({ screenKey: key });
+    await startSharedControl(first);
+    native.setRouteInputMode.mockResolvedValue({
+      mode: "touchpad",
+      requested: "touchpad",
+      available: ["directTouch", "touchpad"],
+    });
+    await first.press("Switch to Trackpad");
+    expect(first.button("Switch to Direct Touch")).not.toBeNull();
+    keyboard.visible = true;
+    keyboard.height = 300;
+    await first.rerender();
+    expect(first.button("Hide keyboard")).not.toBeNull();
+    await first[Symbol.asyncDispose]();
+  }
+  // The recreation dropped the IME; the native session and the kept record stay.
+  keyboard.visible = false;
+  keyboard.height = 0;
+  try {
+    const second = await openPopover({ screenKey: key });
+    const touchpad = {
+      mode: "touchpad",
+      requested: "touchpad",
+      available: ["directTouch", "touchpad"],
+    };
+    native.setRouteInputMode.mockResolvedValue(touchpad);
+    await startSharedControl(second);
+    // The kept Fill is the switch's mode on the recreated screen.
+    await second.press("More options");
+    expect(second.button("Fill screen")?.getAttribute("aria-checked")).toBe("true");
+    expect(native.setRouteInputMode).toHaveBeenCalledWith(
+      "fixture-owner",
+      "fixture-focus",
+      "touchpad",
+      activeControl.screen.controlRevision,
+    );
+    // The IME is asked back on the new presentation, and the toggle says
+    // Hide once it returns.
+    expect(native.setRouteKeyboard).toHaveBeenCalledWith(
+      "fixture-owner",
+      "fixture-focus",
+      true,
+      activeControl.screen.controlRevision,
+    );
+    keyboard.visible = true;
+    keyboard.height = 300;
+    await second.rerender();
+    expect(second.button("Hide keyboard")).not.toBeNull();
+    await second[Symbol.asyncDispose]();
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
 });
 
 it("withdraws the active grant before switching displays after a stream resize", async () => {
@@ -1956,7 +2251,6 @@ it("withdraws the active grant before switching displays after a stream resize",
   await act(async () => ui.emit({ ...activeControl, screen }));
   await act(async () => ui.share({ ...sharing, picture: { width: 5120, height: 2880 } }));
   expect(native.requestRouteControl).not.toHaveBeenCalled();
-  const controls = chromeRect(ui.controls()!);
   const withdrawal = Promise.withResolvers<void>();
   native.stopRouteControl.mockReturnValueOnce(withdrawal.promise);
   await ui.press("Open display options");
@@ -1985,7 +2279,7 @@ it("withdraws the active grant before switching displays after a stream resize",
     displayId: "match",
   });
   expect(ui.card()).toBeNull();
-  expect(chromeRect(ui.controls()!)).toEqual(controls);
+  expect(ui.button("Open display options")).not.toBeNull();
 });
 
 it("keeps the prior picture on rejection and admits a fresh selection", async () => {
@@ -2142,6 +2436,35 @@ it("says once that another device has control, and takes it from the picture onl
     expect(line()).toBeNull();
     for (const text of [taken, stopped])
       expect(captured.announce.mock.calls.filter(([said]) => said === text)).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("settles the other-device line into a chip on the bar", async () => {
+  vi.useFakeTimers();
+  try {
+    await using ui = await openPopover();
+    const held = (controlHold: "taken" | "stopped"): Sources => ({
+      ...screens,
+      screen: { ...screens.screen, canControl: false, controlHold },
+    });
+    const banner = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice"]');
+    const chip = () =>
+      ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice-chip"]');
+    const taken = "Another device is using this Mac. Tap to take control.";
+    await startSharedControl(ui);
+    await act(async () => ui.emit(held("taken")));
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(banner()?.textContent).toBe(taken);
+    expect(chip()).toBeNull();
+    // The banner starts at the top of the stream, never the bottom.
+    expect(Number.parseFloat(banner()!.style.top)).toBeLessThan(844 / 2);
+
+    await act(async () => vi.advanceTimersByTimeAsync(4_000));
+    expect(banner()).toBeNull();
+    expect(chip()?.textContent).toBe("Another device has control");
+    expect(Number.parseFloat(chip()!.style.top)).toBeLessThan(844 / 2);
   } finally {
     vi.useRealTimers();
   }
@@ -2393,6 +2716,9 @@ const viewport: Viewport = {
   gesture: "idle",
 };
 
+/** A Fill whose crop is small: the auto rule keeps it on any display. */
+const closeCover: Viewport = { ...viewport, coverZoom: 1.1, maxZoom: 5.5 };
+
 const activeControl: Sources = {
   ...screens,
   window: { offered: false },
@@ -2621,24 +2947,82 @@ it.skipIf(isAndroid)(
         reservedRegions: [],
       },
     };
-    // The column is drawn on the reported edge, so the request is the picture
-    // slot beside it - not the whole window a floating toolbar would overlay.
-    // Under the hidden bar Fill reaches the glass: only the rail narrows it.
-    const besideRail = {
-      width: window.width - insets.right,
+    // The bar floats over the picture, so Match asks for the whole window:
+    // its display takes the Duo's shape with no bands and no crop.
+    const wholeWindow = {
+      width: window.width,
       height: window.height,
     };
-    expect((await measureMatchRequest(options)).requested).toEqual(besideRail);
+    expect((await measureMatchRequest(options)).requested).toEqual(wholeWindow);
     keyboard.visible = true;
     keyboard.height = 336;
     try {
-      expect((await measureMatchRequest(options)).requested).toEqual(besideRail);
+      expect((await measureMatchRequest(options)).requested).toEqual(wholeWindow);
     } finally {
       keyboard.visible = false;
       keyboard.height = 0;
     }
   },
 );
+
+it.skipIf(isAndroid)("offers Match on the Duo stage bar only when the aspects differ", async () => {
+  const window = { width: 951, height: 669 };
+  const insets = { top: 0, bottom: 34, left: 0, right: 84 };
+  await using ui = await openPopover({
+    window,
+    insets,
+    isPad: false,
+    metrics: {
+      ...window,
+      hasHinge: true,
+      horizontalSizeClass: "compact",
+      verticalBarEdge: "right",
+      safeArea: insets,
+      reservedRegions: [],
+    },
+  });
+  const withMatch: Sources = {
+    ...activeControl,
+    screen: {
+      ...activeControl.screen,
+      displays: [...activeControl.screen.displays, matchDisplay],
+    },
+  };
+  await act(async () =>
+    ui.emit({ ...screens, screen: { ...screens.screen, displays: withMatch.screen.displays } }),
+  );
+  await ui.press("Studio");
+  await ui.dismissPicker();
+  await act(async () => ui.share({ ...sharing, displayId: "a" }));
+  await act(async () =>
+    ui.emit({ ...withMatch, screen: { ...withMatch.screen, currentDisplayId: "a" } }),
+  );
+  // The 3:2 fixture against the Duo's 1.42:1 is within 10%: no stage offer.
+  await act(async () => ui.emitViewport(viewport));
+  // The viewport settles in the zoom handle; one render exposes the new size.
+  await ui.rerender();
+  expect(ui.button("Match this device")).toBeNull();
+  // A 16:9 Mac is 25% off: the bar offers Match, and it shares that display.
+  await act(async () => ui.emitViewport({ ...viewport, picture: { width: 1600, height: 900 } }));
+  await ui.rerender();
+  native.stopRouteControl.mockImplementationOnce(async () => {
+    ui.emit({
+      ...withMatch,
+      screen: {
+        ...withMatch.screen,
+        currentDisplayId: "a",
+        controlState: "available",
+        controlRevision: "22222222-2222-4222-8222-222222222222",
+      },
+    });
+  });
+  await ui.press("Match this device");
+  expect(native.shareRoute).toHaveBeenLastCalledWith(
+    "fixture-owner",
+    "fixture-focus",
+    expect.objectContaining({ target: "screen", displayId: matchDisplay.id }),
+  );
+});
 
 it("keeps the bar controls while the Display picker is open and idle", async () => {
   vi.useFakeTimers();
@@ -2693,7 +3077,80 @@ it("keeps the bar docked while typing, past the idle timeout and a blur", async 
   }
 });
 
-it("fills the Duo inner display beside the right rail", async () => {
+it("tucks the top bar on idle and brings it back from the reveal handle", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  try {
+    await using ui = await openPopover({ openDisplay: false });
+    await showPicture(ui);
+    expect(ui.button("Open display options")).not.toBeNull();
+    // Full screen: after the idle wait the bar and its controls are gone.
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Open display options")).toBeNull();
+    const handle = ui.button("Show controls");
+    expect(handle).not.toBeNull();
+    // The reveal handle is the way back; the interface returns on a press.
+    await ui.press("Show controls");
+    expect(ui.button("Open display options")).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the top bar while the More menu is open and idle", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  try {
+    await using ui = await openPopover({ openDisplay: false });
+    await showPicture(ui);
+    await ui.press("More options");
+    expect(ui.menu()).not.toBeNull();
+    // The menu is the dropdown state's other half: it holds the bar past idle.
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Open display options")).not.toBeNull();
+    expect(ui.menu()).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+    // Closing the menu starts a fresh wait, so the bar tucks after it.
+    await act(async () =>
+      ui.container.querySelector<HTMLElement>('[data-testid="mirror-menu-scrim"]')!.click(),
+    );
+    expect(ui.menu()).toBeNull();
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Show controls")).not.toBeNull();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the top bar while Help is open and idle", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  try {
+    await using ui = await openPopover({ openDisplay: false });
+    await showPicture(ui);
+    await ui.press("Gestures and help");
+    expect(ui.button("Close help")).not.toBeNull();
+    // Help holds the bar exactly like the other anchored surfaces.
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Gestures and help")).not.toBeNull();
+    expect(ui.button("Close help")).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+    await ui.press("Close help");
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Show controls")).not.toBeNull();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
+it("fills the flat-open Duo inner display beside the system bar", async () => {
   const window = { width: 1350, height: 900 };
   const insets = { top: 32, bottom: 20, left: 0, right: 0 };
   await using ui = await openPopover({
@@ -2704,12 +3161,13 @@ it("fills the Duo inner display beside the right rail", async () => {
       hasHinge: true,
       horizontalSizeClass: "regular",
       verticalBarEdge: "right",
-      safeArea: insets,
+      // The system bar's column is the stage's own right safe inset.
+      safeArea: { ...insets, right: 56 },
       reservedRegions: [],
     },
     posture: {
       orientation: "vertical",
-      bent: true,
+      bent: false,
       rect: { x: 671, y: 0, width: 8, height: 900 },
     },
   });
@@ -2718,9 +3176,7 @@ it("fills the Duo inner display beside the right rail", async () => {
   await ui.dismissPicker();
   await act(async () => ui.share(sharing));
   await act(async () => ui.emitViewport(viewport));
-  const controls = ui.controls()!;
   const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
-  const controlsRect = chromeRect(controls);
   const pictureRect = {
     x: Number.parseFloat(picture.style.left || "0"),
     y: Number.parseFloat(picture.style.top || "0"),
@@ -2730,19 +3186,14 @@ it("fills the Duo inner display beside the right rail", async () => {
   if (isAndroid) {
     // The Duo grammar is iOS-only (spec §2.1): the same window under the
     // Android transform is the Galaxy grammar - one top bar, full-width picture.
-    expect(controlsRect).toEqual({ x: 0, y: 32, width: 1350, height: 56 });
+    expect(chromeRect(ui.controls()!)).toEqual({ x: 0, y: 32, width: 1350, height: 56 });
     expect(pictureRect).toEqual({ x: 0, y: 92, width: 1350, height: 728 });
   } else {
-    // The flush edge rail: right edge, top to bottom, no gap beside it.
-    expect(controlsRect).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
-    expect(controlsRect.x).toBeGreaterThanOrEqual(679);
-    // The picture fills the screen up to the rail, never under it. Fill under
-    // the hidden bar reaches the glass on the top and bottom too: no status
-    // band above and no home-indicator strip below.
-    expect(pictureRect).toEqual({ x: 0, y: 0, width: 1294, height: 900 });
-    expect(pictureRect.x + pictureRect.width).toBeLessThanOrEqual(controlsRect.x);
+    // UIKit draws the bar, so the stage draws no control column of its own. Fill runs
+    // under the floating bar to every edge, across the flat crease.
+    expect(ui.controls()).toBeNull();
+    expect(pictureRect).toEqual({ x: 0, y: 0, width: 1350, height: 900 });
   }
-  expect(overlaps(pictureRect, controlsRect)).toBe(false);
 });
 
 it.skipIf(isAndroid)("fills a book-posture Duo to the glass under its top strip", async () => {
@@ -2770,13 +3221,16 @@ it.skipIf(isAndroid)("fills a book-posture Duo to the glass under its top strip"
   const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
   // Upright the Duo keeps the top strip, but it draws no background, so Fill
   // reaches the status glass under it: the side safe area and the bottom band
-  // are picture too, instead of a letterbox around them.
-  expect({
+  // are picture too, instead of a letterbox around them. The fold stays out:
+  // the picture keeps its page and ends before the band.
+  const filled = {
     x: Number.parseFloat(picture.style.left || "0"),
     y: Number.parseFloat(picture.style.top || "0"),
     width: Number.parseFloat(picture.style.width || "0"),
     height: Number.parseFloat(picture.style.height || "0"),
-  }).toEqual({ x: 0, y: 0, width: 673, height: 841 });
+  };
+  expect(filled).toEqual({ x: 0, y: 0, width: 328, height: 841 });
+  expect(filled.x + filled.width).toBeLessThanOrEqual(336);
 });
 
 it.skipIf(isAndroid)("fills the 13-inch iPad's glass under the top strip", async () => {
@@ -2831,8 +3285,9 @@ it("keeps the Display card on its side of a book fold", async () => {
   expect(controls).not.toBeNull();
   expect(card).not.toBeNull();
   const controlsRect = chromeRect(controls!);
-  // The top bar in both platform grammars: no right rail upright.
-  expect(controlsRect.width).toBe(673);
+  // The top bar in both platform grammars: no right rail upright, and it keeps
+  // to one page of the fold.
+  expect(controlsRect.width).toBe(328);
   expect(controlsRect.x).toBe(0);
   // The card is the surface that still respects the fold: it stays inside the
   // layout's chosen side, so the crease is never crossed.
@@ -2840,6 +3295,41 @@ it("keeps the Display card on its side of a book fold", async () => {
   const width = Number.parseFloat(card!.style.width || "0");
   expect(width).toBeGreaterThan(0);
   expect(x + width <= 336).toBe(true);
+});
+
+it("keeps the More sheet on one page of a Galaxy book fold", async () => {
+  // Both sides of centre: the controls take the page the bar plans on, and
+  // the anchored sheet follows its trigger instead of crossing the crease.
+  for (const creaseX of [200, 470]) {
+    const window = { width: 673, height: 841 };
+    const band: MirrorRect = { x: creaseX - 8, y: 0, width: 8 + 16, height: window.height };
+    await using ui = await openPopover({
+      openDisplay: false,
+      window,
+      insets: { top: 32, bottom: 20, left: 0, right: 0 },
+      posture: {
+        orientation: "vertical",
+        bent: true,
+        rect: { x: creaseX, y: 0, width: 8, height: window.height },
+      },
+    });
+    await act(async () => ui.emit(screens));
+    await act(async () => ui.share(sharing));
+    await act(async () => ui.emit(activeControl));
+    await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
+    await act(async () => ui.emitViewport(viewport));
+    await ui.press("More options");
+    const menu = ui.menu()!;
+    const rect: MirrorRect = {
+      x: Number.parseFloat(menu.style.left || "0"),
+      y: 0,
+      width: Number.parseFloat(menu.style.width || "0"),
+      height: window.height,
+    };
+    expect(rect.width).toBeGreaterThan(0);
+    // The band is a hard edge: the sheet ends before it or starts after it.
+    expect(overlaps(rect, band), `crease ${creaseX}`).toBe(false);
+  }
 });
 
 it("anchors the Display picker under the top bar, not the old rail origin", async () => {
@@ -3197,14 +3687,14 @@ it("keeps one item set in the Duo's strip in book posture", async () => {
   });
   const rail = ui.controls()!;
   const labels = [...rail.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
-  // Upright, the Duo uses the same top strip as the Galaxy grammar: help is
-  // wide enough to stay and Keyboard is the bottom-corner button, not a bar
-  // item. The input mode switch follows Display, so Trackpad is one press.
+  // Upright, the Duo uses the same top strip as the Galaxy grammar and keeps
+  // to one page of the fold, too narrow for Help; Keyboard is the bottom-corner
+  // button, not a bar item. The input mode switch follows Display, so Trackpad
+  // is one press.
   expect(labels).toEqual([
     "Disconnect",
     "Open display options",
     "Switch to Trackpad",
-    "Gestures and help",
     "More options",
   ]);
   // The Fit/Fill switch is a Scaling menu row, never a rail chip.
@@ -3240,14 +3730,14 @@ it("draws one keyboard control and keeps it reachable while the IME is open", as
     expect(keyboardButtons(duo)).toHaveLength(1);
     expect(keyboardButtons(duo)[0]!.getAttribute("aria-label")).toBe("Hide keyboard");
     if (!isAndroid) {
-      // Upright, the Duo draws the horizontal strip: the key strip owns the one
-      // Hide action, and the bar has no second Keyboard item.
+      // Upright, the Duo draws the horizontal strip: the bar keeps the one
+      // Keyboard toggle, and the strip beside the fold holds keys only.
       const bar = duo.controls()!;
       const labels = [...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
       expect(labels).toContain("Switch to Trackpad");
-      expect(labels).not.toContain("Hide keyboard");
+      expect(labels).toContain("Hide keyboard");
       const strip = duo.container.querySelector('[aria-label="Key row"]')!;
-      expect(strip.querySelector('button[aria-label="Hide keyboard"]')).not.toBeNull();
+      expect(strip.querySelector('button[aria-label="Hide keyboard"]')).toBeNull();
     }
   } finally {
     keyboard.visible = false;
@@ -3595,9 +4085,11 @@ it("keeps one control surface through the Duo posture changes", async () => {
       expect(surfaces()).toHaveLength(1);
       const controls = ui.controls()!;
       const rect = chromeRect(controls);
-      // Upright, every posture stays in the top strip: the Duo rail is for a
+      // Upright, every posture stays in the top strip: the vertical side bar is for a
       // sideways surface with the system's side bar, not for the fold alone.
-      expect(rect).toEqual({ x: 0, y: rect.y, width: 673, height: rect.height });
+      // While the fold is in the way the bar keeps to one page.
+      const width = posture !== null ? 328 : 673;
+      expect(rect).toEqual({ x: 0, y: rect.y, width, height: rect.height });
       expect(rect.y).toBeGreaterThanOrEqual(32);
       // The overflow menu opens from wherever More options now sits, inside
       // the window and clear of the chrome.
@@ -3957,7 +4449,7 @@ it("repositions the overflow above its trigger when below is cramped", async () 
     await ui.press("More options");
     const menu = ui.container.querySelector<HTMLElement>('[role="menu"]')!;
     const top = Number.parseFloat(menu.style.top || "0");
-    // The trigger is the third item of the 56 pt Duo rail column.
+    // The trigger is the third item of the 56 pt vertical side bar column.
     expect(top).toBeLessThan(72 + 44 * 2 + 12);
     expect(Number.parseFloat(menu.style.maxHeight || "0")).toBeGreaterThan(0);
   } finally {
@@ -3994,7 +4486,7 @@ it("shows Help on a tall bar and folds it when the keyboard is cramped", async (
   }
 });
 
-it("shows Help on a tall Duo rail and folds it into More when the IME cramps the rail", async () => {
+it("keeps Help in the Duo's More sheet, never a second bar glyph", async () => {
   const window = { width: 1350, height: 900 };
   const insets = { top: 32, bottom: 20, left: 0, right: 0 };
   const metrics = {
@@ -4002,52 +4494,23 @@ it("shows Help on a tall Duo rail and folds it into More when the IME cramps the
     hasHinge: true,
     horizontalSizeClass: "regular" as const,
     verticalBarEdge: "right" as const,
-    safeArea: insets,
+    safeArea: { ...insets, right: 56 },
     reservedRegions: [],
   };
-  const duoPosture = {
-    orientation: "vertical" as const,
-    bent: true,
-    rect: { x: 671, y: 0, width: 8, height: 900 },
-  };
-  {
-    await using tall = await openPopover({
-      openDisplay: false,
-      window,
-      insets,
-      metrics,
-      posture: duoPosture,
-    });
-    expect(tall.button("Gestures and help")).not.toBeNull();
-    await tall.press("More options");
-    expect(tall.container.textContent).not.toContain("Gestures & help");
-  }
-  keyboard.visible = true;
-  keyboard.height = 600;
-  try {
-    await using cramped = await openPopover({
-      openDisplay: false,
-      window,
-      insets,
-      metrics,
-      posture: duoPosture,
-    });
-    if (isAndroid) {
-      // The Galaxy bar keeps ? at this width; the Duo grammar is iOS-only.
-      expect(cramped.button("Gestures and help")).not.toBeNull();
-      return;
+  // Help is a More row on the Duo: the system bar never carries a second glyph
+  // for it, whatever the IME does to the column's height.
+  for (const height of [0, 600]) {
+    keyboard.visible = height > 0;
+    keyboard.height = height;
+    try {
+      await using ui = await openPopover({ openDisplay: false, window, insets, metrics });
+      expect(ui.button("Gestures and help"), `IME ${height}`).toBeNull();
+      await ui.press("More options");
+      expect(ui.container.textContent, `IME ${height}`).toContain("Gestures & help");
+    } finally {
+      keyboard.visible = false;
+      keyboard.height = 0;
     }
-    // The IME leaves a 268 pt button column: too short for Disconnect,
-    // Display, Trackpad, Help, More and Keyboard.
-    const rail = cramped.controls()!;
-    expect(chromeRect(rail)).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
-    expect(rail.style.paddingBottom).toBe("599px");
-    expect(cramped.button("Gestures and help")).toBeNull();
-    await cramped.press("More options");
-    expect(cramped.container.textContent).toContain("Gestures & help");
-  } finally {
-    keyboard.visible = false;
-    keyboard.height = 0;
   }
 });
 
@@ -4383,15 +4846,13 @@ it("draws one item set in every chrome grammar", async () => {
       rect: { x: 671, y: 0, width: 8, height: 900 },
     },
   });
-  const verticalRect = chromeRect(vertical.controls()!);
   if (isAndroid) {
-    // Android is always the Galaxy grammar: the crease never docks a rail.
-    expect(verticalRect).toEqual(flatRect);
+    // Android is always the Galaxy grammar: the crease never docks a rail, and
+    // the bar keeps to the controls' page.
+    expect(chromeRect(vertical.controls()!)).toEqual({ ...flatRect, width: 663 });
   } else {
-    // iOS on the open Duo: a 56 pt rail on the right.
-    expect(verticalRect).not.toEqual(flatRect);
-    expect(verticalRect.width).toBe(56);
-    expect(verticalRect.x).toBeGreaterThan(flatRect.x);
+    // iOS with a vertical bar edge: UIKit draws the bar, the stage draws no chrome.
+    expect(vertical.controls()).toBeNull();
   }
   // The same actions exist in both grammars.
   for (const label of ["Disconnect", "Open display options", "More options"]) {
@@ -4515,6 +4976,7 @@ it("sends each key strip usage through the HID key path and never asks for contr
 
 it("draws the real bar with Keyboard, help and Stop reachable", async () => {
   await using ui = await openPopover({
+    isPad: false,
     window: { width: 844, height: 390 },
     insets: { top: 0, bottom: 0, left: 0, right: 0 },
   });
@@ -4527,7 +4989,7 @@ it("draws the real bar with Keyboard, help and Stop reachable", async () => {
     // corner duplicate, every action still a real target.
     const bar = ui.controls()!;
     expect(chromeRect(bar)).toEqual(
-      isAndroid ? { x: 0, y: 0, width: 844, height: 56 } : { x: 0, y: 28, width: 844, height: 52 },
+      isAndroid ? { x: 0, y: 0, width: 844, height: 56 } : { x: 0, y: 4, width: 844, height: 52 },
     );
     for (const label of [
       "Disconnect",
@@ -4569,7 +5031,8 @@ it("draws a bounded overflow menu in a short pane", async () => {
     expect(rect.x + rect.width).toBeLessThanOrEqual(844);
     expect(rect.y + rect.height).toBeLessThanOrEqual(390);
     expect(ui.button("Fill screen")).not.toBeNull();
-    expect(ui.button("Keys")).not.toBeNull();
+    // No key grant in this pane: the unavailable Keys row is absent, not dead.
+    expect(ui.button("Keys")).toBeNull();
   } finally {
     keyboard.visible = false;
     keyboard.height = 0;
@@ -4679,8 +5142,10 @@ it("lays every quality row out on a book-fold pane, on one side of the crease", 
     const x = Number.parseFloat(menu.style.left || "0");
     const width = Number.parseFloat(menu.style.width || "0");
     expect(width).toBeGreaterThan(0);
-    // The Duo menu opens left of the rail, wholly on the right screen.
-    expect(x).toBeGreaterThanOrEqual(343);
+    // The bar keeps to one page, so its menu stays on that page too, clear of
+    // the crease at 328.
+    expect(x).toBeGreaterThanOrEqual(0);
+    expect(x + width).toBeLessThanOrEqual(328);
   } finally {
     environment.posture = null;
   }
@@ -4739,11 +5204,8 @@ it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async (
     const menu = ui.container.querySelector('[role="menu"]')!;
     expect(menu.getAttribute("data-class")).toContain("rounded-2xl");
     expect(menu.getAttribute("data-class")).toContain("bg-[#1C1C1E]");
-    // The IME-open Keys toggle is checked, so its row carries the tonal fill.
-    const keysRow = ui.button("Keys")!;
-    expect(keysRow.getAttribute("aria-checked")).toBe("true");
-    expect(keysRow.getAttribute("data-class")).toContain("bg-[#232B3D]");
-    expect(keysRow.getAttribute("data-class")).toContain("rounded-xl");
+    // No key grant here: the Keys row is absent rather than a dead row.
+    expect(ui.button("Keys")).toBeNull();
     // The key strip is one dark row owned by the command strip.
     const strip = ui.container.querySelector('[aria-label="Key row"]')!;
     expect(strip.getAttribute("data-class")).toContain("bg-[#141517]");
@@ -4843,7 +5305,7 @@ it("prioritizes a refusal without moving or intercepting the picture and yields 
     expect(ui.menu()).not.toBeNull();
     expect(notice()!.style.opacity).toBe("0");
     expect(notice()!.getAttribute("aria-hidden")).toBe("true");
-    await ui.press("Close");
+    await ui.press("Done");
     expect(ui.menu()).toBeNull();
     expect(notice()!.style.opacity).toBe("1");
     expect(notice()!.getAttribute("aria-hidden")).toBeNull();
@@ -4877,7 +5339,47 @@ const anchoredRect = (element: HTMLElement): MirrorRect => ({
 // The Duo's right rail is the iOS grammar; Android always draws the Galaxy bar.
 const duoOnly = it.skipIf(isAndroid);
 
-duoOnly("draws the one Duo column on first show, never a floating toolbar", async () => {
+duoOnly("tucks the Duo rail on idle and brings it back from the reveal handle", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  const window = { width: 951, height: 669 };
+  const insets = { top: 0, bottom: 34, left: 0, right: 84 };
+  try {
+    await using ui = await openPopover({
+      isPad: false,
+      openDisplay: false,
+      window,
+      insets,
+      metrics: {
+        ...window,
+        hasHinge: true,
+        horizontalSizeClass: "compact",
+        verticalBarEdge: "right",
+        safeArea: insets,
+        reservedRegions: [],
+      },
+    });
+    await showPicture(ui);
+    expect(ui.button("More options")).not.toBeNull();
+    // Idle: the rail leaves, so the Mac picture's right edge is free.
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("More options")).toBeNull();
+    expect(ui.button("Open display options")).toBeNull();
+    // The handle stands at the rail's edge and one press brings it back.
+    const handle = ui.button("Show controls");
+    expect(handle).not.toBeNull();
+    expect(handle!.style.right).toBe("8px");
+    await ui.press("Show controls");
+    expect(ui.button("More options")).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
+duoOnly("keeps the system bar from the first show, never a floating toolbar", async () => {
   const window = { width: 951, height: 669 };
   const insets = { top: 0, bottom: 34, left: 0, right: 84 };
   await using ui = await openPopover({
@@ -4900,15 +5402,17 @@ duoOnly("draws the one Duo column on first show, never a floating toolbar", asyn
   const frame = () => anchoredRect(picture);
   // The column is the one control set from the first frame: full height on
   // the reported edge, never replaced by the bottom floating toolbar.
-  const rail = chromeRect(ui.controls()!);
-  expect(rail).toEqual({ x: 867, y: 0, width: 84, height: window.height });
+  const rail = { x: 867, y: 0, width: 84, height: window.height };
+  expect(ui.controls()).toBeNull();
   expect(ui.container.querySelector('[data-testid="mirror-dock-handle"]')).toBeNull();
-  // The picture takes the rest, never under the column.
+  // Nothing reserves the bar's column: the picture runs under it to the edge
+  // and centres between the safe insets (one inset on both ends, the deeper),
+  // so a Fit picture has the same black band above and below.
   expect(frame()).toEqual({
     x: 0,
-    y: 0,
-    width: window.width - insets.right,
-    height: window.height - insets.bottom,
+    y: insets.bottom,
+    width: window.width,
+    height: window.height - insets.bottom * 2,
   });
   const expectInward = (panel: HTMLElement) => {
     const rect = anchoredRect(panel);
@@ -4920,7 +5424,8 @@ duoOnly("draws the one Duo column on first show, never a floating toolbar", asyn
   await ui.press("Open display options");
   expectInward(ui.card()!);
   await ui.dismissPicker();
-  await ui.press("Gestures and help");
+  await ui.press("More options");
+  await ui.press("Gestures & help");
   expectInward(ui.container.querySelector<HTMLElement>('[data-testid="mirror-help"]')!);
   await ui.press("Close help");
   await ui.press("More options");
@@ -4936,19 +5441,18 @@ duoOnly("draws the one Duo column on first show, never a floating toolbar", asyn
   await ui.dismissPicker();
   expect(picture.dataset.pointerEvents).toBe("auto");
 
-  // The keyboard reserves its space inside the picture; the column stays.
+  // The keyboard reserves its space inside the picture; the bar still floats.
   environment.keyboardReserved = 300;
   await ui.rerender();
-  expect(chromeRect(ui.controls()!).x).toBe(867);
-  expect(frame().width).toBe(window.width - insets.right);
+  expect(frame().width).toBe(window.width);
   expect(frame().height).toBeLessThan(window.height - insets.bottom);
   environment.keyboardReserved = null;
   await ui.rerender();
   expect(frame()).toEqual({
     x: 0,
-    y: 0,
-    width: window.width - insets.right,
-    height: window.height - insets.bottom,
+    y: insets.bottom,
+    width: window.width,
+    height: window.height - insets.bottom * 2,
   });
   expect(captured.viewAttaches).toBe(1);
 });
@@ -4980,11 +5484,9 @@ duoOnly(
         },
       });
       await startSharedControl(ui);
-      const rail = chromeRect(ui.controls()!);
-      // The active rail is the flush right band: these checks are against it.
-      expect(rail.x).toBe(951 - 84);
-      expect(rail.width).toBe(84);
-      // The system capsule lives in the right band: the rail's own column.
+      // The system bar stands in the right safe band: these checks are against it.
+      const rail = { x: 951 - 84, y: 0, width: 84, height: 669 };
+      // The system capsule lives in the same band.
       const capsule = { x: 951 - 84, y: 0, width: 84, height: 214 };
       const keyboardRect = { x: 0, y: 669 - 300, width: 951, height: 300 };
       const check = (name: string, rect: MirrorRect) => {
@@ -5003,46 +5505,6 @@ duoOnly(
     }
   },
 );
-
-duoOnly("951x669 with an 84 pt bar: the Display card stays clear of a relocated rail", async () => {
-  keyboard.visible = true;
-  keyboard.height = 300;
-  try {
-    // An explicit obstruction: the observer reports a full-height occlusion
-    // over the 84 pt band, so the rail really gives the band up and sits in one
-    // 56 pt column left of it. The card is anchored to that rail and must
-    // follow it left, never stay under the band's safe-area edge.
-    await using ui = await openPopover({
-      window: { width: 951, height: 669 },
-      insets: { top: 0, bottom: 34, left: 0, right: 84 },
-      posture: {
-        orientation: "vertical",
-        bent: true,
-        rect: { x: 471, y: 0, width: 8, height: 669 },
-      },
-      metrics: {
-        width: 951,
-        height: 669,
-        hasHinge: true,
-        horizontalSizeClass: "compact",
-        verticalBarEdge: "right",
-        safeArea: { top: 0, bottom: 34, left: 0, right: 84 },
-        reservedRegions: [{ kind: "occlusion", x: 867, y: 0, width: 84, height: 669 }],
-      },
-    });
-    await startSharedControl(ui);
-    const rail = chromeRect(ui.controls()!);
-    // The obstructed band is not the rail: the 140 pt panel reaches the hardware edge.
-    expect(rail.x).toBe(811);
-    expect(rail.x + rail.width).toBe(951);
-    await ui.press("Open display options");
-    const card = anchoredRect(ui.card()!);
-    expect(card.x + card.width, "Display card over the rail").toBeLessThanOrEqual(rail.x);
-  } finally {
-    keyboard.visible = false;
-    keyboard.height = 0;
-  }
-});
 
 it.skipIf(!isAndroid)(
   "lets a flat Galaxy picture extend under the controls until the IME opens",
@@ -5085,7 +5547,7 @@ it("routes audio through More without opening Display and offers no control requ
   );
   await ui.press("More options");
   await ui.press("Mac audio");
-  await ui.press("Phone mic for Codex");
+  await ui.press("Use phone mic on the Mac");
   expect(native.setMirrorAudio.mock.calls).toEqual([
     [owner, "fixture-focus", revision, "sound", true],
     [owner, "fixture-focus", revision, "mic", true],
@@ -5185,6 +5647,8 @@ const ipadPanes = [
     name: "short Stage Manager 700x430",
     window: { width: 700, height: 430 },
     insets: { top: 0, bottom: 8, left: 0, right: 0 },
+    // Too short to read as a tablet by size alone: the traits say regular.
+    regular: true,
     bar: { x: 0, y: 28, width: 700, height: 52 },
     card: { x: 64, y: 88, width: 288, height: 334 },
   },
@@ -5200,7 +5664,22 @@ const ipadPanes = [
 duoOnly.each(ipadPanes)(
   "anchors the Display picker exactly in the iPad pane $name",
   async (pane) => {
-    await using ui = await openPopover({ window: pane.window, insets: pane.insets });
+    await using ui = await openPopover({
+      window: pane.window,
+      insets: pane.insets,
+      ...("regular" in pane
+        ? {
+            metrics: {
+              ...pane.window,
+              horizontalSizeClass: "regular" as const,
+              verticalSizeClass: "regular" as const,
+              verticalBarEdge: "none" as const,
+              safeArea: pane.insets,
+              reservedRegions: [],
+            },
+          }
+        : {}),
+    });
     expect(ui.card()).not.toBeNull();
     const bar = chromeRect(ui.controls()!);
     const card = anchoredRect(ui.card()!);

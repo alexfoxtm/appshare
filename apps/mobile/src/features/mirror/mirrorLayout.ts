@@ -6,6 +6,8 @@
  */
 
 import { MOBILE_MIRROR_DECK } from "../../lib/designTokens";
+import { deriveWindowSizeClass } from "../../lib/window-size-class";
+import { resolvedKeyboardTop } from "./mirrorInsets.ts";
 
 export type MirrorRect = {
   readonly x: number;
@@ -317,8 +319,19 @@ function isHorizontalLaptop(input: MirrorLayoutInput): boolean {
 
 function isBook(input: MirrorLayoutInput): boolean {
   const { hinge } = input;
-  // Book needs a real bent signal; a null iOS crease stays flat.
-  return hinge !== null && hinge.orientation === "vertical" && hinge.bent === true;
+  // An active vertical division is a book fold even when iOS reports no angle
+  // (bent null): the region is only reported while it is in the way. Only a
+  // flat report (false) keeps one picture.
+  return hinge !== null && hinge.orientation === "vertical" && hinge.bent !== false;
+}
+
+/**
+ * The page of a book fold the controls take. It follows the hinge centre against the window
+ * centre, not the safe-area x (a landscape cutout can push that past any threshold) or the
+ * wider usable width. Either side stays off the crease by construction.
+ */
+export function bookControlsSide(hinge: MirrorHinge, windowWidth: number): "left" | "right" {
+  return hinge.rect.x + hinge.rect.width / 2 >= windowWidth / 2 ? "left" : "right";
 }
 
 /**
@@ -331,7 +344,8 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
   const w = input.window.width;
   const h = input.window.height;
   const { top, bottom, left, right } = input.safeArea;
-  const labels = w >= 600;
+  // Labels need medium width, the Android breakpoint, not a device class.
+  const labels = deriveWindowSizeClass({ width: w, height: h }).width !== "compact";
   const maxWidth = clampNonNegative(Math.min(w - 32, 560));
 
   const safeRect: MirrorRect = {
@@ -345,12 +359,7 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
     const hinge = input.hinge as MirrorHinge;
     const creaseLeft = hinge.rect.x - MIRROR_HINGE_CLEARANCE;
     const creaseRight = hinge.rect.x + hinge.rect.width + MIRROR_HINGE_CLEARANCE;
-    // The side follows the hinge centre against the window centre, not the safe-area x (a
-    // landscape cutout can push that past any threshold) or the wider usable width. Either
-    // side stays off the crease by construction; a cutout may leave the picked side
-    // narrower, never crossed.
-    const hingeCentre = hinge.rect.x + hinge.rect.width / 2;
-    const side: "left" | "right" = hingeCentre >= w / 2 ? "left" : "right";
+    const side = bookControlsSide(hinge, w);
     const leftWidth = clampNonNegative(creaseLeft - left);
     const rightWidth = clampNonNegative(w - right - creaseRight);
     const sideWidth = side === "left" ? leftWidth : rightWidth;
@@ -465,7 +474,7 @@ export type MirrorPanelPadding = {
 
 /**
  * The slot an inactive page draws in. The chrome plans the picture around
- * the Duo rail whether or not it shows; with no rail there is nothing to
+ * the vertical side bar whether or not it shows; with no rail there is nothing to
  * keep clear, so the page takes the local safe content instead of leaving
  * the rail's column empty. A drawn rail keeps the planned slot exactly.
  */
@@ -473,7 +482,7 @@ export function deriveInactivePanelSlot(input: {
   readonly slot: MirrorRect;
   readonly window: { readonly width: number };
   readonly safeRight: number;
-  /** The Duo rail when it draws; null when no rail is on screen. */
+  /** The vertical side bar when it draws; null when no rail is on screen. */
   readonly rail: MirrorRect | null;
 }): MirrorRect {
   if (input.rail !== null) return input.slot;
@@ -483,7 +492,7 @@ export function deriveInactivePanelSlot(input: {
 
 /**
  * The inactive panel draws inside the picture slot, which already excludes the top bar, the
- * Duo rail and the reserved bottom band. It still pads the safe edges the slot can reach, the
+ * vertical side bar and the reserved bottom band. It still pads the safe edges the slot can reach, the
  * floating capsule over its foot, the input deck, a rail that crosses it, and the crease it
  * spans, so centred content is never under a control or on a hinge.
  */
@@ -561,6 +570,25 @@ function intersects(a: MirrorRect, b: MirrorRect): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
 
+/**
+ * Whether the Galaxy draws the picture across the whole window with the top bar, the key
+ * strip and the IME floating over it: flat, no input deck, no screen reader. Opening the
+ * keyboard then never shrinks the Mac's screen into a letterboxed box.
+ */
+export function galaxyPictureSpansWindow(input: {
+  readonly platform: "ios" | "android";
+  readonly hinge: MirrorHinge | null;
+  readonly inputDeck?: MirrorRect | null;
+  readonly screenReader?: boolean;
+}): boolean {
+  return (
+    input.platform === "android" &&
+    input.hinge === null &&
+    (input.inputDeck ?? null) === null &&
+    input.screenReader !== true
+  );
+}
+
 /** The smallest card worth opening instead of a zero-height modal. */
 export const MIRROR_POPOVER_MIN = { width: 240, height: 160 } as const;
 
@@ -606,10 +634,11 @@ export function derivePopoverSlot(input: {
   const safeTop = safeArea.top;
   // The card never grows behind the keyboard, so the effective bottom is the
   // higher of the safe area and the keyboard's top edge.
-  const safeBottom = Math.min(
-    size.height - safeArea.bottom,
-    size.height - Math.max(0, input.keyboardHeight ?? 0),
-  );
+  const safeBottom = resolvedKeyboardTop({
+    windowHeight: size.height,
+    safeArea,
+    keyboardHeight: Math.max(0, input.keyboardHeight ?? 0),
+  });
   const deck = input.inputDeck ?? null;
   // The caller's bounds may be stale (an old rail position or the full safe
   // area); the card must always fit the actual IME-safe rect as well.
@@ -788,10 +817,11 @@ export function deriveRailPickerBounds(input: {
   const width = clampNonNegative(right - left);
   const top = clampNonNegative(safe.top);
   // The keyboard covers the bottom inset while it is up, never both.
-  const bottom = Math.min(
-    h - clampNonNegative(safe.bottom),
-    h - clampNonNegative(input.keyboardHeight),
-  );
+  const bottom = resolvedKeyboardTop({
+    windowHeight: h,
+    safeArea: safe,
+    keyboardHeight: clampNonNegative(input.keyboardHeight),
+  });
   const creaseTop = hinge.rect.y - MIRROR_HINGE_CLEARANCE;
   const creaseBottom = hinge.rect.y + hinge.rect.height + MIRROR_HINGE_CLEARANCE;
   const upper: MirrorRect = {

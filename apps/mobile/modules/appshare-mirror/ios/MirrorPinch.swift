@@ -6,6 +6,13 @@ import Foundation
 enum MirrorBaseScale: Equatable {
   case fit
   case fill
+
+  /// The zoom this base never rests under: the cover for Fill, the whole
+  /// picture for Fit. A stroke, a command and a touch that stops an animation
+  /// all read it here, so a Fill drawing can never come back letterboxed.
+  func floor(pane: MirrorGeometry.Size, picture: MirrorGeometry.Size) -> Double {
+    self == .fill ? MirrorGeometry.coverZoom(pane: pane, picture: picture) : MirrorGeometry.minZoom
+  }
 }
 
 /// One two-finger pinch's arithmetic, kept pure so a sample sequence is
@@ -52,9 +59,7 @@ final class MirrorPinchStroke {
     self.fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
     self.ceiling = ceiling
     self.base = base
-    self.floor = base == .fill
-      ? MirrorGeometry.coverZoom(pane: pane, picture: picture)
-      : MirrorGeometry.minZoom
+    self.floor = base.floor(pane: pane, picture: picture)
     zoom = startZoom
     pan = startPan
     lastSpacing = spacing

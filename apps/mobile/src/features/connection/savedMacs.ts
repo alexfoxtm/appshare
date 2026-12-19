@@ -71,6 +71,69 @@ export function filterSavedMacRows(
   });
 }
 
+/** The grid's gutter, shared with the rendered rows. */
+export const SAVED_MACS_GRID_GAP = 20;
+/**
+ * A card narrower than this is not worth a column: its caption and actions
+ * crowd. It is small enough that two cards still fit the split's list pane on
+ * the Duo inner display and on a 1024-class iPad.
+ */
+export const SAVED_MACS_GRID_MIN_CARD_WIDTH = 180;
+/**
+ * Regular width, where the list and the selected Mac's detail share the screen.
+ * Width against height only, never the idiom: a phone in landscape is still
+ * too short for two readable panes, while the Duo inner display and an iPad
+ * in either orientation are not.
+ */
+export const SAVED_MACS_SPLIT_MIN_WIDTH = 700;
+export const SAVED_MACS_SPLIT_MIN_HEIGHT = 500;
+/**
+ * A window this narrow is a phone (or a compact window): its grid keeps one
+ * column, so a card is never squeezed beside another just because the window
+ * itself would fit two.
+ */
+export const SAVED_MACS_COMPACT_MAX_WIDTH = 600;
+
+export function isSavedMacsSplitWidth(input: {
+  readonly width: number;
+  readonly height: number;
+}): boolean {
+  return input.width >= SAVED_MACS_SPLIT_MIN_WIDTH && input.height >= SAVED_MACS_SPLIT_MIN_HEIGHT;
+}
+
+/**
+ * Cards per row: an adaptive even count, never more than the cards can fill,
+ * one for a lone card, and `maxColumns` caps a compact window at one column.
+ */
+export function savedMacsGridColumns(input: {
+  readonly availableWidth: number;
+  readonly cardCount: number;
+  readonly layout: SavedMacsLayout;
+  readonly maxColumns?: number;
+}): number {
+  if (input.layout === "list" || input.cardCount <= 1) return 1;
+  const cap = Math.max(1, input.maxColumns ?? Number.POSITIVE_INFINITY);
+  if (cap < 2) return 1;
+  // Unmeasured: pair them rather than stack them.
+  if (!(input.availableWidth > 0)) return Math.min(2, cap);
+  const fit = Math.floor(
+    (input.availableWidth + SAVED_MACS_GRID_GAP) /
+      (SAVED_MACS_GRID_MIN_CARD_WIDTH + SAVED_MACS_GRID_GAP),
+  );
+  if (fit < 2) return 1;
+  const evenFit = fit - (fit % 2);
+  // An even row of cards, never more columns than there are cards to fill them.
+  const evenCards = input.cardCount - (input.cardCount % 2);
+  return Math.max(1, Math.min(evenFit, evenCards, cap));
+}
+
+/** One card's width in a grid of `columns`, or undefined before the width is known. */
+export function savedMacsCardWidth(availableWidth: number, columns: number): number | undefined {
+  if (!(availableWidth > 0)) return undefined;
+  if (columns <= 1) return Math.floor(availableWidth);
+  return Math.floor((availableWidth - SAVED_MACS_GRID_GAP * (columns - 1)) / columns);
+}
+
 /** One saved row may say Online now only when its own peer ID is in the live
  * set, never a name. No peer, a non-saved row or a cleared set shows nothing. */
 export function isOnlineNow(

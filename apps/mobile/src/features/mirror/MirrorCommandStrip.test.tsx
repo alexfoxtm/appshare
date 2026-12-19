@@ -10,6 +10,15 @@ import { expect, test, vi } from "vite-plus/test";
 
 const clipboardRead = vi.hoisted(() => vi.fn<() => Promise<string>>());
 const appState = vi.hoisted(() => ({ listeners: new Set<(state: string) => void>() }));
+/** The live ScrollView props, so a case can drive its layout and scroll events. */
+const scrollHandlers = vi.hoisted(() => ({
+  props: {} as {
+    onLayout?: (event: unknown) => void;
+    onContentSizeChange?: (width: number) => void;
+    onScroll?: (event: unknown) => void;
+    contentContainerStyle?: { paddingRight?: number };
+  },
+}));
 vi.mock("expo-clipboard", () => ({ getStringAsync: () => clipboardRead() }));
 vi.mock("react-native", () => ({
   AppState: {
@@ -23,16 +32,27 @@ vi.mock("react-native", () => ({
     children,
     accessibilityRole,
     accessibilityLabel,
+    testID,
   }: {
     children?: ReactNode;
     accessibilityRole?: string;
     accessibilityLabel?: string;
+    testID?: string;
   }) => (
-    <div role={accessibilityRole} aria-label={accessibilityLabel}>
+    <div role={accessibilityRole} aria-label={accessibilityLabel} data-testid={testID}>
       {children}
     </div>
   ),
-  ScrollView: ({ children }: { children?: ReactNode }) => <div data-scroll="true">{children}</div>,
+  ScrollView: (props: {
+    children?: ReactNode;
+    onLayout?: (event: unknown) => void;
+    onContentSizeChange?: (width: number) => void;
+    onScroll?: (event: unknown) => void;
+    contentContainerStyle?: { paddingRight?: number };
+  }) => {
+    scrollHandlers.props = props;
+    return <div data-scroll="true">{props.children}</div>;
+  },
   Pressable: ({
     children,
     accessibilityLabel,
@@ -100,6 +120,9 @@ function setup() {
     },
     buttons,
     button,
+    fade(side: "left" | "right") {
+      return container.querySelector(`[data-testid="mirror-key-strip-fade-${side}"]`);
+    },
     letterKey(letter: string) {
       return container.querySelector<HTMLButtonElement>(`button[aria-valuetext="${letter}"]`);
     },
@@ -556,5 +579,47 @@ test("Return, and every key under a screen reader, stay one press", async () => 
   } finally {
     await screen.dispose();
     vi.useRealTimers();
+  }
+});
+
+test("fades only the edge the row can still scroll toward", async () => {
+  const screen = setup();
+  const fade = screen.fade.bind(screen);
+  try {
+    await screen.mount();
+    // The trailing pad keeps the last key whole at the end of the row.
+    expect(scrollHandlers.props.contentContainerStyle?.paddingRight).toBe(18);
+    // Before a measurement nothing claims a key is hidden past an edge.
+    expect(fade("left")).toBeNull();
+    expect(fade("right")).toBeNull();
+    await act(async () => {
+      scrollHandlers.props.onLayout?.({ nativeEvent: { layout: { width: 320 } } });
+      scrollHandlers.props.onContentSizeChange?.(900);
+    });
+    // Content wider than the viewport: only the right edge hides keys, and
+    // its chevron says which way the row continues.
+    expect(fade("left")).toBeNull();
+    expect(fade("right")?.textContent).toBe("›");
+    await act(async () => {
+      scrollHandlers.props.onScroll?.({ nativeEvent: { contentOffset: { x: 120 } } });
+    });
+    // Partway in, both edges continue the row.
+    expect(fade("left")?.textContent).toBe("‹");
+    expect(fade("right")?.textContent).toBe("›");
+    await act(async () => {
+      scrollHandlers.props.onScroll?.({ nativeEvent: { contentOffset: { x: 580 } } });
+    });
+    // At the end only the left edge is left to return to.
+    expect(fade("left")).not.toBeNull();
+    expect(fade("right")).toBeNull();
+    // A row that fits fades neither edge, even from the middle.
+    await act(async () => {
+      scrollHandlers.props.onContentSizeChange?.(200);
+      scrollHandlers.props.onScroll?.({ nativeEvent: { contentOffset: { x: 0 } } });
+    });
+    expect(fade("left")).toBeNull();
+    expect(fade("right")).toBeNull();
+  } finally {
+    await screen.dispose();
   }
 });

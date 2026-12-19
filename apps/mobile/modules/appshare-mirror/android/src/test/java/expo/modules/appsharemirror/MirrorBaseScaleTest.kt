@@ -273,8 +273,8 @@ class MirrorBaseScaleTest {
   @Test
   fun theViewMovesTheBaseOnlyThroughTheSwitchAndNewShares() {
     val view = source(androidView)
-    assertTrue(body(view, "fun fit()").contains("MirrorBaseScale.FIT"))
-    assertTrue(body(view, "fun fill()").contains("MirrorBaseScale.FILL"))
+    assertTrue(body(view, "fun fit(").contains("MirrorBaseScale.FIT"))
+    assertTrue(body(view, "fun fill(").contains("MirrorBaseScale.FILL"))
     assertTrue(
       body(view, "private fun setFirstPicture(").contains("MirrorBaseScale.FILL"),
     )

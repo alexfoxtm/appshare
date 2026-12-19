@@ -148,7 +148,7 @@ private struct MirrorLiveTransportProbe {
       ("quit", "macQuit"), ("sleep", "macSleeping"), ("restarting", "macRestarting"),
       ("busy", "busy"), ("pairingRequired", "pairingRequired"), ("update", "updateRequired"),
       ("removed", "removed"), ("windowClosed", "windowClosed"),
-      ("remoteOff", "refused"), ("internetOff", "refused"), ("futureReason", nil),
+      ("remoteOff", "remoteAccessOff"), ("internetOff", "remoteAccessOff"), ("futureReason", nil),
     ]
     for (reason, closeReason) in reasons {
       let peer = try Peer()

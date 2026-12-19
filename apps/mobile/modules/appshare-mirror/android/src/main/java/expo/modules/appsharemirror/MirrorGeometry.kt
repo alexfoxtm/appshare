@@ -27,8 +27,28 @@ object MirrorGeometry {
    */
   const val PINCH_SETTLE = 1.02
 
+  /** `startAt = "auto"` fills while the cover crops at most a sixth of one axis. */
+  const val AUTO_FILL_COVER = 1.2
+
+  /**
+   * The `startAt = "auto"` limit on a pane taller than the picture. Filling
+   * such a pane crops only the picture's sides: the Mac's menu bar and Dock
+   * stay whole, so the letterbox bands a fit would leave (a near-square inner
+   * screen wastes more than a third of its height on a 16:10 Mac) are worth a
+   * wider crop than [AUTO_FILL_COVER] allows. Beyond this the cut reaches the
+   * middle of the Mac's screen and a fit is the honest start.
+   */
+  const val AUTO_FILL_SIDE_COVER = 2.0
+
   /** Fractions this close to a frame edge are the edge, not the letterbox. */
   const val EDGE_TOLERANCE = 1e-9
+
+  /**
+   * The Duo's re-chosen Fit or Fill threshold (`MIRROR_AUTO_FILL_MAX_COVER` in the JS rule).
+   * The Android view's first frame uses [autoFillCover] instead: [AUTO_FILL_COVER], or
+   * [AUTO_FILL_SIDE_COVER] on a pane taller than the picture.
+   */
+  const val AUTO_FILL_MAX_COVER = 1.12
 
   data class Size(val width: Double, val height: Double) {
     companion object {
@@ -106,6 +126,30 @@ object MirrorGeometry {
     val lo = minOf(a, d)
     if (!isPositiveFinite(lo)) return 1.0
     return maxOf(a, d) / lo
+  }
+
+  /**
+   * Whether filling this pane would crop only the picture's sides: the
+   * pane is taller (or the same shape) than the picture, so the cover is
+   * height-bound and the Mac's menu bar and Dock stay visible.
+   */
+  fun cropsSidesOnly(pane: Size, picture: Size): Boolean =
+    isDrawable(pane, picture) &&
+      pane.width * picture.height <= picture.width * pane.height
+
+  /**
+   * The `startAt = "auto"` cover limit for this shape: the side-crop limit
+   * when filling keeps the picture's whole height, the conservative one when
+   * it would cut into the Mac's menu bar or Dock.
+   */
+  fun autoFillCover(pane: Size, picture: Size): Double =
+    if (cropsSidesOnly(pane, picture)) AUTO_FILL_SIDE_COVER else AUTO_FILL_COVER
+
+  /** Whether a screen share's first frame starts at the cover (`fit`, `cover` or `auto`). */
+  fun startsFilled(startAt: String, pane: Size, picture: Size): Boolean = when (startAt) {
+    "auto" -> isDrawable(pane, picture) && coverZoom(pane, picture) <= autoFillCover(pane, picture)
+    "cover" -> true
+    else -> false
   }
 
   /** Five times the cover (§5.2). Callers read `maxZoom`, never compute it. */

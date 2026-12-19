@@ -29,6 +29,7 @@ import type { AndroidSymbol, SFSymbol } from "expo-symbols";
 import { AsyncResult } from "effect/reactivity";
 
 import { isHomeMirrorAvailable } from "../../../modules/appshare-mirror/src/index.ts";
+import { isMacBusy, useMacBusy } from "../mirror/macBusy";
 import { isSendFilesAvailable } from "../send-files/sendFilesNative";
 import { beginSend } from "../send-files/sendFilesSelection";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -48,7 +49,17 @@ import { DeviceArtwork } from "./DeviceArtwork";
 import { QuickActionGlyph } from "./QuickActionGlyph";
 import { SavedMacActionsMenu, type SavedMacMenuAction } from "./SavedMacActionsMenu";
 import { SetupChecklistSection } from "./SetupChecklistSection";
-import { beginView, deviceFavoriteKey, filterSavedMacRows, isOnlineNow } from "./savedMacs";
+import {
+  beginView,
+  deviceFavoriteKey,
+  filterSavedMacRows,
+  isOnlineNow,
+  isSavedMacsSplitWidth,
+  SAVED_MACS_COMPACT_MAX_WIDTH,
+  SAVED_MACS_GRID_GAP,
+  savedMacsCardWidth,
+  savedMacsGridColumns,
+} from "./savedMacs";
 import type { SavedMacsLayout, SavedMacsPalette, SavedMacsTab } from "./savedMacs";
 import { deriveSetupChecklist } from "./setupChecklist";
 import { readSavedMacs, readSavedMacPeers } from "./savedMacsNative";
@@ -62,9 +73,11 @@ import { useAtomCommand } from "../../state/use-atom-command";
 
 const SWIPE_ACTION_WIDTH = 80;
 const SWIPE_OPEN_THRESHOLD = SWIPE_ACTION_WIDTH / 2;
-const GRID_GAP = 20;
 const NO_FAVORITES: ReadonlySet<string> = new Set();
 const GRID_CARD_BACKGROUND = "#0A0206";
+// The accent the system tab bar uses for the selected tab, so a selected card
+// reads as selected without a second palette.
+const SELECTED_ACCENT = "#4C9AFF";
 
 function paletteFor(dark: boolean): SavedMacsPalette {
   return dark
@@ -176,6 +189,8 @@ function SavedMacActionButton(props: {
   readonly name: QuickActionName;
   readonly tint: string;
   readonly selected?: boolean;
+  /** The Mac is held by another device; the action still retries if pressed. */
+  readonly busy?: boolean;
   readonly token: string;
   readonly onPress: (fromTouch: boolean) => void;
 }) {
@@ -183,12 +198,18 @@ function SavedMacActionButton(props: {
   const press = usePressIntent(props.token, props.onPress);
   const isStar = props.selected !== undefined;
   const size = isStar ? STAR_TARGET : actionTargetSize();
+  const accessibilityState = {
+    ...(isStar ? { selected: props.selected } : {}),
+    ...(props.busy ? { busy: true } : {}),
+  };
   return (
     <Pressable
       accessible
       accessibilityRole="button"
       accessibilityLabel={props.label + " · " + props.spokenLabel}
-      accessibilityState={isStar ? { selected: props.selected } : undefined}
+      accessibilityState={
+        Object.keys(accessibilityState).length > 0 ? accessibilityState : undefined
+      }
       android_ripple={{ color: "rgba(127, 127, 127, 0.24)", borderless: false }}
       focusable
       onBlur={() => setFocused(false)}
@@ -248,6 +269,10 @@ function SavedMacRow(props: {
   readonly maySwipe: () => boolean;
   readonly open: boolean;
   readonly anyOpen: boolean;
+  /** The split's detail shows this row. */
+  readonly selected?: boolean;
+  /** In the split, a press selects the row instead of leaving the list. */
+  readonly onSelect?: () => void;
   readonly palette: SavedMacsPalette;
   readonly favorite: boolean;
   /** Online peers from the last status read; null when cleared. */
@@ -380,6 +405,10 @@ function SavedMacRow(props: {
       props.onDismiss();
       return;
     }
+    if (props.onSelect) {
+      props.onSelect();
+      return;
+    }
     if (!props.canView) return;
     if (props.tab === "windows") props.onViewWindow();
     else props.onViewScreen();
@@ -408,11 +437,14 @@ function SavedMacRow(props: {
   const rowPress = usePressIntent(actionToken("row"), pressRow);
 
   const saved = props.row.state === "saved";
+  const busy = useMacBusy(props.row.macId);
   const onlineNow = isOnlineNow(props.row, props.onlinePeers);
   const status = saved
-    ? onlineNow
-      ? gt`Saved on this device · Online now`
-      : gt`Saved on this device`
+    ? busy
+      ? gt`Saved on this device · In use`
+      : onlineNow
+        ? gt`Saved on this device · Online now`
+        : gt`Saved on this device`
     : props.row.source === "network"
       ? gt`Pair again to view.`
       : gt`Forget the old pairing on this device before pairing again.`;
@@ -421,7 +453,11 @@ function SavedMacRow(props: {
   const unavailableNotice =
     saved && props.viewable === false ? gt`Viewing is unavailable in this build.` : null;
   const rowEnabled = props.canView || props.anyOpen;
-  const primaryAction = props.tab === "windows" ? gt`Choose a window` : gt`Start screen mirror`;
+  const primaryAction = busy
+    ? gt`In use`
+    : props.tab === "windows"
+      ? gt`Choose a window`
+      : gt`Start screen mirror`;
   const accessibleName = [
     props.canView ? primaryAction + " · " + spokenLabel : spokenLabel,
     networkNotice,
@@ -443,7 +479,10 @@ function SavedMacRow(props: {
     accessibilityLabel: accessibleName,
     accessibilityValue: { text: status },
     accessibilityRole: props.canView ? "button" : "text",
-    accessibilityState: { disabled: !rowEnabled && !props.canRemove && !props.showActions },
+    accessibilityState: {
+      busy,
+      disabled: !rowEnabled && !props.canRemove && !props.showActions,
+    },
     onAccessibilityAction: (event) => {
       if (props.canSendFiles && props.canView && event.nativeEvent.actionName === "send-files")
         props.onSendFiles(props.row);
@@ -472,14 +511,17 @@ function SavedMacRow(props: {
     <SavedMacActionButton
       variant={props.variant}
       token={actionToken(props.tab === "windows" ? "display-screen" : "display-window")}
-      label={props.tab === "windows" ? gt`Mirror whole screen` : gt`Choose a window`}
+      label={
+        busy ? gt`In use` : props.tab === "windows" ? gt`Mirror whole screen` : gt`Choose a window`
+      }
       spokenLabel={spokenLabel}
+      busy={busy}
       name={
         props.tab === "windows"
           ? { ios: "desktopcomputer", android: "desktop_windows" }
           : { ios: "macwindow", android: "window" }
       }
-      tint={actionTint}
+      tint={busy ? props.palette.muted : actionTint}
       onPress={guarded(props.tab === "windows" ? props.onViewScreen : props.onViewWindow)}
     />
   ) : null;
@@ -575,7 +617,11 @@ function SavedMacRow(props: {
       <View
         ref={props.rowRef}
         style={[
-          { position: "relative", backgroundColor: props.palette.background },
+          {
+            position: "relative",
+            backgroundColor: props.palette.background,
+            ...(props.selected ? { borderLeftWidth: 4, borderLeftColor: SELECTED_ACCENT } : null),
+          },
           props.separated ? { borderTopWidth: 1, borderTopColor: props.palette.hairline } : null,
         ]}
       >
@@ -699,8 +745,8 @@ function SavedMacRow(props: {
         minHeight: props.cardWidth ? Math.round((props.cardWidth * 2) / 3) : 180,
         borderRadius: 12,
         overflow: "hidden",
-        borderWidth: 1,
-        borderColor: props.palette.hairline,
+        borderWidth: props.selected ? 2 : 1,
+        borderColor: props.selected ? SELECTED_ACCENT : props.palette.hairline,
         backgroundColor: GRID_CARD_BACKGROUND,
       }}
     >
@@ -879,6 +925,142 @@ function SavedMacsFilteredEmpty(props: {
   );
 }
 
+/**
+ * The split's detail column: the selected Mac, then every way into it. The
+ * screen and the windows are both offered so the column answers either press.
+ */
+function SavedMacDetail(props: {
+  readonly row: Row;
+  readonly label: string;
+  readonly ordinal: string | null;
+  readonly tab: SavedMacsTab;
+  readonly favorite: boolean;
+  readonly onlinePeers: ReadonlySet<string> | null;
+  readonly canView: boolean;
+  readonly canRemove: boolean;
+  readonly canSendFiles: boolean;
+  readonly viewable: boolean | null;
+  readonly palette: SavedMacsPalette;
+  readonly onViewScreen: () => void;
+  readonly onViewWindow: () => void;
+  readonly onOpenTerminal: () => void;
+  readonly onSendFiles: () => void;
+  readonly onToggleFavorite?: () => void;
+  readonly onForget: () => void;
+}) {
+  const gt = useGT();
+  const saved = props.row.state === "saved";
+  const status = saved
+    ? isOnlineNow(props.row, props.onlinePeers)
+      ? gt`Saved on this device · Online now`
+      : gt`Saved on this device`
+    : props.row.source === "network"
+      ? gt`Pair again to view.`
+      : gt`Forget the old pairing on this device before pairing again.`;
+  const networkNotice =
+    props.row.source === "network" ? gt`Manage this Mac in AppShare Network.` : null;
+  const unavailableNotice =
+    saved && props.viewable === false ? gt`Viewing is unavailable in this build.` : null;
+  const canTerminal = props.canView && props.row.source !== "legacy";
+  return (
+    <View
+      style={{
+        gap: 14,
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: props.palette.hairline,
+        backgroundColor: props.palette.background,
+        padding: 16,
+      }}
+    >
+      <DeviceArtwork
+        style={{ width: "100%", aspectRatio: 3 / 2, borderRadius: 10, overflow: "hidden" }}
+      />
+      <View style={{ gap: 3 }}>
+        <Text
+          numberOfLines={2}
+          style={{ fontSize: 20, fontWeight: "700", color: props.palette.foreground }}
+        >
+          {props.ordinal ? `${props.label} · ${props.ordinal}` : props.label}
+        </Text>
+        <Text style={{ fontSize: 14, color: props.palette.muted }}>{status}</Text>
+        {networkNotice ? (
+          <Text style={{ fontSize: 14, color: props.palette.muted }}>{networkNotice}</Text>
+        ) : null}
+        {unavailableNotice ? (
+          <Text style={{ fontSize: 14, color: props.palette.muted }}>{unavailableNotice}</Text>
+        ) : null}
+      </View>
+      {props.canView ? (
+        <View style={{ gap: 8 }}>
+          <Text
+            accessibilityRole="header"
+            style={{
+              fontSize: 13,
+              fontWeight: "700",
+              textTransform: "uppercase",
+              color: props.palette.muted,
+            }}
+          >
+            {gt`Windows`}
+          </Text>
+          <Button
+            fullWidth
+            icon={props.tab === "windows" ? "macwindow" : "desktopcomputer"}
+            label={props.tab === "windows" ? gt`Choose a window` : gt`Start screen mirror`}
+            onPress={props.tab === "windows" ? props.onViewWindow : props.onViewScreen}
+          />
+          <Button
+            fullWidth
+            tone="secondary"
+            icon={props.tab === "windows" ? "desktopcomputer" : "macwindow"}
+            label={props.tab === "windows" ? gt`Mirror whole screen` : gt`Choose a window`}
+            onPress={props.tab === "windows" ? props.onViewScreen : props.onViewWindow}
+          />
+        </View>
+      ) : null}
+      <View style={{ gap: 8 }}>
+        {canTerminal ? (
+          <Button
+            fullWidth
+            tone="secondary"
+            icon="terminal"
+            label={gt`Open Terminal`}
+            onPress={props.onOpenTerminal}
+          />
+        ) : null}
+        {props.canView && props.canSendFiles ? (
+          <Button
+            fullWidth
+            tone="secondary"
+            icon="square.and.arrow.up"
+            label={gt`Send files…`}
+            onPress={props.onSendFiles}
+          />
+        ) : null}
+        {saved && props.onToggleFavorite ? (
+          <Button
+            fullWidth
+            tone="secondary"
+            icon={props.favorite ? "star.fill" : "star"}
+            label={props.favorite ? gt`Remove from Favorites` : gt`Add to Favorites`}
+            onPress={props.onToggleFavorite}
+          />
+        ) : null}
+        {props.canRemove ? (
+          <Button
+            fullWidth
+            tone="danger"
+            icon="trash"
+            label={gt`Forget`}
+            onPress={props.onForget}
+          />
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
 function SavedMacsContent(props: {
   readonly rows: readonly Row[];
   readonly filtered: readonly Row[];
@@ -907,19 +1089,32 @@ function SavedMacsContent(props: {
   const gt = useGT();
   const { themeAppearance } = useAppearancePreferences();
   const palette = paletteFor(themeAppearance === "dark");
-  const { fontScale } = useWindowDimensions();
+  const { fontScale, width: windowWidth, height: windowHeight } = useWindowDimensions();
   // At accessibility sizes the text slot is the scarce space: the artwork is
   // decorative, so it goes first and the name, status and ordinal keep room.
   const dense = fontScale >= 1.5;
   const [measuredWidth, setMeasuredWidth] = useState(0);
-  const columns =
-    props.layout === "list" ? 1 : measuredWidth >= 1090 ? 3 : measuredWidth >= 520 ? 2 : 1;
-  const cardWidth =
-    measuredWidth > 0
-      ? columns === 1
-        ? measuredWidth
-        : Math.floor((measuredWidth - GRID_GAP * (columns - 1)) / columns)
-      : undefined;
+  const columns = savedMacsGridColumns({
+    availableWidth: measuredWidth,
+    cardCount: props.filtered.length,
+    layout: props.layout,
+    maxColumns: windowWidth < SAVED_MACS_COMPACT_MAX_WIDTH ? 1 : undefined,
+  });
+  const cardWidth = savedMacsCardWidth(measuredWidth, columns);
+  // Regular width keeps the Mac list and the selected Mac's detail side by
+  // side, the way the system split does; a phone stays one column.
+  const split = isSavedMacsSplitWidth({ width: windowWidth, height: windowHeight });
+  // A selection belongs to the presentation it was made in: a tab, search or
+  // layout change drops it instead of letting the detail outlive its row.
+  const [selection, setSelection] = useState<{
+    readonly presentation: object;
+    readonly key: string;
+  } | null>(null);
+  const selectedKey = selection?.presentation === props.presentation ? selection.key : null;
+  const selectedRow =
+    split && selectedKey !== null
+      ? (props.filtered.find((row) => rowKey(row) === selectedKey) ?? null)
+      : null;
 
   const rowNodesRef = useRef(new Map<string, ComponentRef<typeof View> | null>());
   const emptyMessageRef = useRef<ComponentRef<typeof View> | null>(null);
@@ -1012,7 +1207,11 @@ function SavedMacsContent(props: {
     if (canView) {
       actions.push({
         id: "primary",
-        label: props.tab === "windows" ? gt`Choose a window` : gt`Start screen mirror`,
+        label: isMacBusy(row.macId)
+          ? gt`In use`
+          : props.tab === "windows"
+            ? gt`Choose a window`
+            : gt`Start screen mirror`,
         run: () => (props.tab === "windows" ? props.onViewWindow(row) : props.onViewScreen(row)),
       });
       // The alternate display action is the row's other visible button, so it
@@ -1082,6 +1281,15 @@ function SavedMacsContent(props: {
         reduceMotion={props.reduceMotion}
         open={props.openKey === key}
         anyOpen={props.openKey !== null}
+        selected={split && selectedKey === key}
+        onSelect={
+          split
+            ? () => {
+                if (!props.eligible(row)) return;
+                setSelection({ presentation: props.presentation, key });
+              }
+            : undefined
+        }
         palette={palette}
         favorite={props.favorites.has(deviceFavoriteKey(row))}
         onlinePeers={props.onlinePeers}
@@ -1111,31 +1319,90 @@ function SavedMacsContent(props: {
   // oxlint-disable-next-line react/refs -- the menu actions run on press; the row-node ref is read then, not here
   const actionItems = actionRow ? actionsFor(actionRow, fullLabelOf(actionRow)) : [];
 
+  const collection =
+    props.filtered.length === 0 ? (
+      <SavedMacsFilteredEmpty
+        tab={props.tab}
+        query={props.query}
+        onClearQuery={props.onClearQuery}
+        messageRef={(node) => {
+          emptyMessageRef.current = node;
+        }}
+      />
+    ) : props.layout === "list" ? (
+      <View
+        onLayout={(event: LayoutChangeEvent) => setMeasuredWidth(event.nativeEvent.layout.width)}
+        style={{ overflow: "hidden", backgroundColor: palette.background }}
+      >
+        {renderedRows}
+      </View>
+    ) : (
+      <View
+        onLayout={(event: LayoutChangeEvent) => setMeasuredWidth(event.nativeEvent.layout.width)}
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          gap: SAVED_MACS_GRID_GAP,
+          marginHorizontal: 6,
+        }}
+      >
+        {renderedRows}
+      </View>
+    );
+
+  const detail = selectedRow ? (
+    <SavedMacDetail
+      row={selectedRow}
+      label={labels.get(selectedRow.macId)?.name ?? selectedRow.name}
+      ordinal={labels.get(selectedRow.macId)?.ordinal ?? null}
+      tab={props.tab}
+      favorite={props.favorites.has(deviceFavoriteKey(selectedRow))}
+      onlinePeers={props.onlinePeers}
+      canView={props.viewable === true && selectedRow.state === "saved"}
+      canRemove={selectedRow.source !== "network"}
+      canSendFiles={props.canSendFiles}
+      viewable={props.viewable}
+      palette={palette}
+      onViewScreen={() => props.onViewScreen(selectedRow)}
+      onViewWindow={() => props.onViewWindow(selectedRow)}
+      onOpenTerminal={() => props.onOpenTerminal(selectedRow)}
+      onSendFiles={() => props.onSendFiles(selectedRow)}
+      onToggleFavorite={props.onToggleFavorite ? () => toggleFavorite(selectedRow) : undefined}
+      onForget={() => props.onForget(selectedRow, fullLabelOf(selectedRow), true)}
+    />
+  ) : (
+    <View
+      style={{
+        borderRadius: 14,
+        borderWidth: 1,
+        borderStyle: "dashed",
+        borderColor: palette.hairline,
+        padding: 16,
+      }}
+    >
+      <Text style={{ fontSize: 14, color: palette.muted }}>
+        {props.tab === "windows"
+          ? gt`Select a Mac to choose one of its windows.`
+          : gt`Select a Mac to see its details.`}
+      </Text>
+    </View>
+  );
+
   return (
     <View style={{ gap: 12 }}>
-      {props.filtered.length === 0 ? (
-        <SavedMacsFilteredEmpty
-          tab={props.tab}
-          query={props.query}
-          onClearQuery={props.onClearQuery}
-          messageRef={(node) => {
-            emptyMessageRef.current = node;
-          }}
-        />
-      ) : props.layout === "list" ? (
+      {split ? (
         <View
-          onLayout={(event: LayoutChangeEvent) => setMeasuredWidth(event.nativeEvent.layout.width)}
-          style={{ overflow: "hidden", backgroundColor: palette.background }}
+          style={{
+            flexDirection: "row",
+            gap: SAVED_MACS_GRID_GAP,
+            alignItems: "flex-start",
+          }}
         >
-          {renderedRows}
+          <View style={{ flex: 1, minWidth: 0 }}>{collection}</View>
+          <View style={{ flex: 1, minWidth: 0 }}>{detail}</View>
         </View>
       ) : (
-        <View
-          onLayout={(event: LayoutChangeEvent) => setMeasuredWidth(event.nativeEvent.layout.width)}
-          style={{ flexDirection: "row", flexWrap: "wrap", gap: GRID_GAP, marginHorizontal: 6 }}
-        >
-          {renderedRows}
-        </View>
+        collection
       )}
       {actionRow ? (
         <SavedMacActionsMenu
@@ -1438,10 +1705,10 @@ export function SavedMacMirrorSection({
         setOpenKey(null);
         const request = generation.current;
         const result = await home.forgetHomeMac(row.macId, row.revision);
-        // A confirmed removal forgets the Mac's remembered display and quality
-        // even if a blur retires this prompt mid-await; only `forgotten` clears
-        // them, and the write goes through the reactive preferences command so
-        // the Mirror screen sees it. A save failure surfaces in the notice.
+        // A confirmed removal forgets the Mac's remembered display, quality and
+        // Fit/Fill even if a blur retires this prompt mid-await; only `forgotten`
+        // clears them, through the reactive preferences command the Mirror
+        // screen reads. A save failure surfaces in the notice.
         let memoryLingered = false;
         if (shouldForgetMirrorDisplayOnRemoval(result.status)) {
           try {
@@ -1464,7 +1731,7 @@ export function SavedMacMirrorSection({
         if (!active()) return;
         report(
           memoryLingered
-            ? gt`Forgotten on this device, but its saved display or quality picks may linger.`
+            ? gt`Forgotten on this device, but its saved display, quality or Fit/Fill picks may linger.`
             : result.status === "forgotten"
               ? gt`Forgotten on this device.`
               : result.status === "stale"

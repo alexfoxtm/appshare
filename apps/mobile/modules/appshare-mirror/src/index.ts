@@ -669,8 +669,8 @@ export function beginMirrorTextSelection(): Promise<boolean> {
 export type AppShareMirrorViewProps = ViewProps & {
   ref?: Ref<AppShareMirrorViewHandle>;
   /**
-   * Where a screen share starts. Default `'fit'`. A window share always
-   * starts at fit and ignores `'cover'`; the native side holds that rule.
+   * Where a screen share starts. Default `'fit'`; `'auto'` picks fit or cover from the shapes.
+   * A window share always starts at fit; the native side holds that rule.
    * Read once, when a share's first frame is drawn.
    */
   startAt?: StartAt;
@@ -693,6 +693,14 @@ export type AppShareMirrorViewProps = ViewProps & {
   onTextSelectionChange?: (event: NativeSyntheticEvent<{ selecting: boolean }>) => void;
   /** First frame drawn; `nativeEvent: { picture: Size }`. */
   onPictureReady?: (event: NativeSyntheticEvent<{ picture: Size }>) => void;
+  /**
+   * Android only: a file drop's outcome. `token` names the files staged on the
+   * native side; `failed` means the drag carried files but none could be
+   * opened, so the Mirror has nothing to hand to a send run.
+   */
+  onDropFiles?: (
+    event: NativeSyntheticEvent<{ readonly token: string } | { readonly failed: true }>,
+  ) => void;
 };
 
 /**

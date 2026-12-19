@@ -48,6 +48,18 @@ vi.mock("react-native", () => ({
   ),
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ActivityIndicator: () => null,
+  Switch: (props: {
+    value?: boolean;
+    onValueChange?: (value: boolean) => void;
+    accessibilityLabel?: string;
+  }) => (
+    <button
+      role="switch"
+      aria-checked={props.value}
+      aria-label={props.accessibilityLabel}
+      onClick={() => props.onValueChange?.(!props.value)}
+    />
+  ),
   useWindowDimensions: () => ({ width: 400, height: 800, fontScale: 1, scale: 2 }),
   Animated: { createAnimatedComponent: <T,>(component: T) => component },
   Pressable: ({
@@ -177,6 +189,7 @@ function fullProps(
     input: { mode: "touchpad", enabled: true, onChange: vi.fn() },
     scaling: {
       mode: "fit",
+      scale: 1,
       fitLabel: "Fit screen",
       fillDisabled: false,
       enabled: true,
@@ -252,7 +265,7 @@ function setup() {
     },
     /** The header's labeled Close, for readers who cannot perform the gesture. */
     async close() {
-      await act(async () => this.row("Close")!.click());
+      await act(async () => this.row("Done")!.click());
       await render(last);
     },
     rows() {
@@ -301,12 +314,25 @@ function setup() {
   };
 }
 
+it("shows the settled zoom level under Scaling and drops it at fit", async () => {
+  const ui = setup();
+  try {
+    await ui.render({ scaling: { ...fullProps().scaling, scale: 1.5 } });
+    expect(ui.text()).toContain("1.5×");
+    await ui.render({ scaling: { ...fullProps().scaling, scale: 1 } });
+    expect(ui.text()).not.toContain("1.0×");
+    expect(ui.text()).not.toContain("×");
+  } finally {
+    await ui.dispose();
+  }
+});
+
 it("draws every root row once, with Input, Scaling and Frame rate set in place", async () => {
   const ui = setup();
   try {
     await ui.render();
     expect(ui.labels()).toEqual([
-      "Close",
+      "Done",
       "Spaces",
       "Keys",
       "Select text",
@@ -449,7 +475,7 @@ it("switches inline choices in one press and ignores the current pick", async ()
   }
 });
 
-it("disables an inline choice that cannot act and says why for frame rate", async () => {
+it("disables an inline choice that cannot act and hides the device frame rate", async () => {
   const ui = setup();
   const onInput = vi.fn();
   const onRate = vi.fn();
@@ -463,9 +489,10 @@ it("disables an inline choice that cannot act and says why for frame rate", asyn
     expect(trackpad.getAttribute("aria-disabled")).toBe("true");
     trackpad.click();
     expect(onInput).not.toHaveBeenCalled();
-    ui.choice("Frame rate")!.segment("Auto").click();
+    // A window share cannot use the device cap: no dead chips, no reason line.
+    expect(ui.choice("Frame rate")).toBeNull();
+    expect(ui.text()).not.toContain("Screen shares only.");
     expect(onRate).not.toHaveBeenCalled();
-    expect(ui.text()).toContain("Screen shares only.");
   } finally {
     await ui.dispose();
   }
@@ -520,7 +547,7 @@ it("keeps screen preferences separate from one Mac change per Quality pick", asy
   }
 });
 
-it("draws one Frame rate while a window share cannot use the device's", async () => {
+it("hides the device Frame rate while a window share cannot use it", async () => {
   const ui = setup();
   const onRate = vi.fn();
   const quality = {
@@ -542,13 +569,23 @@ it("draws one Frame rate while a window share cannot use the device's", async ()
     expect(ui.row("Auto. The Mac's now: 60 fps")).not.toBeNull();
     await ui.press("Back");
 
-    // A Mac without the field rows leaves the disabled device row and reason.
+    // Even without the Mac's field rows the dead device chips stay hidden.
     await ui.render({
       frameRate: { value: 30, disabled: true, onChange: onRate },
       quality: { ...quality, fields: false },
     });
-    expect(ui.choice("Frame rate")).not.toBeNull();
-    expect(ui.text()).toContain("Screen shares only.");
+    expect(ui.choice("Frame rate")).toBeNull();
+    expect(ui.text()).not.toContain("Screen shares only.");
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("a window share says Direct Touch is its input", async () => {
+  const ui = setup();
+  try {
+    await ui.render({ windowShare: true });
+    expect(ui.text()).toContain("Window shares use Direct Touch.");
   } finally {
     await ui.dispose();
   }
@@ -559,7 +596,7 @@ it("drills into a submenu in place and Back pops exactly one level", async () =>
   try {
     await ui.render();
     await ui.press("Spaces");
-    expect(ui.labels()).toEqual(["Back", "Close"]);
+    expect(ui.labels()).toEqual(["Back", "Done"]);
     expect(ui.text()).toContain("Space rows");
     expect(ui.choice("Scaling")).toBeNull();
     expect(ui.choice("Input")).toBeNull();
@@ -605,6 +642,7 @@ it("disables a row that cannot act and ignores its press", async () => {
     await ui.render({
       scaling: {
         mode: "fit",
+        scale: 1,
         fitLabel: "Fit window",
         fillDisabled: true,
         enabled: true,
@@ -622,8 +660,8 @@ it("disables a row that cannot act and ignores its press", async () => {
     fill.click();
     expect(onSelect).not.toHaveBeenCalled();
     expect(ui.row("Reset zoom")).toBeNull();
-    expect(ui.row("Keys")!.disabled).toBe(true);
-    expect(ui.row("Keys")!.getAttribute("aria-valuetext")).toBe("Unavailable");
+    // No key control: the row is absent, never a dead leading "Unavailable".
+    expect(ui.row("Keys")).toBeNull();
   } finally {
     await ui.dispose();
   }
@@ -678,7 +716,7 @@ it("draws no row twice on any page and no entry to an empty page", async () => {
       split: null,
       help: null,
     });
-    expect(ui.labels()).toEqual(["Close", "Reset zoom"]);
+    expect(ui.labels()).toEqual(["Done", "Reset zoom"]);
     expect(ui.choice("Scaling")).not.toBeNull();
     expect(ui.choice("Input")).toBeNull();
     expect(ui.choice("Frame rate")).toBeNull();
@@ -697,6 +735,68 @@ it("draws no row twice on any page and no entry to an empty page", async () => {
     });
     expect(ui.row("Quality")).toBeNull();
     expect(ui.choice("Frame rate")!.picked).toEqual(["30 fps"]);
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("labels a Fill crop and offers Match beside Fit and Fill", async () => {
+  const ui = setup();
+  const onMatch = vi.fn();
+  try {
+    await ui.render({
+      scaling: {
+        ...fullProps().scaling,
+        mode: "fill",
+        scale: 1.25,
+        crop: { scale: 1.25, edges: ["left", "right"], dragPans: true },
+      },
+      match: { onPress: onMatch },
+    });
+    // The exact factor survives: 1.25 is never rounded to 1.3.
+    expect(ui.text()).toContain("Cropped 1.25× · left and right edges hidden. Drag to pan.");
+    const match = ui.row("Use the whole screen")!;
+    expect(match.getAttribute("aria-valuetext")).toBe("Match this device");
+    await act(async () => match.click());
+    expect(onMatch).toHaveBeenCalledOnce();
+    // Trackpad (or Android) keeps the crop sentence but promises no drag.
+    await ui.render({
+      scaling: {
+        ...fullProps().scaling,
+        mode: "fill",
+        scale: 1.25,
+        crop: { scale: 1.25, edges: ["left", "right"], dragPans: false },
+      },
+    });
+    expect(ui.text()).toContain("Cropped 1.25× · left and right edges hidden.");
+    expect(ui.text()).not.toContain("Drag to pan.");
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("hides a row the Mac cannot use and keeps Gather a plain switch", async () => {
+  const ui = setup();
+  const onGather = vi.fn();
+  try {
+    await ui.render({
+      audio: {
+        state: { revision: "audio-1", sound: "on", mic: "unavailable" },
+        onChange: vi.fn(),
+      },
+      gatherOnMatch: { value: false, onChange: onGather },
+    });
+    // No greyed dead end: the unusable microphone row is gone.
+    expect(ui.row("Use phone mic on the Mac")).toBeNull();
+    expect(ui.row("Mac audio")).not.toBeNull();
+    const gather = ui.container.querySelector<HTMLElement>(
+      '[role="switch"][aria-label="Gather windows on Match"]',
+    )!;
+    expect(gather.getAttribute("aria-checked")).toBe("false");
+    // The switch is the control: no selected-row fill, no checkmark.
+    expect(ui.checkmarked()).not.toContain("Gather windows on Match");
+    await act(async () => gather.click());
+    expect(onGather).toHaveBeenCalledWith(true);
   } finally {
     await ui.dispose();
   }

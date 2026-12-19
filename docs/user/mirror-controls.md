@@ -1,6 +1,10 @@
 # Mirror controls
 
-Watch the Mac's shared screen from your phone. The controls live in reserved bands around the picture — never on top of it — so the Mac's screen stays fully visible inside its frame.
+Watch the Mac's shared screen from your phone. The controls sit around the picture — in reserved bands on iPhone and iPad, and floating over it on the Galaxy, where the picture takes the whole window so the Mac's screen is never shrunk into a box.
+
+When the controls sit in the top bar, they tuck away after a few seconds without use and the picture takes the whole screen. A round handle at the top-left brings them back; it stays put so the interface is never out of reach. The side bar on a folding iPhone tucks away the same way, and the handle at its top corner brings it back.
+
+When a share starts, the picture fills the frame if that crops only a sliver of the Mac's screen, and fits it whole otherwise. On the Galaxy's inner screen a fill that cuts only the Mac's sides is preferred, so a near-square screen never sits in black bands top and bottom; on the cover screen, where a fill would lose most of the width, the picture fits. On the Galaxy, folding or unfolding keeps the session connected and keeps your Fit or Fill, applied to the new screen, along with the input mode and an open keyboard; on iPhone and iPad, folding or resizing the window enough to change its layout makes the choice again for the new frame.
 
 ## Top bar
 
@@ -21,9 +25,9 @@ One anchored panel, never a centered dialog. Every row shows its current value; 
 - **Keys** — turn the key strip on or off.
 - **Gestures & help** — open the gesture cheat sheet.
 - **Input** — **Trackpad** (slide to move the Mac pointer, tap to click) or **Direct Touch** (tap where you point).
-- **Mac audio** / **Phone mic for Codex** — where offered, turn the Mac's audio into your phone or your phone's mic into a Codex input.
+- **Mac audio** / **Use phone mic on the Mac** — where offered, turn the Mac's audio into your phone or your phone's mic into the Mac's audio input.
 - **Gather windows on Match** — pull the Mac's windows onto the display you're watching.
-- **Scaling** — **Fit** the whole picture inside its frame, **Fill screen**, or **Reset zoom**.
+- **Scaling** — **Fit** the whole picture inside its frame, **Fill screen**, or **Reset zoom**; the current zoom level is shown here.
 - **Split at fold** — on a folding phone bent like a laptop, split the layout at the crease or keep everything on one half.
 - **Quality**, **Frame rate**, **Resolution** — how sharp and how smooth the picture is. Frame rate is for screen shares; Auto lets the Mac decide.
 
@@ -32,13 +36,17 @@ One anchored panel, never a centered dialog. Every row shows its current value; 
 - The **keyboard** button sits in the bottom-right corner: show or hide the keyboard. On very short landscape screens it moves up into the top bar.
 - The **clipboard** button sits in the bottom-left corner whenever clipboard send is available. If the corner is empty, the Mac side doesn't offer it — there is never a dead button.
 
-## Duo rail
+## Side bar on a folding iPhone
 
-On a folding iPhone opened like a book, the controls move into a slim rail along one edge instead of a top bar: Disconnect, the display, input mode, help, more options and the keyboard. Drag the handle (or tap it) to dock the rail at the right edge or along the bottom.
+On a folding iPhone where the system puts its bars on the side, the controls live in that system bar instead of a top bar, and the picture takes the rest of the screen. **×** (Disconnect) sits at the top; below it come the **display**, the **keyboard**, the **input mode** toggle, the **microphone** where offered, **?** and **⋯**. When the bar runs short, the system moves the items that don't fit, help first, into its own overflow at the bottom. There are no corner buttons here: the keyboard lives in the bar. After a few seconds without use the bar tucks away too; the round handle at its top corner brings it back.
+
+## Status notices
+
+A control notice, such as **Another device is using this Mac**, is a compact banner at the top of the stream, inside the safe area. After a few seconds it settles into a small status chip against the bar, so it stops covering the picture. It never reaches the bottom third of the stream.
 
 ## Key strip
 
-**Keys** in the overflow menu adds a scrollable key row that docks above the keyboard: modifiers (Cmd, Ctrl, Option, Shift), Esc, Tab, arrows, Return, Home/End, Page Up/Down and Forward Delete. A latched modifier applies to the next key only. The strip's hide button stays pinned at the right, and it only appears when there is room for it.
+**Keys** in the overflow menu adds a scrollable key row that docks above the keyboard: modifiers (Cmd, Ctrl, Option, Shift), Esc, Tab, arrows, Return, Home/End, Page Up/Down and Forward Delete. A latched modifier applies to the next key only. The strip's hide button stays pinned at the right, outside the scrolling row, and it only appears when there is room for it. A fade with a chevron marks the edge the row continues past, and trailing padding keeps the last key whole.
 
 ## Gestures
 

@@ -159,8 +159,8 @@ enum WireFrame {
 struct PairRequest: Codable, Sendable {
     /// 1. A host answers any other generation `closed`, with no try counted.
     var v: Int
-    /// "qr" only in this module. Typed-code methods ("code", PAKE) are not
-    /// offered: six digits are too few to be a key.
+    /// "qr" for a scanned link, "code" for the typed 6 digits (PairingPAKE):
+    /// six digits are too few to be a key, so the code path never HMACs them.
     var method: String
     /// base64url(proof_D).
     var proof: String
@@ -172,14 +172,18 @@ struct PairRequest: Codable, Sendable {
     /// person to accept them. A Mac that knows the field then holds kind 20
     /// until both people accept the same digits (`PairResult.compared`).
     var compare: Bool?
+    /// "code" only: base64url(Ya), the device's first PAKE message. The six
+    /// digits never become a key a transcript can be ground against.
+    var pake: String?
 
     init(v: Int = PairingWire.wireVersion, method: String, proof: String,
-         name: String, model: String?, compare: Bool? = nil) {
+         name: String, model: String?, compare: Bool? = nil, pake: String? = nil) {
         self.v = v; self.method = method; self.proof = proof
-        self.name = name; self.model = model; self.compare = compare
+        self.name = name; self.model = model; self.compare = compare; self.pake = pake
     }
 
     static let qr = "qr"
+    static let code = "code"
 }
 
 /// Kind 19's second frame, only after one sent with `compare`: this device's
@@ -189,9 +193,12 @@ struct PairRequest: Codable, Sendable {
 struct PairCompareAnswer: Codable, Sendable, Equatable {
     var v: Int
     var accepted: Bool
+    /// "code" only: base64url(proof_D), the device's PAKE confirmation,
+    /// sent with Codes Match. Absent for the QR.
+    var proof: String?
 
-    init(v: Int = PairingWire.wireVersion, accepted: Bool) {
-        self.v = v; self.accepted = accepted
+    init(v: Int = PairingWire.wireVersion, accepted: Bool, proof: String? = nil) {
+        self.v = v; self.accepted = accepted; self.proof = proof
     }
 }
 
@@ -219,16 +226,24 @@ struct PairResult: Codable, Sendable {
     /// device's both accepted the comparison's six digits. Only then does the
     /// Mac trust the device's key.
     var compared: Bool?
+    /// With reason "pake": base64url(Yb), the Mac's PAKE message.
+    var pake: String?
+    /// With "code": the wrong proofs the window still takes.
+    var triesLeft: Int?
+    /// Not ok: the Mac's own words for a reason this device does not know.
+    var message: String?
 
     init(ok: Bool, proof: String? = nil, macID: String? = nil, name: String? = nil,
          recognitionKey: String? = nil, reason: String? = nil, compared: Bool? = nil,
-         retryAfter: Double? = nil) {
+         retryAfter: Double? = nil, pake: String? = nil, triesLeft: Int? = nil,
+         message: String? = nil) {
         self.ok = ok; self.proof = proof; self.macID = macID; self.name = name
         self.recognitionKey = recognitionKey; self.reason = reason; self.compared = compared
-        self.retryAfter = retryAfter
+        self.retryAfter = retryAfter; self.pake = pake; self.triesLeft = triesLeft; self.message = message
     }
 
     static let declined = "declined"
+    static let pake = "pake"
 }
 
 // MARK: - Session hello
