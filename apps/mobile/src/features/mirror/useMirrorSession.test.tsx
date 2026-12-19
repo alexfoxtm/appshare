@@ -3284,6 +3284,76 @@ it("resumes a remembered window after a manual opening, not only a window intent
   await harness.dispose();
 });
 
+it("leaves a manual return with no remembered window as a fresh opening", async () => {
+  const harness = setup({ resume: true, manualResume: true });
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+
+  expect(harness.api.windowRequests).toEqual([]);
+  expect(harness.latest().windowResuming).toBe(false);
+  expect(harness.latest().windowResumeNote).toBeNull();
+  await harness.dispose();
+});
+
+const manualReturnOutcomes: ReadonlyArray<{
+  readonly name: string;
+  readonly remembered: { readonly id: string; readonly app: string; readonly title: string };
+  readonly offer: WindowOffer;
+  readonly note: string;
+}> = [
+  {
+    name: "gone from the Mac's list",
+    remembered: { id: "gone", app: "Safari", title: "Apple" },
+    offer: readyWindowOffer,
+    note: "The window share ended. Choose a window.",
+  },
+  {
+    name: "ambiguous by app and title",
+    remembered: { id: "s1", app: "Safari", title: "Apple" },
+    offer: {
+      ...readyWindowOffer,
+      choices: [
+        { id: "s1", app: "Safari", title: "Apple", kind: "window" },
+        { id: "s2", app: "Safari", title: "Apple", kind: "window" },
+      ],
+    },
+    note: "More than one window has that name. Choose a window.",
+  },
+  {
+    name: "refused by the Mac's window list",
+    remembered: { id: "w1", app: "Notes", title: "Note" },
+    offer: { ...readyWindowOffer, phase: "denied", choices: [] },
+    note: "The window share ended. Choose a window.",
+  },
+];
+
+it.each(manualReturnOutcomes)(
+  "names the end of a manual return whose remembered window is $name",
+  async ({ remembered, offer, note }) => {
+    const harness = setup({ resume: true, manualResume: true });
+    await harness.ready();
+    const memory = await import("./mirrorWindowMemory");
+    memory.rememberWindow(MAC_A, remembered);
+    await harness.render();
+    await resolveSnapshot({ api: harness.api });
+    harness.api.live.connection = connectedA;
+    await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+    expect(harness.api.windowRequests).toHaveLength(1);
+
+    await act(async () => {
+      harness.api.emit("onSourcesChanged", windowOfferSources(offer));
+      await Promise.resolve();
+    });
+    expect(harness.api.choiceCalls).toEqual([]);
+    expect(harness.latest().windowResuming).toBe(false);
+    expect(harness.latest().windowResumeNote).toBe(note);
+    await harness.dispose();
+  },
+);
+
 it("keeps the accepted window start when a choice is rejected and retries", async () => {
   const harness = setup();
   const { api } = harness;
