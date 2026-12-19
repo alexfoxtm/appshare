@@ -5,6 +5,7 @@ import "vite-plus/test/config";
 
 const reactTests = [
   "src/features/navigation/AndroidNavigationSurface.test.tsx",
+  "src/features/navigation/useTopRouteName.test.ts",
   "index.test.tsx",
   "src/launch.test.tsx",
   "src/components/ui/EmptyState.test.tsx",
