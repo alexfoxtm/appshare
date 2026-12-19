@@ -3065,6 +3065,50 @@ it("re-asks the window list when the return's link replaces its request", async 
   await harness.dispose();
 });
 
+it("re-arms the returned window when the replaced link drops its held share", async () => {
+  const harness = setup({ resume: true });
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "w1", app: "Notes", title: "Note" });
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+
+  // The Mac still shares the window when the app comes back: the return is
+  // satisfied without asking.
+  await act(async () =>
+    harness.api.emit("onShareStateChanged", {
+      phase: "sharing",
+      target: "window",
+      app: "Notes",
+      title: "Note",
+      picture: { width: 800, height: 600 },
+    }),
+  );
+  expect(harness.api.windowRequests).toHaveLength(0);
+
+  // The link the return replaced drops that share. It is not an end the Mac
+  // chose, so the remembered window is asked for again on the fresh link.
+  await act(async () =>
+    harness.api.emit("onConnectionStateChanged", {
+      phase: "closed",
+      macId: MAC_A,
+      reason: "networkLost",
+    }),
+  );
+  await act(async () => harness.api.emit("onConnectionStateChanged", connectedA));
+  await act(async () => harness.api.emit("onShareStateChanged", { phase: "none" }));
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+  expect(harness.api.windowRequests).toHaveLength(1);
+
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer));
+    await Promise.resolve();
+  });
+  expect(harness.api.choiceCalls).toEqual([{ offerId: "offer-1", choiceId: "w1" }]);
+  await harness.dispose();
+});
+
 it("resumes a remembered window after a manual opening, not only a window intent", async () => {
   // The person opened Mirror from the Mac row and picked a window there:
   // the return still reattaches it instead of opening the chooser in silence.
