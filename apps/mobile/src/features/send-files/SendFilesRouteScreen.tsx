@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { RootStackParamList } from "../../Stack";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
-import { confirm } from "../../components/ui/Dialog";
+import { confirm, alert } from "../../components/ui/Dialog";
 import {
   applySendFilesTap,
   clearSendFilesAnnouncement,
@@ -21,7 +21,9 @@ import {
 } from "./sendFiles";
 import type { SendItemState } from "./sendFilesContract";
 import {
+  adoptHomeFileDrop,
   closeHomeFiles,
+  discardHomeFileDrop,
   isSendFilesAvailable,
   openHomeFiles,
   pickHomeFiles,
@@ -94,6 +96,9 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
   const live = useRef(false);
   const lastPick = useRef<"photos" | "files">("files");
   const asking = useRef(false);
+  // Android: a dropped file waits for the first snapshot, which proves the
+  // native run is open, then is adopted and sent once.
+  const dropPending = useRef<string | null>(selection.dropToken ?? null);
   const owner = selection.owner;
   const macName = selection.name;
 
@@ -101,6 +106,12 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
     modelRef.current = next;
     setModel(next);
   }, []);
+
+  // A drop that brings no row back has nothing to show in the list: say it
+  // failed instead of leaving the screen looking like an ordinary empty run.
+  const dropFailed = useCallback(() => {
+    alert(gt`Files not sent`, gt`The files you dropped could not be sent.`);
+  }, [gt]);
 
   // Opens when this route is the focused screen and closes when it is removed.
   // A covering route is not an exit: native keeps the run and its picks, and
@@ -112,6 +123,7 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
     if (!navigation.isFocused()) return;
     if (claimed.current !== selection) {
       if (!consumeSend(selection)) {
+        // oxlint-disable-next-line react/set-state-in-effect -- admission is native state outside React; a refused press has no screen
         setPhase("unavailable");
         return;
       }
@@ -131,6 +143,23 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
       const next = receiveHomeFiles(current, accepted, Date.now());
       commit(next);
       setNowMs(Date.now());
+      const drop = dropPending.current;
+      if (drop !== null) {
+        dropPending.current = null;
+        void adoptHomeFileDrop(owner, drop)
+          .then((ids) => {
+            if (ids.length === 0) {
+              dropFailed();
+              return;
+            }
+            try {
+              sendHomeFiles(owner, ids);
+            } catch {
+              dropFailed();
+            }
+          })
+          .catch(dropFailed);
+      }
     });
     try {
       openHomeFiles(owner, selection.macId, selection.revision);
@@ -144,19 +173,21 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
     return () => {
       live.current = false;
       unsubscribe();
+      const drop = dropPending.current;
+      dropPending.current = null;
+      if (drop !== null) discardHomeFileDrop(drop);
       try {
         closeHomeFiles(owner);
       } catch {
         // A build without the module has nothing to close.
       }
     };
-  }, [commit, navigation, owner, selection]);
+  }, [commit, dropFailed, navigation, owner, selection]);
 
   // Back, the native swipe and the platform dismissal all pass through
-  // usePreventRemove while a send is running: it also puts this route in the
-  // PreventRemove context, so native-stack holds the UIKit dismissal instead
-  // of popping the screen under JS. The callback's action already remembers
-  // which routes were asked, so dispatching it leaves exactly once.
+  // usePreventRemove while sending: it puts this route in the PreventRemove
+  // context, so native-stack holds the UIKit dismissal instead of popping the
+  // screen under JS; the action already remembers which routes were asked.
   const sending = model?.event?.sending === true;
   usePreventRemove(phase === "open" && sending && isFocused, ({ data }) => {
     if (asking.current) return;
