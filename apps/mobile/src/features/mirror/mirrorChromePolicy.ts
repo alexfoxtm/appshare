@@ -30,6 +30,11 @@ export type ChromeEnv = {
   readonly floating: boolean;
   readonly laptop: boolean;
   readonly idleMs: number;
+  /**
+   * The person opted into the chrome hiding itself after idle. Off by
+   * default: the controls stay until Hide controls is chosen.
+   */
+  readonly tuck: boolean;
 };
 
 export type ChromeState = {
@@ -64,9 +69,9 @@ export const INITIAL_CHROME_STATE: ChromeState = {
   holds: new Map(),
 };
 
-/** The chrome may tuck only when the route can draw it and nothing holds it. */
+/** The chrome may tuck only when the person opted in, the route can draw it and nothing holds it. */
 export function autoTuckAllowed(state: ChromeState, env: ChromeEnv): boolean {
-  return env.active && env.floating && !env.laptop && state.holds.size === 0;
+  return env.tuck && env.active && env.floating && !env.laptop && state.holds.size === 0;
 }
 
 function applyEvent(
@@ -98,7 +103,7 @@ function applyEvent(
         ...state,
         holds,
         visible: true,
-        deadline: holds.size === 0 ? now + env.idleMs : null,
+        deadline: holds.size === 0 && env.tuck ? now + env.idleMs : null,
       };
     }
     case "interact":

@@ -959,6 +959,8 @@ type PopoverEnvironment = {
    * own by default; a recreation case passes the same key twice.
    */
   screenKey?: string;
+  /** Opt into the chrome's idle tuck; off keeps the controls up until Hide controls. */
+  autoTuckControls?: boolean;
 };
 
 let screenKeySequence = 0;
@@ -1102,6 +1104,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
       onClose={onClose}
       rememberedDisplayId={options.rememberedDisplayId}
       inputDeck={environment.inputDeck}
+      autoTuckControls={options.autoTuckControls}
     />
   );
   await act(async () => root.render(stage()));
@@ -3384,7 +3387,7 @@ it("tucks the top bar on idle and brings it back from the reveal handle", async 
   vi.setSystemTime(1_000);
   environment.screenReader = false;
   try {
-    await using ui = await openPopover({ openDisplay: false });
+    await using ui = await openPopover({ openDisplay: false, autoTuckControls: true });
     await showPicture(ui);
     expect(ui.button("Open display options")).not.toBeNull();
     // Full screen: after the idle wait the bar and its controls are gone.
@@ -3410,6 +3413,7 @@ it("gives the whole window to the picture when tucked in the top-bar grammar and
   try {
     await using ui = await openPopover({
       openDisplay: false,
+      autoTuckControls: true,
       window,
       insets: { top: 24, bottom: 20, left: 0, right: 0 },
     });
@@ -3475,6 +3479,7 @@ it("drops the tuck and brings the reserved top bar back when an unavailable sour
   try {
     await using ui = await openPopover({
       openDisplay: false,
+      autoTuckControls: true,
       window: { width: 1180, height: 820 },
       insets: { top: 24, bottom: 20, left: 0, right: 0 },
     });
@@ -3504,6 +3509,7 @@ it("keeps the picture mounted through an inactive scene while tucked and returns
   try {
     await using ui = await openPopover({
       openDisplay: false,
+      autoTuckControls: true,
       window,
       insets: { top: 24, bottom: 20, left: 0, right: 0 },
     });
@@ -3558,7 +3564,7 @@ it("keeps the top bar while Help is open and idle", async () => {
   vi.setSystemTime(1_000);
   environment.screenReader = false;
   try {
-    await using ui = await openPopover({ openDisplay: false });
+    await using ui = await openPopover({ openDisplay: false, autoTuckControls: true });
     await showPicture(ui);
     await ui.press("Gestures and help");
     expect(ui.help()).not.toBeNull();
@@ -3912,8 +3918,8 @@ it("keeps the bar reachable in a compact landscape pane with the IME up", async 
   keyboard.visible = true;
   keyboard.height = 335;
   try {
-    // The keyboard top (y55) falls inside the tuck handle (y8-56), so the column above it is zero
-    // high and no chip fits: the 48x48 handle is the accessible fallback.
+    // The keyboard top (y55) falls inside the reveal handle's band (from y8), so the column
+    // above it is zero high and no chip fits: the small icon handle is the accessible fallback.
     await using ui = await openPopover({
       openDisplay: false,
       window: { width: 844, height: 390 },
@@ -5316,7 +5322,7 @@ it("releases listeners, subscriptions and timers across twenty stage lifetimes",
       try {
         frames.next = 1;
         frames.pending.clear();
-        const ui = await openPopover();
+        const ui = await openPopover({ autoTuckControls: true });
         stubFrames();
         // Closing the card arms one delayed focus restore and, with the
         // popover hold released, one auto-tuck deadline.
@@ -5411,6 +5417,7 @@ duoOnly(
       await using ui = await openPopover({
         isPad: false,
         openDisplay: false,
+        autoTuckControls: true,
         window,
         insets,
         metrics: {
@@ -5450,10 +5457,13 @@ duoOnly(
       expect(ui.button("More options")).toBeNull();
       const handle = ui.button("Show controls");
       expect(handle).not.toBeNull();
-      expect(handle!.style.left).toBe("775px");
+      expect(handle!.style.left).toBe("899px");
       expect(handle!.style.top).toBe("232px");
-      expect(handle!.style.width).toBe("168px");
+      // One small icon-only target, never a wide labelled pill: the rail's
+      // 84 pt column leaves a 44 pt handle at the edge.
+      expect(handle!.style.width).toBe("44px");
       expect(handle!.style.height).toBe("44px");
+      expect(handle!.textContent).toBe("");
       await ui.press("Show controls");
       expect(ui.button("More options")).not.toBeNull();
       expect(ui.button("Show controls")).toBeNull();
@@ -5485,7 +5495,7 @@ const duoRailEdges = [
     edge: "right",
     insets: { top: 0, bottom: 34, left: 0, right: 84 },
     guardLeft: "867px",
-    handleLeft: "775px",
+    handleLeft: "899px",
     handleRight: "",
     handleTop: "232px",
     symbol: "sidebar.right",
@@ -5503,6 +5513,7 @@ duoOnly.each(duoRailEdges)(
       await using ui = await openPopover({
         isPad: false,
         openDisplay: false,
+        autoTuckControls: true,
         window,
         insets: rail.insets,
         metrics: {
@@ -5542,8 +5553,9 @@ duoOnly.each(duoRailEdges)(
       expect(handle!.style.right).toBe(rail.handleRight);
       // Under the status capsule, in the rail's fixed reveal frame.
       expect(handle!.style.top).toBe(rail.handleTop);
-      expect(handle!.style.width).toBe("168px");
+      expect(handle!.style.width).toBe("44px");
       expect(handle!.style.height).toBe("44px");
+      expect(handle!.textContent).toBe("");
       expect(handle!.querySelector<HTMLElement>("[data-symbol]")?.dataset.symbol).toBe(rail.symbol);
       await ui.press("Show controls");
       expect(ui.button("Open display options")).not.toBeNull();
@@ -5563,6 +5575,7 @@ it("places the reveal handle at the top bar's corner with a down chevron", async
     await using ui = await openPopover({
       isPad: false,
       openDisplay: false,
+      autoTuckControls: true,
       window: { width: 844, height: 390 },
       insets: { top: 12, bottom: 21, left: 59, right: 59 },
     });
@@ -5573,6 +5586,10 @@ it("places the reveal handle at the top bar's corner with a down chevron", async
     expect(handle).not.toBeNull();
     expect(handle!.style.left).toBe("67px");
     expect(handle!.style.top).toBe("20px");
+    // The platform's own round target, icon only: 44 pt on iOS, 48 dp on Android.
+    expect(handle!.style.width).toBe(isAndroid ? "48px" : "44px");
+    expect(handle!.style.height).toBe(isAndroid ? "48px" : "44px");
+    expect(handle!.textContent).toBe("");
     expect(handle!.querySelector<HTMLElement>("[data-symbol]")?.dataset.symbol).toBe(
       "chevron.down",
     );
@@ -5652,6 +5669,7 @@ duoOnly.each(duoRailHolds)(
       await using ui = await openPopover({
         isPad: false,
         openDisplay: false,
+        autoTuckControls: true,
         window,
         insets,
         metrics: {
@@ -5713,6 +5731,7 @@ duoOnly.each(duoBars)(
     try {
       await using ui = await openPopover({
         isPad: false,
+        autoTuckControls: true,
         window,
         insets,
         metrics: {

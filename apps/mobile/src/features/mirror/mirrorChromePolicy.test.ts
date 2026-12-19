@@ -17,7 +17,13 @@ import {
   type ChromeState,
 } from "./mirrorChromePolicy.ts";
 
-const floating: ChromeEnv = { active: true, floating: true, laptop: false, idleMs: 4000 };
+const floating: ChromeEnv = {
+  active: true,
+  floating: true,
+  laptop: false,
+  idleMs: 4000,
+  tuck: true,
+};
 
 const holdKeys: ChromeHoldKey[] = [
   "confirm",
@@ -49,10 +55,20 @@ test("a hold never tucks, an old release cannot clear its successor, and the las
   }
 
   let twoHolds = reduceChrome(at(4000), { type: "hold", key: "popover", on: true }, floating, 1000);
-  twoHolds = reduceChrome(twoHolds, { type: "hold", key: "screenReader", on: true }, floating, 1100);
+  twoHolds = reduceChrome(
+    twoHolds,
+    { type: "hold", key: "screenReader", on: true },
+    floating,
+    1100,
+  );
   twoHolds = reduceChrome(twoHolds, { type: "hold", key: "popover", on: false }, floating, 2000);
   expect(twoHolds).toMatchObject({ visible: true, deadline: null });
-  twoHolds = reduceChrome(twoHolds, { type: "hold", key: "screenReader", on: false }, floating, 3000);
+  twoHolds = reduceChrome(
+    twoHolds,
+    { type: "hold", key: "screenReader", on: false },
+    floating,
+    3000,
+  );
   expect(twoHolds).toMatchObject({ visible: true, deadline: 7000 });
 
   // The replacement capsule mounts while an old confirmation is still held.
@@ -115,4 +131,17 @@ test("a missed or stale release, docked chrome and an offscreen route all stay v
   expect(offscreen).toMatchObject({ visible: true, deadline: null });
   offscreen = reduceChrome(offscreen, { type: "env" }, floating, 9000);
   expect(offscreen).toMatchObject({ visible: true, deadline: 13_000 });
+});
+
+test("controls stay visible by default: without the opt-in no wait arms or hides", () => {
+  const noTuck: ChromeEnv = { ...floating, tuck: false };
+  let state = reduceChrome(INITIAL_CHROME_STATE, { type: "interact" }, noTuck, 1_000);
+  expect(state).toMatchObject({ visible: true, deadline: null });
+  state = reduceChrome(state, { type: "tick" }, noTuck, 1_000_000);
+  expect(state).toMatchObject({ visible: true, deadline: null });
+  // A hold and its release never arm a deadline either.
+  state = reduceChrome(state, { type: "hold", key: "popover", on: true }, noTuck, 2_000);
+  state = reduceChrome(state, { type: "hold", key: "popover", on: false }, noTuck, 3_000);
+  expect(state).toMatchObject({ visible: true, deadline: null });
+  expect(autoTuckAllowed(state, noTuck)).toBe(false);
 });

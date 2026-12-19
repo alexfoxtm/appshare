@@ -139,6 +139,8 @@ export type MirrorMenuProps = {
     readonly onStale: () => void;
   } | null;
   readonly split?: { readonly value: boolean; readonly onChange: (value: boolean) => void } | null;
+  /** Hides the chrome for a clean picture; the reveal handle is the way back. */
+  readonly hideControls?: { readonly onPress: () => void } | null;
   readonly help?: (() => void) | null;
   /** One Mac window is shared: input is fixed to Direct Touch. */
   readonly windowShare?: boolean;
@@ -557,6 +559,18 @@ export function useMirrorMenuActions(props: MirrorMenuProps): DuoRailMenuAction[
         checked: resolution.value === value,
         onPress: () => resolution.onChange(value),
       })),
+    });
+  }
+
+  // Last: leaving the menu for a clean picture is the one row that changes
+  // the chrome itself, and its handle returns it.
+  if (props.hideControls) {
+    const hideControls = props.hideControls;
+    actions.push({
+      key: "hide-controls",
+      label: gt`Hide controls`,
+      icon: sf("eye.slash"),
+      onPress: hideControls.onPress,
     });
   }
 

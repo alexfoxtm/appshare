@@ -131,10 +131,17 @@ vi.mock("./useMirrorDisconnectName", () => ({
   useMirrorDisconnectName: () => ({ name: "Studio", owner: "attempt-a", isCurrent: () => true }),
 }));
 vi.mock("./MirrorOverflowMenu", () => ({
-  useMirrorMenuActions: (props: { sendFiles?: { onPress: () => void } | null }) =>
-    props.sendFiles
+  useMirrorMenuActions: (props: {
+    hideControls?: { onPress: () => void } | null;
+    sendFiles?: { onPress: () => void } | null;
+  }) => [
+    ...(props.sendFiles
       ? [{ key: "send-files", label: "Send File to Mac…", onPress: props.sendFiles.onPress }]
-      : [],
+      : []),
+    ...(props.hideControls
+      ? [{ key: "hide-controls", label: "Hide controls", onPress: props.hideControls.onPress }]
+      : []),
+  ],
   MirrorMenu: (props: {
     children?: ReactNode;
     actions?: readonly { key: string; label: string; onPress?: () => void }[];
@@ -634,8 +641,11 @@ it("guards the picture when Show controls brings the rail back", async () => {
       },
     });
     await using ui = await renderStage();
-    // The rail tucks after its idle window; the handle is then the way back.
-    await ui.advance(8_000);
+    // The more menu's Hide controls is the default way to a clean picture;
+    // the handle is then the way back.
+    await ui.press("Hide controls");
+    await ui.advance(MIRROR_POINTER_GUARD_MS);
+    expect(ui.byTestId("mirror-pointer-guard")).toBeNull();
     await ui.press("Show controls");
     expect(ui.byTestId("mirror-pointer-guard")).not.toBeNull();
     await ui.advance(MIRROR_POINTER_GUARD_MS);
@@ -709,7 +719,7 @@ it("keeps the Duo rail up for 8 s after it opens, even on a reported hinge", asy
         pasteText: null,
       },
     });
-    await using ui = await renderStage();
+    await using ui = await renderStage({ autoTuckControls: true });
     // Pointer mode is on and the rail is up.
     expect(ui.button("Switch to Direct Touch")).not.toBeNull();
     expect(ui.button("More options")).not.toBeNull();
@@ -741,7 +751,7 @@ it("holds the bar while a window request is pending and starts a fresh wait when
       pendingWindow: { macId: "mac-1", owner: "attempt-a" },
       share,
     });
-    await using ui = await renderStage();
+    await using ui = await renderStage({ autoTuckControls: true });
     expect(ui.button("Open display options")).not.toBeNull();
     // A pending window request holds the chrome past the 4 s wait.
     await ui.advance(20_000);
@@ -757,6 +767,55 @@ it("holds the bar while a window request is pending and starts a fresh wait when
     await ui.advance(1);
     expect(ui.button("Open display options")).toBeNull();
     expect(ui.button("Show controls")).not.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the controls visible by default: no idle wait hides them", async () => {
+  vi.useFakeTimers();
+  try {
+    current = session({
+      share: {
+        phase: "sharing",
+        target: "screen",
+        displayId: "a",
+        picture: { width: 900, height: 600 },
+      },
+    });
+    await using ui = await renderStage();
+    // Both old waits (4 s top strip, 8 s rail) pass with the controls up.
+    await ui.advance(60_000);
+    expect(ui.button("More options")).not.toBeNull();
+    expect(ui.button("Open display options")).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("hides the controls from More and brings them back from the one icon handle", async () => {
+  vi.useFakeTimers();
+  try {
+    current = session({
+      share: {
+        phase: "sharing",
+        target: "screen",
+        displayId: "a",
+        picture: { width: 900, height: 600 },
+      },
+    });
+    await using ui = await renderStage();
+    await ui.press("Hide controls");
+    expect(ui.button("More options")).toBeNull();
+    expect(ui.button("Open display options")).toBeNull();
+    const handle = ui.button("Show controls");
+    expect(handle).not.toBeNull();
+    // Icon only: the label is for assistive tech, never drawn text.
+    expect(handle!.textContent).toBe("");
+    await ui.press("Show controls");
+    expect(ui.button("More options")).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
   } finally {
     vi.useRealTimers();
   }

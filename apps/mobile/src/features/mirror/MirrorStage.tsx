@@ -114,6 +114,7 @@ import {
   mirrorCompactWindow,
   mirrorKeyRowClearance,
   restingChromeInput,
+  SHOW_CONTROLS_ANDROID_SIZE,
   SHOW_CONTROLS_MARGIN,
   SHOW_CONTROLS_SIZE,
   windowIsSmallerThanScreen,
@@ -376,6 +377,12 @@ export function MirrorStage(props: {
    * rail and the Display card both plan around it; absent means no deck.
    */
   readonly inputDeck?: MirrorRect | null;
+  /**
+   * Opt into the chrome tucking itself away after idle. Off by default: the
+   * controls stay visible until the person hides them from the More menu, and
+   * the reveal handle brings them back.
+   */
+  readonly autoTuckControls?: boolean;
 }) {
   const { width, height, fontScale } = useWindowDimensions();
   const {
@@ -535,6 +542,8 @@ export function MirrorStage(props: {
   const [textSelecting, setTextSelecting] = useState(false);
   /** The chooser's local search owns the IME: the Mac key row is not attached to it. */
   const [chooserSearching, setChooserSearching] = useState(false);
+  /** The person hid the controls from More: the reveal handle is the one way back. */
+  const [controlsHidden, setControlsHidden] = useState(false);
 
   const displayRef = useRef<ElementRef<typeof Pressable> | null>(null);
   /** The `?` trigger, so dismissing the help sheet can return focus to it. */
@@ -705,11 +714,18 @@ export function MirrorStage(props: {
   useEffect(() => {
     if (foldBarAudit !== null && isDevelopmentBuild()) console.debug(foldBarAudit);
   }, [foldBarAudit]);
-  // Full screen in every grammar: the tuck policy has hidden the chrome, so
-  // nothing is reserved and the picture takes the window. The Duo rail floats
-  // over the picture, so it tucks like the top strip; its reveal handle is the
-  // way back.
-  const chromeTucked = showChrome && mountPicture && !chrome.visible;
+  // Full screen in every grammar: the chrome has been hidden, by the person
+  // from More or by the opt-in idle tuck, so nothing is reserved and the
+  // picture takes the window. The Duo rail floats over the picture, so it
+  // hides like the top strip; its reveal handle is the way back.
+  const chromeTucked = showChrome && mountPicture && (!chrome.visible || controlsHidden);
+  // A retired picture ends the clean-picture choice: the next share starts
+  // with its controls, never a hidden bar nobody asked to hide again.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the native picture lifetime is an external source for the choice
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- the picture retired outside React; the choice must retire with it
+    if (!mountPicture) setControlsHidden(false);
+  }, [mountPicture]);
   // What the picture slot is with the temporary bands gone: the size a Match
   // request asks for, never the IME-reduced one. Input keeps the live chrome.
   const restChrome = deriveMirrorChrome(restingChromeInput(chromeInput));
@@ -1043,18 +1059,25 @@ export function MirrorStage(props: {
         };
   // The reveal handle replaced the rail, so it reads the rail's reserved lane,
   // not the tucked plan: it begins under the status pill and hugs the same edge.
+  // One small icon-only target: the platform's own round size (44 pt iOS,
+  // 48 dp Android), never a wide labelled pill.
+  const showControlsSize: { width: number; height: number } =
+    Platform.OS === "android"
+      ? { width: SHOW_CONTROLS_ANDROID_SIZE, height: SHOW_CONTROLS_ANDROID_SIZE }
+      : SHOW_CONTROLS_SIZE;
   const showControlsRect: MirrorRect = reservedChrome.vertical
     ? deriveShowControlsFrame({
         window: { width, height },
         rail: reservedChrome.sideBar,
         edge: railSide,
         top: (reservedChrome.sideBarItems?.y ?? insets.top) + SHOW_CONTROLS_MARGIN,
+        size: showControlsSize,
       })
     : {
         x: insets.left + SHOW_CONTROLS_MARGIN,
         y: insets.top + SHOW_CONTROLS_MARGIN,
-        width: SHOW_CONTROLS_SIZE.width,
-        height: SHOW_CONTROLS_SIZE.height,
+        width: showControlsSize.width,
+        height: showControlsSize.height,
       };
   // The top bar draws its trailing round targets at the platform's round
   // size, with the bar's own gap and edge inset. The anchors read that same
@@ -1295,8 +1318,11 @@ export function MirrorStage(props: {
       floating: layout.capsule.mode === "floating",
       laptop: tuckBlocked,
       idleMs: railIdle ? MIRROR_RAIL_IDLE_MS : MIRROR_CAPSULE_IDLE_MS,
+      // Off by default: the controls stay until the person hides them. The
+      // policy keeps the idle tuck ready for a build that opts in.
+      tuck: props.autoTuckControls === true,
     }),
-    [showChrome, layout.capsule.mode, tuckBlocked, railIdle],
+    [showChrome, layout.capsule.mode, tuckBlocked, railIdle, props.autoTuckControls],
   );
   const chromeEnvRef = useRef(chromeEnv);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- alert and focus callbacks outlive this render and must read the current gates
@@ -2386,6 +2412,9 @@ export function MirrorStage(props: {
       showSplitToggle && railChrome.device !== "iphone"
         ? { value: splitAtFold, onChange: setSplitAtFold }
         : null,
+    // Only with a mounted picture: the reveal handle is the way back, and it
+    // needs a picture to sit over.
+    hideControls: mountPicture ? { onPress: () => setControlsHidden(true) } : null,
     help: helpButtonVisible ? null : () => openHelp("more"),
     windowShare: windowShareLive,
   });
@@ -2523,24 +2552,27 @@ export function MirrorStage(props: {
               accessibilityRole="button"
               accessibilityLabel={gt`Show controls`}
               accessibilityHint={gt`Brings the Mirror controls back`}
-              onPress={interact}
+              onPress={() => {
+                // The press is consumed here: it never reaches the Mac as a
+                // click, and it is the one way back from a hidden chrome.
+                setControlsHidden(false);
+                interact();
+              }}
               style={{
                 position: "absolute",
                 left: showControlsRect.x,
                 top: showControlsRect.y,
                 width: showControlsRect.width,
                 height: showControlsRect.height,
-                flexDirection: "row",
                 alignItems: "center",
-                gap: 8,
-                paddingHorizontal: 16,
-                borderRadius: 22,
+                justifyContent: "center",
+                borderRadius: showControlsSize.width / 2,
               }}
               className="active:opacity-70 focus:border-2 focus:border-[#0A84FF]"
             >
-              {/* Native glass is the frame's fill, not its parent: the label is
-                  drawn by the button itself, so it can never be clipped to a
-                  lone glyph by a glass view that took no size. */}
+              {/* Native glass is the frame's fill, not its parent: the glyph is
+                  drawn by the button itself, so it can never be clipped by a
+                  glass view that took no size. */}
               <GlassSurface
                 chrome="none"
                 tintColor="rgba(20, 21, 23, 0.68)"
@@ -2551,7 +2583,7 @@ export function MirrorStage(props: {
                   right: 0,
                   top: 0,
                   bottom: 0,
-                  borderRadius: 22,
+                  borderRadius: showControlsSize.width / 2,
                 }}
               >
                 {null}
@@ -2564,15 +2596,9 @@ export function MirrorStage(props: {
                       : "sidebar.right"
                     : "chevron.down"
                 }
-                size={16}
+                size={Platform.OS === "android" ? 20 : 16}
                 tintColorClassName="accent-[#F5F5F5]"
               />
-              <AppText
-                numberOfLines={1}
-                className="shrink text-[15px] font-t3-medium text-[#F5F5F5]"
-              >
-                {gt`Show controls`}
-              </AppText>
             </Pressable>
           ) : null}
 
