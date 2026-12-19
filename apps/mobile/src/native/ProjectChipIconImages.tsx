@@ -8,19 +8,12 @@ import Svg, { Rect, Text } from "react-native-svg";
 import { useResolveClassNames } from "uniwind";
 
 import { countGlyphs, projectIconColorClassNames, type ProjectIconGlyph } from "../lib/projectIcon";
+import { createProjectGlyphTiles, type ProjectGlyphTile } from "./projectGlyphTiles";
 
 const TILE_SIZE = 48;
 
-interface PendingTile {
-  readonly key: string;
-  readonly glyph: ProjectIconGlyph;
-  readonly promise: Promise<string>;
-  readonly resolve: (uri: string) => void;
-  readonly reject: () => void;
-}
-
-const tiles = new Map<string, PendingTile>();
-let pendingTiles: ReadonlyArray<PendingTile> = [];
+const glyphTiles = createProjectGlyphTiles();
+let pendingTiles: ReadonlyArray<ProjectGlyphTile> = [];
 const listeners = new Set<() => void>();
 
 export function projectGlyphKey(glyph: ProjectIconGlyph): string {
@@ -29,33 +22,24 @@ export function projectGlyphKey(glyph: ProjectIconGlyph): string {
   );
 }
 
-function decodeGlyphKey(key: string): ProjectIconGlyph {
-  const [kind, text, color] = JSON.parse(key) as [string, string, ProjectIconColor];
-  return kind === "emoji" ? { kind: "emoji", emoji: text } : { kind: "monogram", text, color };
-}
-
 function rasterize(key: string): Promise<string> {
-  const existing = tiles.get(key);
-  if (existing) return existing.promise;
-  let resolve!: (uri: string) => void;
-  let reject!: () => void;
-  const promise = new Promise<string>((done, fail) => {
-    resolve = done;
-    reject = fail;
-  });
-  const tile = { key, glyph: decodeGlyphKey(key), promise, resolve, reject };
-  tiles.set(key, tile);
-  pendingTiles = [...pendingTiles, tile];
-  queueMicrotask(notify);
-  return promise;
+  const settled = glyphTiles.settledUrl(key);
+  if (settled !== undefined) return Promise.resolve(settled);
+  const tile = glyphTiles.begin(key);
+  if (!pendingTiles.includes(tile)) {
+    pendingTiles = [...pendingTiles, tile];
+    queueMicrotask(notify);
+  }
+  return tile.promise;
 }
 
-function finish(tile: PendingTile, base64: string | undefined) {
-  if (base64) {
-    tile.resolve(`data:image/png;base64,${base64.replace(/\s/g, "")}`);
-  } else {
-    tile.reject();
-  }
+function finish(tile: ProjectGlyphTile, base64: string | undefined) {
+  glyphTiles.settle(
+    tile.key,
+    base64 === undefined
+      ? { status: "rejected" }
+      : { status: "resolved", uri: `data:image/png;base64,${base64.replace(/\s/g, "")}` },
+  );
   pendingTiles = pendingTiles.filter((pending) => pending !== tile);
   notify();
 }
@@ -78,13 +62,15 @@ class ProjectGlyphRasterizeError extends Schema.TaggedError<ProjectGlyphRasteriz
   }
 }
 
+// Not kept alive: the family holds atoms through WeakRef, so an unused glyph atom
+// can be evicted, and the settled URL cache in glyphTiles serves the next read.
 export const projectGlyphImageAtom = Atom.family((key: string) =>
   Atom.make(
     Effect.tryPromise({
       try: () => rasterize(key),
       catch: (cause) => new ProjectGlyphRasterizeError({ key, cause }),
     }),
-  ).pipe(Atom.keepAlive, Atom.withLabel(`mobile-project-glyph-image:${key}`)),
+  ).pipe(Atom.withLabel(`mobile-project-glyph-image:${key}`)),
 );
 
 export function ProjectChipIconRasterizer() {
@@ -92,7 +78,7 @@ export function ProjectChipIconRasterizer() {
   return pending.map((tile) => <GlyphCapture key={tile.key} tile={tile} />);
 }
 
-function captureTile(svg: Svg, tile: PendingTile) {
+function captureTile(svg: Svg, tile: ProjectGlyphTile) {
   try {
     svg.toDataURL(
       (base64?: string) => finish(tile, base64),
@@ -103,7 +89,7 @@ function captureTile(svg: Svg, tile: PendingTile) {
   }
 }
 
-function GlyphCapture(props: { readonly tile: PendingTile }) {
+function GlyphCapture(props: { readonly tile: ProjectGlyphTile }) {
   const started = useRef(false);
   const capture = (svg: Svg | null) => {
     if (!svg || started.current) return;
