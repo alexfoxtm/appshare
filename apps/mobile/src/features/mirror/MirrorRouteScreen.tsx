@@ -24,6 +24,7 @@ import type { MirrorZoomMode } from "./mirrorZoomMode";
 import { MirrorStage } from "./MirrorStage";
 import {
   MIRROR_BACKGROUND_GRACE_MS,
+  mirrorBackgroundSettled,
   mirrorPresence,
   retiresMirrorOnAppState,
   type MirrorRouteInactive,
@@ -69,6 +70,8 @@ export function MirrorRouteScreen(props: {
   const backgroundSince = useRef<number | null>(null);
   /** That background outlived the posture grace: it is a leave. */
   const [backgroundSettled, setBackgroundSettled] = useState(false);
+  /** A settled background returned: the stage goes through its leave once. */
+  const [resumeEpoch, setResumeEpoch] = useState(0);
   const leavingSettled = leaving && backgroundSettled;
   const presence = mirrorPresence(appState, isFocused, Platform.OS, leaving && !backgroundSettled);
   // An iOS inactive is an interruption, not a blur: the press stays. A
@@ -109,11 +112,11 @@ export function MirrorRouteScreen(props: {
     else navigation.navigate("Connections");
   };
 
+  /* oxlint-disable react/set-state-in-effect -- admission and its background clock follow the app and route lifecycle, which only these effects observe */
   // A posture change can report an iOS background for a moment while the
   // scene is handed over. Only a background that outlives the grace is a
   // leave, so the session, its stream and its input channel are never torn
-  // down for a re-layout. Time settles it, never the current state alone: a
-  // process frozen past the grace still left.
+  // down for a re-layout.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the background clock is the app lifecycle, which only this effect observes
   useEffect(() => {
     if (leaving) {
@@ -122,11 +125,17 @@ export function MirrorRouteScreen(props: {
       const timer = setTimeout(() => setBackgroundSettled(true), MIRROR_BACKGROUND_GRACE_MS);
       return () => clearTimeout(timer);
     }
+    const since = backgroundSince.current;
     backgroundSince.current = null;
     setBackgroundSettled(false);
+    // The clock is compared on the way back too: a process frozen past the
+    // grace never ran its timer, and that background still left. The new
+    // epoch remounts the stage through its ordinary resume path.
+    if (!mirrorBackgroundSettled(since, Date.now())) return;
+    setResumed(true);
+    setResumeEpoch((epoch) => epoch + 1);
   }, [leaving]);
 
-  /* oxlint-disable react/set-state-in-effect -- admission follows the app and route lifecycle, which only this effect observes */
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consume a live press once and retire it even during the capability read
   useLayoutEffect(() => {
     if (!selection || !isFocused) {
@@ -245,7 +254,9 @@ export function MirrorRouteScreen(props: {
     ":" +
     (selection.intent ?? "manual") +
     ":" +
-    (selection.press ?? 0);
+    (selection.press ?? 0) +
+    ":" +
+    resumeEpoch;
   return (
     <MirrorStage
       key={stageKey}

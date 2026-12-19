@@ -510,6 +510,28 @@ it("keeps the stage and the press through a background that is a posture handoff
     const stage = state.stageProps as { active: boolean; foreground: boolean } | null;
     expect(stage?.foreground).toBe(true);
     expect(stage?.active).toBe(true);
+
+    // A background that outlives the grace while the process is frozen still
+    // leaves: the clock is compared on the way back, not only by the timer.
+    vi.useFakeTimers();
+    try {
+      state.appState = "background";
+      await act(async () => {
+        for (const listener of state.appListeners) listener("background");
+      });
+      // Ten seconds pass with no timer running, as when the process was
+      // suspended: the pending grace timer never fired.
+      vi.setSystemTime(Date.now() + 10_000);
+      state.appState = "active";
+      await act(async () => {
+        for (const listener of state.appListeners) listener("active");
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(state.unmounts).toBe(1);
+    expect(state.mounts).toBe(2);
+    expect((state.stageProps as { resuming?: boolean } | null)?.resuming).toBe(true);
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

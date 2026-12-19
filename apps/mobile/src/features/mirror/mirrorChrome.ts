@@ -667,9 +667,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const barWidth = Math.max(0, w - bar.leading - bar.trailing);
   // The iPhone bar sits 4 pt under the real safe top in both orientations:
   // landscape has no Dynamic Island to reserve for. The iPad keeps its 24 pt
-  // pill reservation; Android's bar starts at the safe top. A shared band is
-  // drawn from its own top edge, beside the status block, and a bar on the
-  // lower page is already below it.
+  // pill reservation; Android's bar starts at the safe top.
   const topBarY = sharedBand
     ? 0
     : controlsBelowFold
