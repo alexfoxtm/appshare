@@ -1998,6 +1998,7 @@ it("fills the screen edge to edge on a folded and an unfolded phone", async () =
       expect(slot.style.marginRight, `${width} dp right gutter`).toBe("0px");
       // The readable margin belongs to the renderer itself, in every posture.
       expect(mocks.surfaceProps?.contentInsetLeft, `${width} dp text inset`).toBe(10);
+      expect(mocks.surfaceProps?.contentInsetTop, `${width} dp top text inset`).toBe(10);
       const row = screen.container.querySelector('[aria-label="Show keyboard"]')
         ?.parentElement as HTMLElement | null;
       expect(row?.style.minHeight, `${width} dp key row`).toBe("48px");
@@ -2011,10 +2012,10 @@ it("fills the screen edge to edge on a folded and an unfolded phone", async () =
   }
 });
 
-it("reserves each safe-area side on the wrapper and the text margin in the surface", async () => {
+it("reserves each safe-area side on the wrapper and the text margins in the surface", async () => {
   // The three window obstructions are separate sources: the capsule side, the
   // Duo rail side and the home indicator each keep their own edge, never one
-  // symmetric padding, and the renderer adds its readable margin inside them.
+  // symmetric padding, and the renderer adds its readable margins inside them.
   reset();
   mocks.safe.left = 59;
   mocks.safe.right = 84;
@@ -2029,8 +2030,10 @@ it("reserves each safe-area side on the wrapper and the text margin in the surfa
     expect(slot.style.marginLeft).toBe("59px");
     expect(slot.style.marginRight).toBe("84px");
     expect(slot.style.paddingBottom).toBe("34px");
-    // Text and selection start from the renderer's own inset, not the wrapper.
+    // Text and selection start from the renderer's own insets, not the wrapper:
+    // one margin on the leading edge and one on the top, each applied alone.
     expect(mocks.surfaceProps?.contentInsetLeft).toBe(10);
+    expect(mocks.surfaceProps?.contentInsetTop).toBe(10);
   } finally {
     await screen.dispose();
   }

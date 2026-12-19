@@ -72,6 +72,11 @@ export interface HomeTerminalViewProps extends ViewProps {
    * origin; each side is its own inset, never a symmetric padding.
    */
   readonly contentInsetLeft?: number;
+  /**
+   * The readable margin the renderer keeps above its first row, in points.
+   * Applied inside the native surface, like the leading inset.
+   */
+  readonly contentInsetTop?: number;
   readonly terminalStyle: {
     readonly appearanceScheme: "light" | "dark";
     readonly backgroundColor: string;

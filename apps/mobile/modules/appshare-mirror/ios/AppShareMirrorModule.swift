@@ -850,6 +850,9 @@ public final class AppShareMirrorModule: Module {
       Prop("contentInsetLeft") { (view: HomeTerminalView, value: Double) in
         view.contentInsetLeft = value
       }
+      Prop("contentInsetTop") { (view: HomeTerminalView, value: Double) in
+        view.contentInsetTop = value
+      }
       Prop("viewerActive") { (view: HomeTerminalView, value: Bool) in
         view.viewerActive = value
       }

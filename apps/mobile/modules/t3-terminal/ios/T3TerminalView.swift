@@ -124,6 +124,9 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   /// The viewport's leading constraint: the host's text margin lives here so
   /// the renderer's own grid, cursor and coordinate reads all start from it.
   private var viewportLeading: NSLayoutConstraint?
+  /// The viewport's top constraint: the same readable margin on the top edge,
+  /// so the first row's glyphs are never clipped by the glass.
+  private var viewportTop: NSLayoutConstraint?
 
   private let inputField = TerminalInputField()
   private let focusTapGesture = UITapGestureRecognizer()
@@ -240,12 +243,23 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   }
 
   /// The readable margin before the first text column, in points. The viewport
-  /// is inset on its leading side only, so the grid fit, the cursor and every
+  /// takes it on its leading side, so the grid fit, the cursor and every
   /// coordinate read share the same origin; the other sides keep their own.
   public var contentInsetLeft: CGFloat = 0 {
     didSet {
       guard oldValue != contentInsetLeft else { return }
       viewportLeading?.constant = max(0, contentInsetLeft)
+      setNeedsLayout()
+    }
+  }
+
+  /// The readable margin above the first text row, in points. Like the leading
+  /// inset it lives on the viewport itself, so the grid fit, the cursor and
+  /// every coordinate read share one origin; each side is its own inset.
+  public var contentInsetTop: CGFloat = 0 {
+    didSet {
+      guard oldValue != contentInsetTop else { return }
+      viewportTop?.constant = max(0, contentInsetTop)
       setNeedsLayout()
     }
   }
@@ -386,10 +400,12 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
 
     let viewportLeading = terminalViewport.leadingAnchor.constraint(equalTo: leadingAnchor)
     self.viewportLeading = viewportLeading
+    let viewportTop = terminalViewport.topAnchor.constraint(equalTo: topAnchor)
+    self.viewportTop = viewportTop
     NSLayoutConstraint.activate([
       viewportLeading,
       terminalViewport.trailingAnchor.constraint(equalTo: trailingAnchor),
-      terminalViewport.topAnchor.constraint(equalTo: topAnchor),
+      viewportTop,
       terminalViewport.bottomAnchor.constraint(equalTo: bottomAnchor),
 
       inputField.trailingAnchor.constraint(equalTo: trailingAnchor),
