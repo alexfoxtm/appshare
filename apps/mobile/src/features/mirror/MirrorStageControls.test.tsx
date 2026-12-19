@@ -721,7 +721,7 @@ it("keeps the mic pending while the Mac answers, and frees it when it never does
       displayId: "a",
       picture: { width: 100, height: 100 },
     };
-    const micSources = (mic: "off" | "pending") => ({
+    const micSources = (mic: "off" | "pending" | "denied") => ({
       screen: {
         ...sources.screen,
         mirrorAudio: { revision: "audio-1", sound: "off" as const, mic },
@@ -743,8 +743,15 @@ it("keeps the mic pending while the Mac answers, and frees it when it never does
     await ui.advance(3_100);
     expect(ui.button("Microphone")?.disabled).toBe(false);
 
-    // The Mac takes the ask: its sheet may stay open, so the button stays
-    // pending past the local timeout instead of looking idle mid-request.
+    // A denial that arrives after the wait still belongs to the arm: it is
+    // the Mac's trust question, not a plain denial.
+    const denied = micSources("denied");
+    current = session({ share, sources: denied, sourcePublication: denied, setMirrorAudio });
+    await ui.rerender();
+    expect(ui.text()).toContain("Allow microphone access on the Mac");
+
+    // The Mac takes the next ask: its sheet may stay open, so the button
+    // stays pending past the local timeout instead of looking idle.
     await ui.press("Microphone");
     const pending = micSources("pending");
     current = session({
@@ -756,6 +763,12 @@ it("keeps the mic pending while the Mac answers, and frees it when it never does
     await ui.rerender();
     await ui.advance(10_000);
     expect(ui.button("Microphone")?.disabled).toBe(true);
+
+    // A plain off after pending is the Mac's answer: the button goes idle.
+    const off = micSources("off");
+    current = session({ share, sources: off, sourcePublication: off, setMirrorAudio });
+    await ui.rerender();
+    expect(ui.button("Microphone")?.disabled).toBe(false);
   } finally {
     vi.useRealTimers();
   }

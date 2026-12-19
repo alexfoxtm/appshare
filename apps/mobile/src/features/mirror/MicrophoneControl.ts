@@ -42,23 +42,34 @@ export const MICROPHONE_ANSWER_TIMEOUT_MS = 3_000;
  */
 export type MicrophoneNotice = "needsTrust" | "denied" | "stopped" | "replaced" | null;
 
+/**
+ * How the in-flight command stands: `mac` once the Mac named a state for it
+ * (its sheet may stay open), `expired` when the local wait ended first. The
+ * command is still remembered after `expired`, so a late answer is not news.
+ */
+export type MicrophoneWaiting = "mac" | "expired";
+
 export type MicrophoneState = {
   /** A mirror session with a picture is live: the button exists only then. */
   readonly inSession: boolean;
   readonly phase: MicrophonePhase;
   readonly notice: MicrophoneNotice;
+  readonly waiting: MicrophoneWaiting | null;
 };
 
 export const MICROPHONE_IDLE: MicrophoneState = {
   inSession: false,
   phase: "off",
   notice: null,
+  waiting: null,
 };
 
 /** A new session starts off and forgets the last one's notice. */
 export function microphoneSession(state: MicrophoneState, inSession: boolean): MicrophoneState {
   if (state.inSession === inSession) return state;
-  return inSession ? { inSession: true, phase: "off", notice: null } : MICROPHONE_IDLE;
+  return inSession
+    ? { inSession: true, phase: "off", notice: null, waiting: null }
+    : MICROPHONE_IDLE;
 }
 
 /** The icon is filled/highlighted exactly while the Mac confirms the input. */
@@ -70,15 +81,19 @@ export function microphoneBusy(state: MicrophoneState): boolean {
   return state.phase === "arming" || state.phase === "disarming";
 }
 
-/** No session, or the last command unanswered: a tap is refused, not queued. */
+/**
+ * No session, or the last command unanswered: a tap is refused, not queued.
+ * Once the local wait expired the button is usable again, while the command
+ * stays remembered for a late answer.
+ */
 export function microphoneDisabled(state: MicrophoneState): boolean {
-  return !state.inSession || microphoneBusy(state);
+  return !state.inSession || (microphoneBusy(state) && state.waiting !== "expired");
 }
 
 /** The command one tap sends, or null while it must send nothing. */
 export function microphoneCommand(state: MicrophoneState): MicrophoneCommand | null {
   if (microphoneDisabled(state)) return null;
-  return state.phase === "on" ? MICROPHONE_DISARM : MICROPHONE_ARM;
+  return state.phase === "on" || state.phase === "disarming" ? MICROPHONE_DISARM : MICROPHONE_ARM;
 }
 
 /** The tap's optimistic record: the icon stays off until the Mac answers. */
@@ -88,11 +103,17 @@ export function microphoneSent(
 ): MicrophoneState {
   if (!state.inSession) return state;
   if (command === MICROPHONE_ARM) {
+    if (state.phase === "arming" && state.waiting === "expired") {
+      return { ...state, waiting: null };
+    }
     if (state.phase !== "off") return state;
-    return { ...state, phase: "arming", notice: null };
+    return { ...state, phase: "arming", notice: null, waiting: null };
+  }
+  if (state.phase === "disarming" && state.waiting === "expired") {
+    return { ...state, waiting: null };
   }
   if (state.phase !== "on") return state;
-  return { ...state, phase: "disarming", notice: null };
+  return { ...state, phase: "disarming", notice: null, waiting: null };
 }
 
 /**
@@ -109,11 +130,18 @@ export function microphonePress(state: MicrophoneState): {
   return { state: microphoneSent(state, command), command };
 }
 
-/** The Mac never answered: drop the in-flight command back to the last fact. */
+/** The Mac never answered: free the button but keep the command remembered. */
 export function microphoneExpired(state: MicrophoneState): MicrophoneState {
-  if (state.phase === "arming") return { ...state, phase: "off" };
-  if (state.phase === "disarming") return { ...state, phase: "on" };
-  return state;
+  return microphoneBusy(state) ? { ...state, waiting: "expired" } : state;
+}
+
+/** The Mac took the command: its sheet owns the wait from here on. */
+export function microphonePending(state: MicrophoneState): MicrophoneState {
+  if (state.phase === "on") return { ...microphoneSent(state, MICROPHONE_DISARM), waiting: "mac" };
+  if (state.phase === "off" || state.phase === "arming") {
+    return { ...microphoneSent(state, MICROPHONE_ARM), waiting: "mac" };
+  }
+  return { ...state, waiting: "mac" };
 }
 
 /**
@@ -128,15 +156,25 @@ export function microphoneAnswered(
   if (!state.inSession) return state;
   switch (reply) {
     case "microphone.armed":
-      return state.phase === "arming" ? { ...state, phase: "on", notice: null } : state;
+      return state.phase === "arming"
+        ? { ...state, phase: "on", notice: null, waiting: null }
+        : state;
     case "microphone.needs-trust":
-      return state.phase === "arming" ? { ...state, phase: "off", notice: "needsTrust" } : state;
+      return state.phase === "arming"
+        ? { ...state, phase: "off", notice: "needsTrust", waiting: null }
+        : state;
     case "microphone.denied":
-      return state.phase === "arming" ? { ...state, phase: "off", notice: "denied" } : state;
+      return state.phase === "arming"
+        ? { ...state, phase: "off", notice: "denied", waiting: null }
+        : state;
     case "microphone.stopped":
-      return state.phase === "off" ? state : { ...state, phase: "off", notice: "stopped" };
+      return state.phase === "off"
+        ? state
+        : { ...state, phase: "off", notice: "stopped", waiting: null };
     case "microphone.replaced":
-      return state.phase === "off" ? state : { ...state, phase: "off", notice: "replaced" };
+      return state.phase === "off"
+        ? state
+        : { ...state, phase: "off", notice: "replaced", waiting: null };
   }
 }
 

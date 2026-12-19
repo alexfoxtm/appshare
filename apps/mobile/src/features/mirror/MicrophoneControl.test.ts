@@ -7,8 +7,10 @@ import { expect, it } from "vite-plus/test";
 
 import {
   MICROPHONE_ARM,
+  MICROPHONE_DISARM,
   MICROPHONE_IDLE,
   microphoneAnswered,
+  microphoneDisabled,
   microphoneExpired,
   microphonePress,
   microphoneRefused,
@@ -27,15 +29,21 @@ it("sends one arm for two presses before the Mac answers", () => {
   expect(second.state).toBe(first.state);
 });
 
-it("frees an unanswered command after the timeout, back to the last fact", () => {
+it("frees an unanswered command after the timeout but keeps it remembered", () => {
   const arming = microphonePress(microphoneSession(MICROPHONE_IDLE, true)).state;
-  expect(microphoneExpired(arming)).toMatchObject({ phase: "off" });
+  const expired = microphoneExpired(arming);
+  expect(expired).toMatchObject({ phase: "arming", waiting: "expired" });
+  expect(microphoneDisabled(expired)).toBe(false);
+  // A late denial is still the arm's trust question, and the next tap re-arms.
+  expect(microphoneRefused(expired)).toMatchObject({ phase: "off", notice: "needsTrust" });
+  expect(microphonePress(expired).command).toBe(MICROPHONE_ARM);
 
   const on = microphoneAnswered(arming, "microphone.armed");
   const disarming = microphonePress(on).state;
-  expect(disarming.phase).toBe("disarming");
+  const expiredDisarm = microphoneExpired(disarming);
+  expect(microphoneDisabled(expiredDisarm)).toBe(false);
   // A lost answer must not leave the icon off after the Mac had confirmed on.
-  expect(microphoneExpired(disarming)).toMatchObject({ phase: "on" });
+  expect(microphonePress(expiredDisarm).command).toBe(MICROPHONE_DISARM);
 });
 
 it("names a trust question for a refusal that answers the arm", () => {

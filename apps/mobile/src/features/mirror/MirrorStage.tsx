@@ -126,10 +126,10 @@ import {
 import {
   MICROPHONE_ANSWER_TIMEOUT_MS,
   MICROPHONE_ARM,
-  MICROPHONE_DISARM,
   MICROPHONE_IDLE,
   microphoneAnswered,
   microphoneExpired,
+  microphonePending,
   microphonePress,
   microphoneRefused,
   microphoneSent,
@@ -276,10 +276,6 @@ function foldMicrophone(
 ): MicrophoneState {
   const next = microphoneSession(state, inSession);
   if (!inSession) return next;
-  // An arm was sent while the Mac already said off: that publication cannot
-  // be the arm's answer, so the button stays pending until the timeout or a
-  // real answer (on, pending, denied, replaced). A disarm's off is its answer.
-  if (mic === "off" && next.phase === "arming" && notice !== "replaced") return next;
   switch (mic) {
     case "on":
       return microphoneAnswered(
@@ -287,12 +283,15 @@ function foldMicrophone(
         "microphone.armed",
       );
     case "pending":
-      return next.phase === "on"
-        ? microphoneSent(next, MICROPHONE_DISARM)
-        : microphoneSent(next, MICROPHONE_ARM);
+      return microphonePending(next);
     case "denied":
       return microphoneRefused(next);
     case "off":
+      // While an arm awaits its first answer, an off is the publication from
+      // before the tap, not a stop - also after the local wait expired, so a
+      // late denial can still name the trust question. Once the Mac named a
+      // state, off is its answer and the button goes idle.
+      if (next.phase === "arming" && next.waiting !== "mac") return next;
       return microphoneAnswered(
         next,
         notice === "replaced" ? "microphone.replaced" : "microphone.stopped",
@@ -776,15 +775,11 @@ export function MirrorStage(props: {
   const capsuleSlotFree = showChrome;
   /** The last publication's answer: a stop is a change from on, not fresh idle. */
   const microphoneState = useRef<MicrophoneState>(MICROPHONE_IDLE);
-  /** The Mac named a state for the in-flight ask: its sheet owns the wait. */
-  const microphoneAcknowledged = useRef(false);
   // A tap is a local fact before the Mac's next publication: this re-render
   // records it as pending and starts its timeout.
   const [, refreshMicrophone] = useReducer((tick: number) => tick + 1, 0);
-  /** The timeout's one act: drop an unanswered command and draw the result. */
+  /** The timeout's one act: free the button and draw the result. */
   const expireMicrophone = useCallback(() => {
-    // The Mac named a state meanwhile: its sheet owns the wait.
-    if (microphoneAcknowledged.current) return;
     microphoneState.current = microphoneExpired(microphoneState.current);
     refreshMicrophone();
   }, []);
@@ -796,7 +791,6 @@ export function MirrorStage(props: {
     notice: readMicNotice(micAudio),
     onCommand: (command, sent) => {
       microphoneState.current = sent;
-      microphoneAcknowledged.current = false;
       refreshMicrophone();
       void session.setMirrorAudio(command, command === MICROPHONE_ARM).then((message) => {
         if (message === null) return;
@@ -811,23 +805,17 @@ export function MirrorStage(props: {
   microphoneState.current = sessionMicrophone.state;
   const microphone = microphoneOffered ? sessionMicrophone : null;
   const microphonePhase = sessionMicrophone.state.phase;
-  // Once the Mac names a state for the ask, its permission or trust sheet may
-  // stay open past the local timeout: the Mac owns the wait from then on.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the Mac's publication is an external source for the wait
-  useEffect(() => {
-    if (micAudio?.mic === "pending" || micAudio?.mic === "on" || micAudio?.mic === "denied") {
-      microphoneAcknowledged.current = true;
-    }
-  }, [micAudio?.mic]);
-  // An unanswered command frees the button after a short wait: the Mac's
-  // answer normally ends it first, and a lost publication must not pin it.
+  const microphoneWaiting = sessionMicrophone.state.waiting;
+  // An unanswered command frees the button after a short wait. Once the Mac
+  // names a state for it, its permission or trust sheet may stay open, so the
+  // Mac owns the wait from then on; an expired wait is not timed again.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the timeout is a timer for the in-flight wire command
   useEffect(() => {
     if (microphonePhase !== "arming" && microphonePhase !== "disarming") return;
-    if (microphoneAcknowledged.current) return;
+    if (microphoneWaiting !== null) return;
     const timer = setTimeout(expireMicrophone, MICROPHONE_ANSWER_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [microphonePhase, expireMicrophone]);
+  }, [microphonePhase, microphoneWaiting, expireMicrophone]);
   const microphoneNotice = sessionMicrophone.state.notice;
   const shownMicrophoneNotice = useRef<MicrophoneNotice>(null);
   // The Mac's fallback notice reaches the stage's visible notice line; a held
