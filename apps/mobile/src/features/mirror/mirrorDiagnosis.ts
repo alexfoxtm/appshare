@@ -18,7 +18,7 @@ import type {
 import type { HomeDiscoverySnapshot } from "../../connection/homeDiscovery";
 import type { Row } from "../../connection/homePairing";
 import { rePairRequiredMessage } from "../connection/pairing";
-import { describeCloseGuidance, describeCloseReason } from "./mirrorCopy.ts";
+import { describeCloseGuidance, describeCloseReason, windowWaitReason } from "./mirrorCopy.ts";
 import { windowListState, type WindowListState } from "./mirrorOffers.ts";
 
 /** What the caller already knows about one permission; unknown is honest. */
@@ -419,12 +419,7 @@ function windowWaitProblem(input: MirrorProblemInput): MirrorProblem | null {
   if (wait === undefined || share?.phase !== "sharing" || share.target !== "window") return null;
   return {
     kind: "windowWaiting",
-    title:
-      wait === "minimized"
-        ? m(msg("The window is minimized on the Mac."))
-        : wait === "otherSpace"
-          ? m(msg("The window is on another Space on the Mac."))
-          : m(msg`${{ app: share.app }} is hidden on the Mac.`),
+    title: windowWaitReason(wait, share.app),
     detail: m(msg("Bring the window back on the Mac to keep mirroring.")),
     steps: [],
   };
