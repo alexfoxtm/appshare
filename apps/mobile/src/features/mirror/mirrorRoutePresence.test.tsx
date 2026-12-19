@@ -14,6 +14,7 @@ import type { MirrorRouteInactive } from "./mirrorPresence";
 const state = vi.hoisted(() => ({
   appState: "active" as string,
   platform: "ios" as string,
+  focused: true,
   appListeners: new Set<(state: string) => void>(),
   activityListeners: new Set<() => void>(),
   navListeners: {} as Record<string, Set<() => void>>,
@@ -49,7 +50,7 @@ const navigation = {
 };
 
 vi.mock("@react-navigation/native", () => ({
-  useIsFocused: () => true,
+  useIsFocused: () => state.focused,
   useNavigation: () => navigation,
 }));
 
@@ -544,5 +545,163 @@ it("keeps the stage and the press through a background that is a posture handoff
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
     state.appState = "active";
+  }
+});
+
+function resetRoute(platform: "ios" | "android") {
+  state.platform = platform;
+  state.appState = "active";
+  state.focused = true;
+  state.appListeners.clear();
+  state.activityListeners.clear();
+  state.navListeners = {};
+  state.mirrorAvailable = true;
+  state.stageProps = null;
+  state.mounts = 0;
+  state.unmounts = 0;
+  state.consumeCalls = 0;
+  state.texts = [];
+  state.buttons = [];
+  state.goBack.mockClear();
+}
+
+async function mountRoute(key: string) {
+  const document = { nodeType: 9, addEventListener() {}, removeEventListener() {} };
+  const container = {
+    nodeType: 1,
+    tagName: "DIV",
+    namespaceURI: "http://www.w3.org/1999/xhtml",
+    ownerDocument: document,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  vi.stubGlobal("document", document);
+  vi.stubGlobal("window", { document, HTMLIFrameElement: EventTarget });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(container as unknown as HTMLElement);
+  const { MirrorRouteScreen } = await import("./MirrorRouteScreen");
+  await act(async () => {
+    root.render(
+      createElement(MirrorRouteScreen, {
+        route: {
+          name: "Mirror",
+          key,
+          params: { selection: { macId: "mac-1", revision: "r1" } },
+        },
+      } as never),
+    );
+  });
+  return root;
+}
+
+it("keeps an Android Activity stop through a later pause and names the stop", async () => {
+  resetRoute("android");
+  const root = await mountRoute("mirror-android-stop-active");
+  try {
+    expect(state.mounts).toBe(1);
+    expect(state.consumeCalls).toBe(1);
+    const retire = vi.fn();
+    state.stageProps!.subscribeToRouteInactive(retire);
+
+    // Home can stop the Activity while AppState still reads active. The stop
+    // retires the stage and is reported as such, not as a blur.
+    await act(async () => {
+      for (const listener of state.activityListeners) listener();
+    });
+    expect(retire).toHaveBeenCalledExactlyOnceWith("stopped");
+    expect(state.unmounts).toBe(1);
+    expect(state.consumeCalls).toBe(1);
+
+    // A later pause is not a return: the kept press waits for active.
+    state.appState = "background";
+    await act(async () => {
+      for (const listener of state.appListeners) listener("background");
+    });
+    expect(state.mounts).toBe(1);
+    expect(state.unmounts).toBe(1);
+    expect(state.texts.join(" ")).not.toContain("Mirror isn’t available");
+
+    state.appState = "active";
+    await act(async () => {
+      for (const listener of state.appListeners) listener("active");
+    });
+    expect(state.mounts).toBe(2);
+    expect((state.stageProps as { resuming?: boolean } | null)?.resuming).toBe(true);
+    expect(state.consumeCalls).toBe(1);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    state.platform = "ios";
+  }
+});
+
+it("does not resume an Android stopped press after a navigation blur forgets it", async () => {
+  resetRoute("android");
+  const root = await mountRoute("mirror-android-stop-blur");
+  try {
+    const retire = vi.fn();
+    state.stageProps!.subscribeToRouteInactive(retire);
+
+    await act(async () => {
+      for (const listener of state.activityListeners) listener();
+    });
+    expect(state.unmounts).toBe(1);
+
+    // A navigation blur still owns the press, even after a stop: it forgets
+    // the press and shows the unavailable panel instead of keeping it.
+    state.texts = [];
+    act(() => {
+      for (const listener of state.navListeners["blur"] ?? []) listener();
+    });
+    expect(retire.mock.calls).toEqual([["stopped"], ["blur"]]);
+    expect(state.texts.join(" ")).toContain("Mirror isn’t available");
+
+    // Returning to active reaches the stopped-return guard with the press
+    // gone: nothing remounts and nothing is consumed again.
+    state.appState = "background";
+    await act(async () => {
+      for (const listener of state.appListeners) listener("background");
+    });
+    state.appState = "active";
+    await act(async () => {
+      for (const listener of state.appListeners) listener("active");
+    });
+    expect(state.mounts).toBe(1);
+    expect(state.consumeCalls).toBe(1);
+    expect(state.texts.join(" ")).toContain("Mirror isn’t available");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    state.platform = "ios";
+  }
+});
+
+it("does not resume an Android stopped press after the route loses focus", async () => {
+  resetRoute("android");
+  const root = await mountRoute("mirror-android-stop-focus");
+  try {
+    await act(async () => {
+      for (const listener of state.activityListeners) listener();
+    });
+    expect(state.unmounts).toBe(1);
+
+    // Losing focus without a blur event still blocks the return: only a
+    // focused route that kept its press resumes.
+    state.focused = false;
+    state.appState = "background";
+    await act(async () => {
+      for (const listener of state.appListeners) listener("background");
+    });
+    state.appState = "active";
+    await act(async () => {
+      for (const listener of state.appListeners) listener("active");
+    });
+    expect(state.mounts).toBe(1);
+    expect(state.consumeCalls).toBe(1);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    state.platform = "ios";
+    state.focused = true;
   }
 });
