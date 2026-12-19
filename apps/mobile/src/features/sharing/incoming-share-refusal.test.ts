@@ -57,6 +57,7 @@ vi.mock("expo-file-system", () => {
 import {
   buildIncomingShareDraft,
   classifyIncomingShare,
+  classifyIncomingShareForServer,
   type IncomingShareDraft,
 } from "./incoming-share-model";
 import { receiveIncomingShare } from "./incoming-share-intake";
@@ -70,6 +71,33 @@ const draft = (over: Partial<IncomingShareDraft>): IncomingShareDraft => ({
   attachments: [],
   warnings: [],
   ...over,
+});
+
+type DraftAttachment = IncomingShareDraft["attachments"][number];
+type ServerConfigInput = Parameters<typeof classifyIncomingShareForServer>[1];
+
+const fileAttachment: DraftAttachment = {
+  id: "file-1",
+  type: "file",
+  name: "a.txt",
+  mimeType: "text/plain",
+  sizeBytes: 16,
+  fileUri: "file:///tmp/a.txt",
+};
+
+const imageAttachment: DraftAttachment = {
+  id: "image-1",
+  type: "image",
+  name: "a.png",
+  mimeType: "image/png",
+  sizeBytes: 16,
+  previewUri: "file:///tmp/a.png",
+  dataUrl: "data:image/png;base64,AAAA",
+};
+
+const serverWithoutFiles: ServerConfigInput = { environment: { capabilities: {} } };
+const serverWithFiles = (maxUploadBytes: number): ServerConfigInput => ({
+  environment: { capabilities: { fileAttachments: { maxUploadBytes } } },
 });
 
 describe("refused incoming share", () => {
@@ -150,9 +178,154 @@ describe("refused incoming share", () => {
     expect(showRefusal).not.toHaveBeenCalled();
   });
 
+  it("stores an accepted share without showing a refusal", async () => {
+    files.clear();
+    const showRefusal = vi.fn();
+    const result = await receiveIncomingShare({
+      payloads: [{ shareType: "text", value: "hello" }],
+      resolvedPayloads: [],
+      fileReader: {
+        readBase64: async () => "",
+        removeOwnedFile: async () => {},
+      },
+      id: "accepted",
+      createdAt: "2026-01-04T00:00:00.000Z",
+      serverConfig: null,
+      showRefusal,
+    } as never);
+    expect(result.status).toBe("accepted");
+    expect(showRefusal).not.toHaveBeenCalled();
+    expect(
+      (await loadIncomingShareDrafts()).map((saved) => ({ id: saved.id, text: saved.text })),
+    ).toEqual([{ id: "accepted", text: "hello" }]);
+  });
+
   it("puts the refusal on screen through the dialog by default", async () => {
     const Dialog = await import("../../components/ui/Dialog");
     await receiveIncomingShare(fileShare());
-    expect(Dialog.alert).toHaveBeenCalledWith(expect.any(String), expect.stringContaining("files"));
+    expect(Dialog.alert).toHaveBeenCalledWith("Share not added", expect.stringContaining("files"));
+  });
+});
+
+describe("classifyIncomingShare branches", () => {
+  it.each([
+    ["text", draft({ text: "hello" }), "accepted"],
+    ["padded text", draft({ text: "  hello  " }), "accepted"],
+    ["an attachment without text", draft({ attachments: [imageAttachment] }), "accepted"],
+    ["whitespace-only text", draft({ text: " \n\t " }), "refused"],
+    ["an empty share", draft({}), "refused"],
+  ] as const)("%s", (_name, input, status) => {
+    expect(classifyIncomingShare(input).status).toBe(status);
+  });
+
+  it.each([
+    [
+      "joins multiple warnings with newlines",
+      draft({ warnings: ["'a' is empty or could not be read.", "'b' was skipped."] }),
+      "'a' is empty or could not be read.\n'b' was skipped.",
+    ],
+    [
+      "falls back to the plain refusal when there are no warnings",
+      draft({}),
+      "This share had nothing that can be added to a message.",
+    ],
+    [
+      "falls back for whitespace-only text too",
+      draft({ text: "   " }),
+      "This share had nothing that can be added to a message.",
+    ],
+  ] as const)("%s", (_name, input, reason) => {
+    const outcome = classifyIncomingShare(input);
+    expect(outcome.status).toBe("refused");
+    if (outcome.status === "refused") expect(outcome.reason).toBe(reason);
+  });
+});
+
+describe("classifyIncomingShareForServer branches", () => {
+  it.each([
+    [
+      "waits for an unknown server limit for a shared file",
+      draft({ attachments: [fileAttachment] }),
+      null,
+      "pending",
+      0,
+      null,
+    ],
+    [
+      "accepts an image with no server config",
+      draft({ attachments: [imageAttachment] }),
+      null,
+      "accepted",
+      1,
+      null,
+    ],
+    [
+      "accepts text when the server skips its file",
+      draft({ text: "hello", attachments: [fileAttachment] }),
+      serverWithoutFiles,
+      "accepted",
+      0,
+      "does not support files",
+    ],
+    [
+      "accepts a file within the server limit",
+      draft({ attachments: [fileAttachment] }),
+      serverWithFiles(1024),
+      "accepted",
+      1,
+      null,
+    ],
+    [
+      "refuses a file over the server limit",
+      draft({ attachments: [{ ...fileAttachment, sizeBytes: 2048 }] }),
+      serverWithFiles(1024),
+      "refused",
+      0,
+      "exceeds the 1 KB attachment limit",
+    ],
+  ] as const)("%s", (_name, input, config, status, attachmentCount, text) => {
+    const outcome = classifyIncomingShareForServer(input, config);
+    expect(outcome.status).toBe(status);
+    if (outcome.status === "pending") return;
+    expect(outcome.draft.attachments).toHaveLength(attachmentCount);
+    if (outcome.status === "accepted") {
+      if (text === null) {
+        expect(outcome.draft.warnings).toEqual([]);
+      } else {
+        expect(outcome.draft.warnings.join("\n")).toContain(text);
+      }
+    } else if (text !== null) {
+      expect(outcome.reason).toContain(text);
+    }
+  });
+
+  it("does not repeat a server-filter warning already on the draft", () => {
+    const input = draft({ attachments: [fileAttachment] });
+    const first = classifyIncomingShareForServer(input, serverWithoutFiles);
+    expect(first.status).toBe("refused");
+    if (first.status !== "refused") return;
+    const repeated = classifyIncomingShareForServer(
+      { ...input, warnings: [first.reason] },
+      serverWithoutFiles,
+    );
+    expect(repeated.status).toBe("refused");
+    if (repeated.status === "refused") {
+      expect(repeated.reason).toBe(first.reason);
+      expect(repeated.draft.warnings).toEqual([first.reason]);
+    }
+  });
+
+  it("keeps draft warnings ahead of server filter warnings that survive", () => {
+    const outcome = classifyIncomingShareForServer(
+      draft({ text: "hello", attachments: [fileAttachment], warnings: ["earlier warning"] }),
+      serverWithoutFiles,
+    );
+    expect(outcome.status).toBe("accepted");
+    if (outcome.status === "accepted") {
+      expect(outcome.draft.warnings).toEqual([
+        "earlier warning",
+        "'a.txt' was skipped because this server does not support files.",
+      ]);
+    }
   });
 });
