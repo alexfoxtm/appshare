@@ -39,8 +39,12 @@ export function MirrorInstalledApps(props: {
   readonly rowWidth: number;
   /** A chip is a window filter, so an app with a chip has no installed row. */
   readonly hidden: boolean;
-  /** One list refresh after an app opened (or was already open), so its window can appear. */
-  readonly onOpened: () => void;
+  /**
+   * The note and one list refresh after an app opened (or was already open),
+   * so its window can appear. The chooser shows the note: this section is
+   * remounted by the refresh it starts.
+   */
+  readonly onOpened: (note: string) => void;
 }) {
   const gt = useGT();
   const [phase, setPhase] = useState<CatalogPhase>("idle");
@@ -79,6 +83,15 @@ export function MirrorInstalledApps(props: {
       });
   };
 
+  const noteFor = (app: InstalledApp, result: InstalledAppOpenResult): string =>
+    result.note?.trim()
+      ? result.note.trim()
+      : result.outcome === "alreadyOpen"
+        ? gt`Already open on your Mac.`
+        : result.outcome === "couldNotOpen"
+          ? gt`Couldn’t open ${app.app}.`
+          : gt`Opened on your Mac.`;
+
   const openApp = (app: InstalledApp) => {
     if (openingRef.current || offerId === null) return;
     const open = getAppShareMirror().openInstalledApp;
@@ -91,7 +104,7 @@ export function MirrorInstalledApps(props: {
         setNote({ choiceId: app.id, result });
         // The chooser's list is frozen: an app that opened, or was already
         // open, only shows its window after one refresh. A refusal does not.
-        if (result.outcome !== "couldNotOpen") props.onOpened();
+        if (result.outcome !== "couldNotOpen") props.onOpened(noteFor(app, result));
       })
       .catch(() => setNote({ choiceId: app.id, result: { outcome: "couldNotOpen" } }))
       .finally(() => {
@@ -101,16 +114,7 @@ export function MirrorInstalledApps(props: {
   };
 
   const notedApp = note === null ? undefined : apps.find((app) => app.id === note.choiceId);
-  const noteText =
-    note === null || notedApp === undefined
-      ? null
-      : note.result.note?.trim()
-        ? note.result.note.trim()
-        : note.result.outcome === "alreadyOpen"
-          ? gt`Already open on your Mac.`
-          : note.result.outcome === "couldNotOpen"
-            ? gt`Couldn’t open ${notedApp.app}.`
-            : gt`Opened on your Mac.`;
+  const noteText = note === null || notedApp === undefined ? null : noteFor(notedApp, note.result);
 
   return (
     <MirrorRegion region="apps" pointerEvents="auto" style={{ gap: 8 }}>

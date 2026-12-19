@@ -1040,6 +1040,37 @@ it("refreshes the list once per open, and never for a refusal", async () => {
   expect(ui.text()).toContain("Couldn’t open Safari.");
 });
 
+it("keeps the Opened note through the restart’s pending state", async () => {
+  const restarts = { count: 0 };
+  current = session({
+    restartWindow: () => {
+      restarts.count += 1;
+    },
+  });
+  harness.nativeModule.requestInstalledApps = async () => [{ id: "c1", app: "Safari" }];
+  harness.nativeModule.openInstalledApp = async () => ({ outcome: "opened" });
+  await using ui = await renderStage();
+  await ui.press("Open an app");
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  expect(restarts.count).toBe(1);
+
+  // The retry clears the offer and remounts the installed section: the note
+  // lives in the chooser now, beside the pending wait, never an empty list.
+  current = session({
+    restarting: true,
+    windowRestart: { phase: "running" },
+    pendingOffer: undefined,
+    sources: {
+      screen: { offered: true, canControl: false, displays: [] },
+      window: { offered: false },
+    },
+  });
+  await ui.rerender();
+  expect(ui.text()).toContain("Opened on your Mac.");
+  expect(ui.text()).toContain("Loading windows…");
+  expect(ui.text()).not.toContain("No windows are available");
+});
+
 it("keeps the Open an app header when the catalog comes back empty", async () => {
   harness.nativeModule.requestInstalledApps = async (opts) => {
     harness.installedAsks.push(opts);

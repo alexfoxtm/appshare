@@ -2241,6 +2241,9 @@ export function useMirrorSession(
   const restartWindow = useCallback(async () => {
     if (!mayAct() || teardownRef.current || disconnecting) return;
     if (windowRestartRef.current?.phase === "running") return;
+    // A picked window owns the share now: a late open answer must not tear
+    // it down and reopen the chooser.
+    if (choiceRef.current !== null || windowChoice.current !== null) return;
     const previous = macWindowRef.current;
     const closed = snapshot.connection?.phase === "closed" ? snapshot.connection : null;
     const ended = snapshot.share?.phase === "ended" ? snapshot.share : null;

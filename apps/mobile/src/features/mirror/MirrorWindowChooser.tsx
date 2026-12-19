@@ -174,6 +174,9 @@ export function MirrorWindowChooser(props: {
   const [query, setQuery] = useState("");
   const [app, setApp] = useState<string | null>(null);
   const [slowHint, setSlowHint] = useState(false);
+  // Kept here, not in the installed section: the refresh an open starts
+  // remounts that section, and the note must outlive it.
+  const [openedNote, setOpenedNote] = useState<string | null>(null);
   // The window this chooser is opening, kept from the press itself with the
   // icon already on the phone: the list is withdrawn once the choice is sent,
   // and the wait still shows which window is coming.
@@ -407,12 +410,12 @@ export function MirrorWindowChooser(props: {
         keyboardDismissMode="interactive"
         refreshControl={refreshControl}
       >
-        {props.note ? (
+        {(openedNote ?? props.note) ? (
           <AppText
             accessibilityLiveRegion="polite"
             className="rounded-xl bg-secondary px-3 py-2 text-sm text-secondary-foreground"
           >
-            {props.note}
+            {openedNote ?? props.note}
           </AppText>
         ) : null}
         {choices.length > 0 ? (
@@ -523,7 +526,10 @@ export function MirrorWindowChooser(props: {
           hidden={app !== null}
           fontScale={props.fontScale}
           offerId={installedListable ? props.artworkOfferId : null}
-          onOpened={props.onRestart}
+          onOpened={(note) => {
+            setOpenedNote(note);
+            props.onRestart();
+          }}
           query={query}
           rowWidth={rowWidth}
         />

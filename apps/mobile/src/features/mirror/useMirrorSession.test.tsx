@@ -3065,6 +3065,47 @@ it("keeps the accepted window start when a choice is rejected and retries", asyn
   await harness.dispose();
 });
 
+it("leaves a chosen window share up when a late open answer asks for a restart", async () => {
+  const harness = setup();
+  const { api } = harness;
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  api.live.connection = connectedA;
+  await act(async () => api.emit("onSourcesChanged", windowPickerSources));
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "macWindow" });
+  });
+  await act(async () => api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer)));
+
+  api.shareChoices.push({});
+  api.live.share = {
+    phase: "sharing",
+    target: "window",
+    app: "Notes",
+    title: "Note",
+    picture: { width: 400, height: 300 },
+  };
+  await act(async () => {
+    await harness.latest().chooseWindow("w1");
+  });
+  await act(async () => api.gates.windowShare.resolve());
+  expect(harness.latest().share).toEqual(api.live.share);
+
+  // Open an app resolves late and asks the chooser for a refresh. The picked
+  // window owns the share: the retry is refused before any teardown.
+  const calls = [...api.calls];
+  const attemptCalls = [...api.attemptCalls];
+  await act(async () => {
+    await harness.latest().restartWindow();
+  });
+  expect(harness.latest().restarting).toBe(false);
+  expect(harness.latest().share).toEqual(api.live.share);
+  expect(api.calls).toEqual(calls);
+  expect(api.attemptCalls).toEqual(attemptCalls);
+  await harness.dispose();
+});
+
 it.each(["share read first", "teardown read first"] as const)(
   "fences a pending share in both ownership read orders: %s",
   async (order) => {
