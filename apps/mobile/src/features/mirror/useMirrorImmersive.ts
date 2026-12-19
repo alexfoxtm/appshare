@@ -72,9 +72,10 @@ export function useAndroidSystemBarsHidden(hidden: boolean): void {
 }
 
 /**
- * The insets and native metrics to lay out with: while the status bar is hidden, the room it
- * had in this window geometry is kept (the rules in mirrorImmersive.ts), so the picture, toolbar
- * and vertical side bar never move because of the hide. A popped screen's options die with it.
+ * The insets and native metrics to lay out with: while the system bars are hidden, the room
+ * they had in this window geometry is kept (the rules in mirrorImmersive.ts), so the picture,
+ * toolbar and vertical side bar never move because of the hide. The IME's own bottom edge
+ * still passes. A popped screen's options die with it.
  */
 export function useMirrorInsetHold(input: {
   readonly geometry: string;
@@ -82,6 +83,8 @@ export function useMirrorInsetHold(input: {
   readonly metrics: NativeLayoutMetrics | null;
   /** The same fact that hides the system bars: the extension follows it. */
   readonly barsHidden: boolean;
+  /** The IME is lifting the bottom edge: its height is not bar room to hold. */
+  readonly keyboardOwnsBottom: boolean;
 }): {
   readonly insets: MirrorInsetEdges;
   readonly metrics: NativeLayoutMetrics | null;
@@ -100,7 +103,7 @@ export function useMirrorInsetHold(input: {
   /* oxlint-enable react/set-state-in-effect */
   const current = hold !== null && hold.geometry === input.geometry ? hold : null;
   return {
-    insets: heldMirrorInsets(current, input.insets),
+    insets: heldMirrorInsets(current, input.insets, input.keyboardOwnsBottom),
     metrics: heldMirrorMetrics(current, input.metrics),
     barsAway: mirrorBarsAway(current, input.insets),
   };

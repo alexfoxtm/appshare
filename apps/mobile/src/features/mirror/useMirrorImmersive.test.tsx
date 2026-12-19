@@ -171,8 +171,9 @@ function HoldProbe(props: {
   insets: MirrorInsetEdges;
   metrics: NativeLayoutMetrics | null;
   barsHidden: boolean;
+  keyboardOwnsBottom?: boolean;
 }) {
-  const held = useMirrorInsetHold(props);
+  const held = useMirrorInsetHold({ ...props, keyboardOwnsBottom: props.keyboardOwnsBottom ?? false });
   records.push(held);
   return null;
 }
@@ -199,9 +200,23 @@ test("the hold keeps the bar's room across a hide and the keyboard's edge passes
       insets={{ ...hidden, bottom: 300 }}
       metrics={metrics(hidden)}
       barsHidden
+      keyboardOwnsBottom
     />,
   );
   expect(records.at(-1)?.insets).toEqual({ top: 59, bottom: 300, left: 0, right: 84 });
+  await harness.dispose();
+});
+
+test("the bottom bar room is held across the hide like the other edges", async () => {
+  const harness = setup();
+  await harness.render(
+    <HoldProbe geometry="390x844" insets={shown} metrics={null} barsHidden={false} />,
+  );
+  // The navigation bar hide drops the bottom inset to zero.
+  await harness.render(
+    <HoldProbe geometry="390x844" insets={{ ...hidden, bottom: 0 }} metrics={null} barsHidden />,
+  );
+  expect(records.at(-1)?.insets).toEqual({ top: 59, bottom: 34, left: 0, right: 84 });
   await harness.dispose();
 });
 

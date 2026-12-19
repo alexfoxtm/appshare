@@ -484,15 +484,16 @@ export function MirrorStage(props: {
   // starts a fresh hold. iOS hides the status bar; Android hides both bars.
   const barsHidden = mountPicture && props.active && props.foreground;
 
-  // The status bar's room is held across its hide (mirrorImmersive.ts), so
+  // The system bars' room is held across their hide (mirrorImmersive.ts), so
   // the picture, the toolbar and the vertical side bar lay out exactly as they did
-  // with the bar; a new window geometry starts the hold over, keeping the
-  // hidden fact.
+  // with the bars; a new window geometry starts the hold over, keeping the
+  // hidden fact. The IME's reserved slot still owns the bottom edge.
   const insetHold = useMirrorInsetHold({
     geometry: mirrorGeometryKey({ width, height, hinge }),
     insets: insetPlan.safeArea,
     metrics: reportedMetrics,
     barsHidden,
+    keyboardOwnsBottom: keyboardReservedHeight > 0,
   });
   const insets = insetHold.insets;
   const metrics = insetHold.metrics;

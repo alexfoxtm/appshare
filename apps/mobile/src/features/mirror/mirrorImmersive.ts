@@ -45,11 +45,17 @@ export type MirrorInsetHold = {
   readonly barsHidden: boolean;
 };
 
-/** The status bar never sits at the bottom: the keyboard owns that edge. */
-function holdEdges(held: MirrorInsetEdges, current: MirrorInsetEdges): MirrorInsetEdges {
+/** The status bar and the Android navigation bar never share the bottom with the IME. */
+function holdEdges(
+  held: MirrorInsetEdges,
+  current: MirrorInsetEdges,
+  keyboardOwnsBottom: boolean,
+): MirrorInsetEdges {
   return {
     top: Math.max(held.top, current.top),
-    bottom: current.bottom,
+    // A keyboard height is not bar room: while the IME owns the edge the
+    // record keeps the bar's bottom, and the layout reads the IME's own.
+    bottom: keyboardOwnsBottom ? held.bottom : Math.max(held.bottom, current.bottom),
     left: Math.max(held.left, current.left),
     right: Math.max(held.right, current.right),
   };
@@ -73,6 +79,8 @@ export function observeInsetHold(
     readonly insets: MirrorInsetEdges;
     readonly metrics: NativeLayoutMetrics | null;
     readonly barsHidden: boolean;
+    /** The IME owns the bottom edge: its height is never remembered as bar room. */
+    readonly keyboardOwnsBottom: boolean;
   },
 ): MirrorInsetHold {
   if (previous === null || previous.geometry !== input.geometry) {
@@ -80,12 +88,13 @@ export function observeInsetHold(
     // hidden fact comes along, so the fresh hold still names the bars away.
     return {
       geometry: input.geometry,
-      edges: { ...input.insets },
+      // A keyboard already up owns the bottom: nothing of it is kept.
+      edges: { ...input.insets, bottom: input.keyboardOwnsBottom ? 0 : input.insets.bottom },
       metrics: input.metrics,
       barsHidden: input.barsHidden,
     };
   }
-  const edges = holdEdges(previous.edges, input.insets);
+  const edges = holdEdges(previous.edges, input.insets, input.keyboardOwnsBottom);
   const metrics =
     input.metrics === null ||
     previous.metrics === null ||
@@ -103,12 +112,19 @@ export function observeInsetHold(
     : { geometry: input.geometry, edges, metrics, barsHidden: input.barsHidden };
 }
 
-/** The layout insets: the real ones, or the held room while the bar is away. */
+/**
+ * The layout insets: the real ones, or the held room while the bars are away.
+ * While the IME owns the bottom edge its own height is the bottom, never the
+ * remembered bar room.
+ */
 export function heldMirrorInsets(
   hold: MirrorInsetHold | null,
   current: MirrorInsetEdges,
+  keyboardOwnsBottom: boolean,
 ): MirrorInsetEdges {
-  return hold === null ? current : holdEdges(hold.edges, current);
+  if (hold === null) return current;
+  const held = holdEdges(hold.edges, current, false);
+  return keyboardOwnsBottom ? { ...held, bottom: current.bottom } : held;
 }
 
 /**
