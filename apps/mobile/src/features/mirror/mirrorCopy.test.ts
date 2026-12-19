@@ -13,6 +13,7 @@ import {
   describeMirrorError,
   MAC_NOTE_LIMIT,
   mirrorStatusCopy,
+  windowWaitReason,
 } from "./mirrorCopy.ts";
 
 describe("describeCloseGuidance", () => {
@@ -97,4 +98,40 @@ describe("describeMicrophoneNotice", () => {
     expect(describeMicrophoneNotice("replaced")).toBe("Another phone took the microphone");
     expect(describeMicrophoneNotice(null)).toBeNull();
   });
+});
+
+describe("window wait copy", () => {
+  test.each([
+    ["Safari", "Safari is not sending a picture yet"],
+    ["  Safari  ", "Safari is not sending a picture yet"],
+    ["", "The window is not sending a picture yet"],
+    [" \t ", "The window is not sending a picture yet"],
+  ] as const)("windowWaitingNoPicture(%j) names the window or falls back", (app, title) => {
+    expect(mirrorStatusCopy.windowWaitingNoPicture(app)).toBe(title);
+  });
+
+  test.each([
+    ["Safari", "Safari is hidden on the Mac."],
+    ["  Safari  ", "Safari is hidden on the Mac."],
+    ["", "The app is hidden on the Mac."],
+    [" \t ", "The app is hidden on the Mac."],
+  ] as const)("windowWaitingAppHidden(%j) names the app or falls back", (app, title) => {
+    expect(mirrorStatusCopy.windowWaitingAppHidden(app)).toBe(title);
+  });
+
+  test.each([
+    ["minimized", "Safari", "The window is minimized on the Mac."],
+    ["otherSpace", "Safari", "The window is on another Space on the Mac."],
+    ["appHidden", "Safari", "Safari is hidden on the Mac."],
+    ["appHidden", "", "The app is hidden on the Mac."],
+  ] as const)(
+    "windowWaitReason(%s) renders fixed copy, never the raw code",
+    (reason, app, title) => {
+      const line = windowWaitReason(reason, app);
+      expect(line).toBe(title);
+      expect(line).not.toBe(reason);
+      expect(line).not.toContain("otherSpace");
+      expect(line).not.toContain("appHidden");
+    },
+  );
 });
