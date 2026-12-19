@@ -1,8 +1,9 @@
 /**
- * The two immersive hooks: the status bar option follows the picture on iOS and is never
- * touched on Android, and the inset hold keeps the layout still across a hide while letting a
- * new geometry and the keyboard's edge through. Rendered through react-dom with the repo's
- * minimal DOM stub, like the other mounted mobile tests.
+ * The immersive hooks: the status bar option follows the picture on iOS and is never
+ * touched on Android, the Android bars hide with the picture and follow the app state,
+ * and the inset hold keeps the layout still across a hide while letting a new geometry
+ * and the keyboard's edge through. Rendered through react-dom with the repo's minimal
+ * DOM stub, like the other mounted mobile tests.
  */
 
 import { act, type ReactNode } from "react";
@@ -11,6 +12,18 @@ import { beforeEach, expect, test, vi } from "vite-plus/test";
 
 const platform = vi.hoisted(() => ({ os: "ios" }));
 const writer = vi.hoisted(() => ({ setOptions: vi.fn() }));
+const appState = vi.hoisted(() => {
+  const listeners = new Set<(state: string) => void>();
+  return {
+    currentState: "active",
+    listeners,
+    emit(state: string) {
+      appState.currentState = state;
+      for (const listener of listeners) listener(state);
+    },
+  };
+});
+const native = vi.hoisted(() => ({ setSystemBarsHidden: vi.fn() }));
 
 vi.mock("react-native", () => ({
   Platform: {
@@ -18,14 +31,30 @@ vi.mock("react-native", () => ({
       return platform.os;
     },
   },
+  AppState: {
+    get currentState() {
+      return appState.currentState;
+    },
+    addEventListener: (_type: string, listener: (state: string) => void) => {
+      appState.listeners.add(listener);
+      return { remove: () => appState.listeners.delete(listener) };
+    },
+  },
 }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ setOptions: writer.setOptions }),
 }));
+vi.mock("expo", () => ({
+  requireOptionalNativeModule: () => (platform.os === "android" ? native : null),
+}));
 
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import type { MirrorInsetEdges } from "./mirrorImmersive.ts";
-import { useMirrorImmersiveStatusBar, useMirrorInsetHold } from "./useMirrorImmersive";
+import {
+  useAndroidSystemBarsHidden,
+  useMirrorImmersiveStatusBar,
+  useMirrorInsetHold,
+} from "./useMirrorImmersive";
 
 function setup() {
   const document = { nodeType: 9, addEventListener() {}, removeEventListener() {} };
@@ -60,6 +89,9 @@ function StatusProbe({ hidden }: { hidden: boolean }) {
 beforeEach(() => {
   platform.os = "ios";
   writer.setOptions.mockClear();
+  native.setSystemBarsHidden.mockClear();
+  appState.currentState = "active";
+  appState.listeners.clear();
 });
 
 test("iOS hides the bar with the picture and restores it after", async () => {
@@ -71,11 +103,45 @@ test("iOS hides the bar with the picture and restores it after", async () => {
   await harness.dispose();
 });
 
-test("Android writes nothing: its path waits for a device pass", async () => {
+test("Android writes no status bar option", async () => {
   platform.os = "android";
   const harness = setup();
   await harness.render(<StatusProbe hidden />);
   expect(writer.setOptions).not.toHaveBeenCalled();
+  await harness.dispose();
+});
+
+function BarsProbe({ hidden }: { hidden: boolean }) {
+  useAndroidSystemBarsHidden(hidden);
+  return null;
+}
+
+test("Android hides both bars with the picture and gives them back when it ends", async () => {
+  platform.os = "android";
+  const harness = setup();
+  await harness.render(<BarsProbe hidden />);
+  expect(native.setSystemBarsHidden).toHaveBeenLastCalledWith(true);
+  await harness.render(<BarsProbe hidden={false} />);
+  expect(native.setSystemBarsHidden).toHaveBeenLastCalledWith(false);
+  await harness.dispose();
+  expect(native.setSystemBarsHidden).toHaveBeenLastCalledWith(false);
+});
+
+test("a background shows the bars and the return hides them again", async () => {
+  platform.os = "android";
+  const harness = setup();
+  await harness.render(<BarsProbe hidden />);
+  await act(async () => appState.emit("background"));
+  expect(native.setSystemBarsHidden).toHaveBeenLastCalledWith(false);
+  await act(async () => appState.emit("active"));
+  expect(native.setSystemBarsHidden).toHaveBeenLastCalledWith(true);
+  await harness.dispose();
+});
+
+test("iOS never touches the Android bars", async () => {
+  const harness = setup();
+  await harness.render(<BarsProbe hidden />);
+  expect(native.setSystemBarsHidden).not.toHaveBeenCalled();
   await harness.dispose();
 });
 
