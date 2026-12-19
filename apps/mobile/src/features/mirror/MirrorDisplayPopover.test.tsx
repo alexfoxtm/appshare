@@ -5230,34 +5230,40 @@ it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async (
   // the single-row strip docks above the keyboard.
   keyboard.visible = true;
   keyboard.height = 300;
-  const activeFill =
-    process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "bg-primary" : "bg-[#0A84FF]";
+  const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
+  const activeFill = isAndroid ? "bg-primary" : "bg-[#0A84FF]";
+  const roundSurface = isAndroid ? "bg-card" : "bg-[#222326]";
+  const menuSurface = isAndroid ? "bg-card" : "bg-[#1C1C1E]";
+  const keyRowSurface = isAndroid ? "bg-card" : "bg-[#141517]";
   try {
     await using ui = await openPopover({ openDisplay: false });
-    // X is the secondary-destructive tonal rose, never a solid red slab.
+    // X is the secondary-destructive tonal target, never a solid red slab.
     const exit = ui.button("Disconnect")!;
     expect(exit.getAttribute("data-class")).toContain("rounded-full");
-    expect(exit.getAttribute("data-class")).toContain("bg-[#222326]");
-    expect(exit.getAttribute("data-class")).toContain("bg-[#FF6961]/[0.16]");
-    expect(exit.getAttribute("data-class")).not.toContain("bg-danger");
+    expect(exit.getAttribute("data-class")).toContain(roundSurface);
+    if (isAndroid) expect(exit.getAttribute("data-class")).toContain("bg-danger");
+    else {
+      expect(exit.getAttribute("data-class")).toContain("bg-[#FF6961]/[0.16]");
+      expect(exit.getAttribute("data-class")).not.toContain("bg-danger");
+    }
     // The strip docks above the IME, so its hide action carries the resting
     // tonal circle (the corner toggle is not drawn while the strip is up; the
     // active squircle state is pinned per platform in MirrorChromeSurface.test.tsx).
     const hide = ui.button("Hide keyboard")!;
     expect(hide.getAttribute("aria-selected")).toBe("false");
     expect(hide.getAttribute("data-class")).toContain("rounded-full");
-    expect(hide.getAttribute("data-class")).toContain("bg-[#222326]");
+    expect(hide.getAttribute("data-class")).toContain(roundSurface);
     expect(hide.getAttribute("data-class")).not.toContain(activeFill);
-    // The overflow menu is the dark M3 surface with tonal selected rows.
+    // The overflow menu is the M3 surface with tonal selected rows.
     await ui.press("More options");
     const menu = ui.container.querySelector('[role="menu"]')!;
     expect(menu.getAttribute("data-class")).toContain("rounded-2xl");
-    expect(menu.getAttribute("data-class")).toContain("bg-[#1C1C1E]");
+    expect(menu.getAttribute("data-class")).toContain(menuSurface);
     // No key grant here: the Keys row is absent rather than a dead row.
     expect(ui.button("Keys")).toBeNull();
-    // The key strip is one dark row owned by the command strip.
+    // The key strip is one row owned by the command strip.
     const strip = ui.container.querySelector('[aria-label="Key row"]')!;
-    expect(strip.getAttribute("data-class")).toContain("bg-[#141517]");
+    expect(strip.getAttribute("data-class")).toContain(keyRowSurface);
     const keys = [...strip.querySelectorAll('button[aria-label$="key"]')];
     expect(keys.length).toBeGreaterThanOrEqual(7);
     for (const key of keys) {

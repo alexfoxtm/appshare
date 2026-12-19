@@ -1,6 +1,6 @@
 import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 
 import type {
   HostSettings,
@@ -25,6 +25,15 @@ import { MirrorQualitySection } from "./MirrorQualitySection";
 import { qualitySummary } from "./mirrorQuality.ts";
 
 export type MirrorMenuPage = "root" | "quality" | "spaces";
+
+// The menu platter follows the Material palette on Android and stays the fixed
+// dark surface on iOS, so its text roles move with it.
+const android = Platform.OS === "android";
+const MENU_NOTE = android ? "text-foreground-muted" : "text-white/60";
+const MENU_SECTION = android ? "text-foreground-muted" : "text-[#BFC1C7]";
+const MENU_SECTION_TINT = android ? "accent-foreground-muted" : "accent-[#BFC1C7]";
+const MENU_TITLE = android ? "text-foreground" : "text-[#F5F5F5]";
+const MENU_DIVIDER = android ? "border-border" : "border-white/10";
 
 export function MirrorOverflowMenu(props: {
   readonly rect: MirrorRect;
@@ -197,7 +206,7 @@ export function MirrorOverflowMenu(props: {
             />
           ) : null}
           {props.windowShare ? (
-            <AppText className="px-4 pb-1 text-xs text-white/60">
+            <AppText className={`px-4 pb-1 text-xs ${MENU_NOTE}`}>
               {gt`Window shares use Direct Touch.`}
             </AppText>
           ) : null}
@@ -292,10 +301,10 @@ export function MirrorOverflowMenu(props: {
               })
             : null}
           {props.sendFiles ? (
-            <View className="mt-1 border-t border-white/10 pt-2">
+            <View className={`mt-1 border-t ${MENU_DIVIDER} pt-2`}>
               <AppText
                 accessibilityRole="header"
-                className="px-4 pb-1 text-xs font-t3-bold uppercase text-[#BFC1C7]"
+                className={`px-4 pb-1 text-xs font-t3-bold uppercase ${MENU_SECTION}`}
               >
                 {gt`Files`}
               </AppText>
@@ -306,7 +315,7 @@ export function MirrorOverflowMenu(props: {
                 filled
                 onPress={props.sendFiles.onPress}
               />
-              <AppText className="px-4 pt-1.5 text-xs text-white/60">
+              <AppText className={`px-4 pt-1.5 text-xs ${MENU_NOTE}`}>
                 {gt`Sending files closes Mirror on this iPad.`}
               </AppText>
             </View>
@@ -398,7 +407,9 @@ export function MirrorOverflowMenu(props: {
       {page === "quality" ? (
         <View className="gap-3 px-1 py-2">
           {qualitySection && !props.resolution && !props.quality?.fields ? (
-            <AppText className="px-2 text-xs font-t3-bold uppercase text-[#BFC1C7]">{gt`Resolution`}</AppText>
+            <AppText
+              className={`px-2 text-xs font-t3-bold uppercase ${MENU_SECTION}`}
+            >{gt`Resolution`}</AppText>
           ) : null}
           {qualitySection ? (
             <MirrorQualitySection
@@ -441,9 +452,9 @@ function MenuSwitchRow(props: {
   return (
     <View className="min-h-[48px] flex-row items-center gap-3 px-4 py-1">
       <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-        <SymbolView name={props.icon} size={16} tintColorClassName="accent-[#BFC1C7]" />
+        <SymbolView name={props.icon} size={16} tintColorClassName={MENU_SECTION_TINT} />
       </View>
-      <AppText className="shrink flex-1 text-[15px] font-t3-medium text-[#F5F5F5]">
+      <AppText className={`shrink flex-1 text-[15px] font-t3-medium ${MENU_TITLE}`}>
         {props.title}
       </AppText>
       <ThemedSwitch

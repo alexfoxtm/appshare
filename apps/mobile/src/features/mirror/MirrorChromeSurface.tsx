@@ -46,8 +46,44 @@ const ROUND_ICON_SIZE = Platform.OS === "android" ? 22 : 18;
 /** Neon spec §5.2: overflow row leading icon — 20 dp Android, 16 pt iOS. */
 const MENU_ICON_SIZE = Platform.OS === "android" ? 20 : 16;
 
+/**
+ * The chrome's color layer. Android follows the Material palette's roles
+ * (`--color-*` in materialYouTheme.android.ts); iOS keeps the Neon spec's fixed
+ * dark platter. The Android pairs are held to WCAG AA in mirrorHelpContrast.test.ts.
+ */
+const android = Platform.OS === "android";
+
+/** The tonal circle both grammars rest on: `#222326` on iOS, surfaceContainer on Android. */
+const CHROME_BAR = android ? "bg-card" : "bg-[#222326]";
+/** The anchored menu and help platters. */
+const CHROME_MENU = android ? "bg-card" : "bg-[#1C1C1E]";
+const CHROME_HELP = android ? "bg-card" : "bg-[#1C1D20]";
+/** The key accessory strip behind the command keys. */
+const CHROME_KEY_ROW = android ? "bg-card" : "bg-[#141517]";
+/** The display chip's avatar. */
+const CHROME_AVATAR = android ? "bg-card-alt" : "bg-[#282A2E]";
+
+const CHROME_TITLE_TEXT = android ? "text-foreground" : "text-[#F5F5F5]";
+const CHROME_BODY_TEXT = android ? "text-foreground-muted" : "text-[#BFC1C7]";
+const CHROME_TITLE_TINT = android ? "accent-foreground" : "accent-[#F5F5F5]";
+const CHROME_BODY_TINT = android ? "accent-foreground-muted" : "accent-[#BFC1C7]";
+
+/** The hairline around the platters. */
+const CHROME_BORDER = android ? "border-border" : "border-white/[0.08]";
+/** Row and header press tint inside a platter. */
+const CHROME_ROW_PRESS = android ? "active:bg-subtle-strong" : "active:bg-white/10";
+/** The display pill's press tint. */
+const CHROME_PILL_PRESS = android ? "active:bg-row-hover" : "active:bg-[#1F2024]";
+/** The 2 pt focus ring for hardware keyboards and switch control. */
+const CHROME_FOCUS = `focus:border-2 ${android ? "focus:border-primary" : "focus:border-[#0A84FF]"}`;
+
 /** Neon spec §6.1: secondary-destructive X icon — rose tint, never solid red. */
-const DESTRUCTIVE_ICON_TINT = Platform.OS === "ios" ? "accent-[#FF6961]" : "accent-[#FF8A8D]";
+const DESTRUCTIVE_ICON_TINT = android ? "accent-danger-foreground" : "accent-[#FF6961]";
+/** The destructive target's tonal fill; Android uses the error container itself. */
+const DESTRUCTIVE_FILL = android ? "bg-danger" : "bg-[#FF6961]/[0.16] active:bg-[#FF6961]/[0.28]";
+/** The selected menu row's tonal fill and the lifted action's fill. */
+const SELECTED_ROW_FILL = android ? "bg-secondary" : "bg-[#232B3D]";
+const FILLED_ROW_FILL = android ? "bg-card-alt" : "bg-[#2C2C2E]";
 
 /**
  * A decorative chrome glyph: never its own TalkBack stop. The owning
@@ -65,19 +101,18 @@ function HiddenIcon(props: { readonly children: ReactNode }) {
 /** Neon spec §6.2: active toggle fill — M3 primary Android, iOS blue. */
 const ACTIVE_FILL = Platform.OS === "ios" ? "bg-[#0A84FF]" : "bg-primary";
 
+/** Neon spec §6.2: the disabled icon's dimmed tint. */
+const DISABLED_ICON_TINT = android ? "accent-foreground-muted" : "accent-[#8E8E93]";
 /**
- * The fixed foregrounds of the always-dark chrome, the same pairs as the help
- * sheet. These surfaces stay dark in every appearance, so they cannot ride
- * the theme's `foreground` roles: in the light theme those measure ~1.05:1 on
- * the round button and ~1.14:1 on the menu.
+ * The 0.38 wash is an iOS treatment: at that opacity no pair reaches 3:1 on
+ * any surface, and the issue keeps disabled Android icons at 3:1. Android
+ * disables with the muted roles, as T3's Button does, and no press feedback.
  */
-const CHROME_TITLE_TEXT = "text-[#F5F5F5]";
-const CHROME_BODY_TEXT = "text-[#BFC1C7]";
-const CHROME_TITLE_TINT = "accent-[#F5F5F5]";
-const CHROME_BODY_TINT = "accent-[#BFC1C7]";
-
-/** Neon spec §6.2: disabled icon past the 0.38 wash. */
-const DISABLED_ICON_TINT = Platform.OS === "ios" ? "accent-[#8E8E93]" : "accent-[#818181]";
+const DISABLED_WASH = android ? "" : "opacity-[0.38]";
+const DISABLED_TEXT = android ? "text-foreground-muted" : "";
+/** A checked row's own pair on its tonal fill, matching the segmented control. */
+const SELECTED_ROW_TEXT = android ? "text-secondary-foreground" : CHROME_TITLE_TEXT;
+const SELECTED_ROW_TINT = android ? "accent-secondary-foreground" : CHROME_TITLE_TINT;
 
 /** Neon spec §3.1: bar edge inset — 12 dp Android, 16 pt iPad. */
 const BAR_INSET = Platform.OS === "ios" ? "px-4" : "px-3";
@@ -87,10 +122,7 @@ const BAR_GAP = 4;
 const BAR_ROUND = Platform.OS === "android" ? 48 : 44;
 const BAR_EDGE = Platform.OS === "android" ? 12 : 16;
 
-/**
- * Neon spec §6.1: the tonal circle both grammars rest on
- * (`#222326` surfaceContainerHigh, no heavy border).
- */
+/** Neon spec §6.1: the round target's shape; CHROME_BAR draws its surface. */
 const ROUND_BUTTON = `${HIT_TARGET} ${ROUND_SIZE} items-center justify-center rounded-full`;
 
 /** Neon spec §6.1: the press shrink for the round chrome buttons. */
@@ -253,15 +285,16 @@ function RoundButton(props: {
       style={{ transform: [{ scale }] }}
       className={[
         ROUND_BUTTON,
-        props.floating ? "" : "bg-[#222326]",
+        props.floating ? "" : CHROME_BAR,
         // M3 Expressive selected shape: the circle morphs to a squircle.
         props.active ? `rounded-2xl ${ACTIVE_FILL}` : "",
-        // Secondary-destructive tonal rose; a press deepens it, never to red.
-        props.destructive ? "bg-[#FF6961]/[0.16] active:bg-[#FF6961]/[0.28]" : "",
+        // Secondary-destructive, never a solid red slab: the rose overlay on
+        // iOS, the Material error container on Android.
+        props.destructive ? DESTRUCTIVE_FILL : "",
         // The 2 pt focus ring for hardware keyboards and switch control.
-        "focus:border-2 focus:border-[#0A84FF]",
-        // Disabled washes to 0.38 with no press feedback at all.
-        props.disabled ? "opacity-[0.38]" : "active:rounded-2xl active:opacity-70",
+        CHROME_FOCUS,
+        // Disabled washes out with no press feedback at all.
+        props.disabled ? DISABLED_WASH : "active:rounded-2xl active:opacity-70",
       ].join(" ")}
     >
       <HiddenIcon>
@@ -326,12 +359,12 @@ function DisplayButton(
         HIT_TARGET,
         "h-11 shrink flex-row items-center rounded-full",
         props.compact === true ? "gap-1 px-1.5" : "gap-1.5 px-2",
-        props.displayDisabled ? "opacity-[0.38]" : "active:bg-[#1F2024]",
+        props.displayDisabled ? DISABLED_WASH : CHROME_PILL_PRESS,
       ].join(" ")}
     >
       <HiddenIcon>
         <View
-          className={`${props.compact === true ? "size-6" : "size-7"} items-center justify-center rounded-full bg-[#282A2E]`}
+          className={`${props.compact === true ? "size-6" : "size-7"} items-center justify-center rounded-full ${CHROME_AVATAR}`}
         >
           <SymbolView name="desktopcomputer" size={16} tintColorClassName={CHROME_BODY_TINT} />
         </View>
@@ -342,7 +375,7 @@ function DisplayButton(
         <AppText
           numberOfLines={1}
           ellipsizeMode="middle"
-          className={`max-w-[240px] min-w-0 shrink text-[15px] font-t3-medium ${CHROME_TITLE_TEXT}`}
+          className={`max-w-[240px] min-w-0 shrink text-[15px] font-t3-medium ${CHROME_TITLE_TEXT} ${props.displayDisabled ? DISABLED_TEXT : ""}`}
         >
           {props.displayName}
         </AppText>
@@ -610,7 +643,7 @@ export function MirrorMenuPanel(props: {
         maxHeight: props.rect.height,
         elevation: 6,
       }}
-      className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#1C1C1E] py-1"
+      className={`overflow-hidden rounded-2xl border ${CHROME_BORDER} ${CHROME_MENU} py-1`}
     >
       {props.onBack !== undefined || props.onClose !== undefined ? (
         <View className="flex-row items-center">
@@ -619,7 +652,7 @@ export function MirrorMenuPanel(props: {
               accessibilityRole="button"
               accessibilityLabel={gt`Back`}
               onPress={props.onBack}
-              className="min-h-[48px] flex-1 flex-row items-center gap-2 pl-4 active:bg-white/10"
+              className={`min-h-[48px] flex-1 flex-row items-center gap-2 pl-4 ${CHROME_ROW_PRESS}`}
             >
               <HiddenIcon>
                 <SymbolView name="chevron.left" size={16} tintColorClassName={CHROME_BODY_TINT} />
@@ -638,7 +671,7 @@ export function MirrorMenuPanel(props: {
               accessibilityRole="button"
               accessibilityLabel={gt`Done`}
               onPress={props.onClose}
-              className="min-h-[48px] items-center justify-center px-4 active:bg-white/10"
+              className={`min-h-[48px] items-center justify-center px-4 ${CHROME_ROW_PRESS}`}
             >
               <AppText className={`text-[15px] font-t3-bold ${CHROME_TITLE_TEXT}`}>
                 {gt`Done`}
@@ -690,21 +723,27 @@ export function MirrorMenuRow(props: {
       className={[
         "min-h-[48px] flex-row items-center gap-3 px-4 py-1",
         // The row fill spans the menu width; the platter stays the darker base.
-        props.filled === true ? "bg-[#2C2C2E]" : "",
+        props.filled === true ? FILLED_ROW_FILL : "",
         // The selected radio/toggle row carries its subtle tonal fill.
-        props.checked === true ? "bg-[#232B3D] rounded-xl" : "",
-        props.disabled ? (props.value ? "" : "opacity-[0.38]") : "active:bg-white/10",
+        props.checked === true ? `${SELECTED_ROW_FILL} rounded-xl` : "",
+        props.disabled ? (props.value ? "" : DISABLED_WASH) : CHROME_ROW_PRESS,
       ].join(" ")}
     >
       <HiddenIcon>
         <SymbolView
           name={props.icon}
           size={MENU_ICON_SIZE}
-          tintColorClassName={props.destructive ? DESTRUCTIVE_ICON_TINT : CHROME_BODY_TINT}
+          tintColorClassName={
+            props.destructive
+              ? DESTRUCTIVE_ICON_TINT
+              : props.disabled === true && android
+                ? DISABLED_ICON_TINT
+                : CHROME_BODY_TINT
+          }
         />
       </HiddenIcon>
       <AppText
-        className={`shrink flex-1 text-[15px] font-t3-medium ${CHROME_TITLE_TEXT} ${props.disabled && props.value ? "opacity-[0.38]" : ""}`}
+        className={`shrink flex-1 text-[15px] font-t3-medium ${props.checked === true ? SELECTED_ROW_TEXT : CHROME_TITLE_TEXT} ${props.disabled === true ? DISABLED_TEXT : ""} ${props.disabled === true && props.value !== undefined && !android ? "opacity-[0.38]" : ""}`}
       >
         {props.title}
       </AppText>
@@ -717,7 +756,7 @@ export function MirrorMenuRow(props: {
       ) : null}
       {props.checked === true ? (
         <HiddenIcon>
-          <SymbolView name="checkmark" size={16} tintColorClassName={CHROME_TITLE_TINT} />
+          <SymbolView name="checkmark" size={16} tintColorClassName={SELECTED_ROW_TINT} />
         </HiddenIcon>
       ) : null}
       {props.chevron === true ? (
@@ -754,17 +793,21 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
   const columns = props.columns ?? props.choices.length;
   return (
     <View className="gap-2 px-4 py-2">
-      {/* The disabled wash dims the control, never the reason it cannot act. */}
-      <View className={["gap-2", props.disabled ? "opacity-[0.38]" : ""].join(" ")}>
+      {/* The disabled treatment dims the control, never the reason it cannot act. */}
+      <View className={["gap-2", props.disabled ? DISABLED_WASH : ""].join(" ")}>
         <View className="flex-row items-center gap-3">
           <HiddenIcon>
             <SymbolView
               name={props.icon}
               size={MENU_ICON_SIZE}
-              tintColorClassName={CHROME_BODY_TINT}
+              tintColorClassName={
+                props.disabled === true && android ? DISABLED_ICON_TINT : CHROME_BODY_TINT
+              }
             />
           </HiddenIcon>
-          <AppText className={`shrink flex-1 text-[15px] font-t3-medium ${CHROME_TITLE_TEXT}`}>
+          <AppText
+            className={`shrink flex-1 text-[15px] font-t3-medium ${props.disabled ? DISABLED_TEXT : CHROME_TITLE_TEXT}`}
+          >
             {props.title}
           </AppText>
         </View>
@@ -900,14 +943,14 @@ export function MirrorHelpPopover(props: {
         // the Close button is the explicit, always-visible way out.
         onAccessibilityEscape={props.onClose}
         style={{ position: "absolute", left, top, width, maxHeight: panelHeight }}
-        className="gap-1 rounded-2xl border border-white/[0.08] bg-[#1C1D20] p-3"
+        className={`gap-1 rounded-2xl border ${CHROME_BORDER} ${CHROME_HELP} p-3`}
       >
         <View className="flex-row items-center justify-between gap-2">
           <AppText
             accessibilityRole="header"
             numberOfLines={1}
             adjustsFontSizeToFit
-            className="shrink text-sm font-t3-bold text-[#F5F5F5]"
+            className={`shrink text-sm font-t3-bold ${CHROME_TITLE_TEXT}`}
           >
             {props.mode === "touchpad" ? gt`Trackpad gestures` : gt`Direct Touch gestures`}
           </AppText>
@@ -915,13 +958,13 @@ export function MirrorHelpPopover(props: {
             accessibilityRole="button"
             accessibilityLabel={gt`Close help`}
             onPress={props.onClose}
-            className={`items-center justify-center rounded-full active:bg-white/10 focus:border-2 focus:border-[#0A84FF] ${HIT_TARGET}`}
+            className={`items-center justify-center rounded-full ${CHROME_ROW_PRESS} ${CHROME_FOCUS} ${HIT_TARGET}`}
           >
             <HiddenIcon>
               <SymbolView
                 name={{ ios: "xmark", android: "close" }}
                 size={MENU_ICON_SIZE}
-                tintColorClassName="accent-[#BFC1C7]"
+                tintColorClassName={CHROME_BODY_TINT}
               />
             </HiddenIcon>
           </Pressable>
@@ -930,7 +973,7 @@ export function MirrorHelpPopover(props: {
             is at its floor: the last row stays reachable, never clipped. */}
         <ScrollView bounces={false} showsVerticalScrollIndicator style={{ flexShrink: 1 }}>
           {rows.map((row) => (
-            <AppText key={row} accessible className="py-0.5 text-sm text-[#BFC1C7]">
+            <AppText key={row} accessible className={`py-0.5 text-sm ${CHROME_BODY_TEXT}`}>
               {row}
             </AppText>
           ))}
@@ -974,7 +1017,7 @@ export function MirrorKeyStrip(props: {
         width: props.rect.width,
         height: props.rect.height,
       }}
-      className="flex-row items-center gap-1 border-t border-white/[0.08] bg-[#141517] px-2"
+      className={`flex-row items-center gap-1 border-t ${CHROME_BORDER} ${CHROME_KEY_ROW} px-2`}
     >
       {/* One command strip owns the single scrolling row: modifiers, the
           compact keys, F1-F12 and paste. The base-key map lives there, not
