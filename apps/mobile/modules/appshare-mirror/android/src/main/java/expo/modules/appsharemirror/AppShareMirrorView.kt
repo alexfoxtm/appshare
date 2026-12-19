@@ -452,14 +452,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    */
   override fun onDragEvent(event: DragEvent): Boolean = when (event.action) {
     DragEvent.ACTION_DRAG_STARTED -> {
-      dropArmed = MirrorDrop.accepts(event.clipDescription?.mimeTypes?.toList())
+      dropArmed = MirrorDrop.accepts(event.mimeTypes())
       setDropHighlight(false)
       dropArmed
     }
     DragEvent.ACTION_DRAG_ENTERED -> {
-      setDropHighlight(
-        dropArmed && MirrorDrop.highlights(event.clipDescription?.mimeTypes?.toList()),
-      )
+      setDropHighlight(dropArmed && MirrorDrop.highlights(event.mimeTypes()))
       dropArmed
     }
     DragEvent.ACTION_DRAG_LOCATION -> dropArmed
@@ -478,6 +476,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       true
     }
     else -> super.onDragEvent(event)
+  }
+
+  /** A drag's MIME types; a drag without a description offers none. */
+  private fun DragEvent.mimeTypes(): List<String> {
+    val description = clipDescription ?: return emptyList()
+    return MirrorDrop.mimeTypes(description.mimeTypeCount, description::getMimeType)
   }
 
   private fun dropFiles(event: DragEvent): Boolean {
