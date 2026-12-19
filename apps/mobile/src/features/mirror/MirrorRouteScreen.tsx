@@ -1,7 +1,14 @@
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import type { RouteProp } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { ActivityIndicator, AppState, Platform, View } from "react-native";
 
 import {
@@ -16,6 +23,7 @@ import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
 import type { MirrorZoomMode } from "./mirrorZoomMode";
 import { MirrorStage } from "./MirrorStage";
 import {
+  MIRROR_BACKGROUND_GRACE_MS,
   mirrorPresence,
   retiresMirrorOnAppState,
   type MirrorRouteInactive,
@@ -56,10 +64,22 @@ export function MirrorRouteScreen(props: {
   const navigation = useNavigation();
   const isFocused = useIsFocused();
   const appState = useSyncExternalStore(subscribeToAppState, readAppState);
-  const presence = mirrorPresence(appState, isFocused, Platform.OS);
   const leaving = retiresMirrorOnAppState(appState, Platform.OS);
-  // An iOS inactive is an interruption, not a blur: the press stays.
-  const interrupted = Platform.OS === "ios" && !leaving && appState !== "active";
+  /** When the iOS background in progress began; null while in front. */
+  const backgroundSince = useRef<number | null>(null);
+  /** That background outlived the posture grace: it is a leave. */
+  const [backgroundSettled, setBackgroundSettled] = useState(false);
+  const leavingSettled = leaving && backgroundSettled;
+  const presence = mirrorPresence(
+    appState,
+    isFocused,
+    Platform.OS,
+    leaving && !backgroundSettled,
+  );
+  // An iOS inactive is an interruption, not a blur: the press stays. A
+  // background inside the grace is the same interruption: a posture change
+  // hands the scene over and can report it for a moment.
+  const interrupted = Platform.OS === "ios" && !leavingSettled && appState !== "active";
   const selection = props.route.params?.selection;
   const claimed = useRef<HomeSelection | null>(null);
   /** An Android Activity stop retired the stage; the return re-admits its press. */
@@ -74,19 +94,16 @@ export function MirrorRouteScreen(props: {
   const subscribeToRouteInactive = useCallback(
     (retire: (reason: MirrorRouteInactive) => void) => {
       const unsubscribe = navigation.addListener("blur", () => retire("blur"));
-      const subscription = AppState.addEventListener("change", (state) => {
-        // iOS ends on `background`; `inactive` keeps the authorized session.
-        if (retiresMirrorOnAppState(state, Platform.OS)) retire("background");
-      });
       // Android's `background` is a pause (split screen, pop-up, the shade).
       // The Activity stop is the real leave, and the native module reports it.
+      // iOS background is not an event here: the route settles it after the
+      // posture grace, and retiring the stage is that leave's own unmount.
       const stopped =
         Platform.OS === "android"
           ? getAppShareMirror().addListener("onActivityStopped", () => retire("stopped"))
           : undefined;
       return () => {
         unsubscribe();
-        subscription.remove();
         stopped?.remove();
       };
     },
@@ -96,6 +113,23 @@ export function MirrorRouteScreen(props: {
     if (navigation.canGoBack()) navigation.goBack();
     else navigation.navigate("Connections");
   };
+
+  // A posture change can report an iOS background for a moment while the
+  // scene is handed over. Only a background that outlives the grace is a
+  // leave, so the session, its stream and its input channel are never torn
+  // down for a re-layout. Time settles it, never the current state alone: a
+  // process frozen past the grace still left.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the background clock is the app lifecycle, which only this effect observes
+  useEffect(() => {
+    if (leaving) {
+      if (backgroundSince.current !== null) return;
+      backgroundSince.current = Date.now();
+      const timer = setTimeout(() => setBackgroundSettled(true), MIRROR_BACKGROUND_GRACE_MS);
+      return () => clearTimeout(timer);
+    }
+    backgroundSince.current = null;
+    setBackgroundSettled(false);
+  }, [leaving]);
 
   /* oxlint-disable react/set-state-in-effect -- admission follows the app and route lifecycle, which only this effect observes */
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consume a live press once and retire it even during the capability read
@@ -107,14 +141,15 @@ export function MirrorRouteScreen(props: {
       admit(null);
       return;
     }
-    if (leaving) {
+    if (leavingSettled) {
       // An iOS background keeps the consumed press for the return to this
       // route: the stage retires but the press stays, shown as the checker.
       admit(undefined);
       return;
     }
     if (interrupted) {
-      // An iOS inactive is an interruption, not a blur: keep the stage.
+      // An iOS inactive, or a background still inside the posture grace, is
+      // an interruption, not a blur: keep the stage.
       return;
     }
     // The press was already consumed by an earlier admission: an iOS
@@ -160,7 +195,7 @@ export function MirrorRouteScreen(props: {
       alive = false;
       unsubscribe();
     };
-  }, [selection, isFocused, leaving, interrupted, isRouteActive, subscribeToRouteInactive]);
+  }, [selection, isFocused, leavingSettled, interrupted, isRouteActive, subscribeToRouteInactive]);
 
   // The Android Activity stop is a background AppState never marks as leaving:
   // the press stays claimed, and the return to the foreground admits it again

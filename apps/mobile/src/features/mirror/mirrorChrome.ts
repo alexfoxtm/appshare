@@ -618,21 +618,37 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   }
 
   const iphone = device === "iphone";
+  // The lower deck starts under a horizontal hinge; content stays above it.
+  const tabletop =
+    hinge !== null &&
+    hinge.orientation === "horizontal" &&
+    (hinge.bent === true || hinge.bent === null);
+  const hingeBottom = tabletop
+    ? (hinge as MirrorHinge).rect.y + (hinge as MirrorHinge).rect.height + HINGE_CLEARANCE
+    : 0;
+  const nominalBarHeight = android ? GALAXY_BAR_HEIGHT : 52;
+  // The Duo's controls take the free lower page of a clamshell fold: the
+  // picture owns the upper one, and the bar draws wholly under the crease
+  // instead of sharing the picture's page. With no lower page to hold it,
+  // the bar stays on top.
+  const controlsBelowFold =
+    tabletop && device === "duo" && h - safe.bottom - nominalBarHeight >= hingeBottom + CHROME_GAP;
   // The Duo's status block covers one end of the top band: share that band,
   // as Safari does, instead of drawing controls under system chrome. A frame
-  // from another host size (a fold page, a stale report) cannot place it.
-  const sharedBand = deriveSharedTopBand(
-    input.metrics !== null &&
-      input.metrics !== undefined &&
-      Math.abs(input.metrics.width - w) <= 0.5
-      ? input.metrics
-      : null,
-  );
+  // from another host size (a fold page, a stale report) cannot place it. A
+  // bar on the lower page is not in that band, so it takes the plain insets.
+  const sharedBand = controlsBelowFold
+    ? null
+    : deriveSharedTopBand(
+        input.metrics !== null &&
+          input.metrics !== undefined &&
+          Math.abs(input.metrics.width - w) <= 0.5
+          ? input.metrics
+          : null,
+      );
   const topBarHeight = sharedBand
-    ? Math.max(sharedBand.height, android ? GALAXY_BAR_HEIGHT : 52)
-    : android
-      ? GALAXY_BAR_HEIGHT
-      : 52;
+    ? Math.max(sharedBand.height, nominalBarHeight)
+    : nominalBarHeight;
   const round = android ? GALAXY_TARGET : 44;
   const edgeInset = android ? GALAXY_INSET : 16;
   // A compact-height window has no room for the resting corner band.
@@ -652,14 +668,17 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   // The iPhone bar sits 4 pt under the real safe top in both orientations:
   // landscape has no Dynamic Island to reserve for. The iPad keeps its 24 pt
   // pill reservation; Android's bar starts at the safe top. A shared band is
-  // drawn from its own top edge, beside the status block.
+  // drawn from its own top edge, beside the status block, and a bar on the
+  // lower page is already below it.
   const topBarY = sharedBand
     ? 0
-    : iphone
-      ? safe.top + 4
-      : android
-        ? safe.top
-        : Math.max(safe.top, 24) + 4;
+    : controlsBelowFold
+      ? hingeBottom + CHROME_GAP
+      : iphone
+        ? safe.top + 4
+        : android
+          ? safe.top
+          : Math.max(safe.top, 24) + 4;
   const topBar: MirrorRect = {
     x: bar.leading,
     y: topBarY,
@@ -670,15 +689,9 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   // (48 dp Android, 44 pt iPad).
   const pictureFloor = keyboard > 0 && !iphone ? (android ? 48 : 44) : 0;
   const topFloor = topBar.y + topBar.height + CHROME_GAP;
-
-  // The lower deck starts under a horizontal hinge; content stays above it.
-  const tabletop =
-    hinge !== null &&
-    hinge.orientation === "horizontal" &&
-    (hinge.bent === true || hinge.bent === null);
-  const hingeBottom = tabletop
-    ? (hinge as MirrorHinge).rect.y + (hinge as MirrorHinge).rect.height + HINGE_CLEARANCE
-    : 0;
+  // Where the picture starts: under the strip, or at the safe top when the
+  // strip is on the other page of a clamshell fold.
+  const pictureTop = controlsBelowFold ? safe.top : topFloor;
 
   const restBandY = h - Math.max(safe.bottom, 8) - cornerBand;
   const bandY = Math.min(restBandY, Math.max(hingeBottom, restBandY));
@@ -704,7 +717,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     // one Keyboard button instead.
     const stripY = keyboardTop - keyStripHeight;
     const stripTop = stripY - CHROME_GAP;
-    if (stripY >= Math.max(topFloor, hingeBottom) && stripTop - topFloor >= pictureFloor) {
+    if (stripY >= Math.max(topFloor, hingeBottom) && stripTop - pictureTop >= pictureFloor) {
       keysStrip = {
         x: safe.left,
         y: stripY,
@@ -823,9 +836,9 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     sideBarItems: null,
     content: {
       x: safe.left,
-      y: topFloor,
+      y: pictureTop,
       width: Math.max(0, available),
-      height: Math.max(0, contentBottom - topFloor),
+      height: Math.max(0, contentBottom - pictureTop),
     },
     topBarScoped: windowedBar,
     fold: null,

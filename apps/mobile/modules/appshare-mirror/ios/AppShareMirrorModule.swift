@@ -991,7 +991,10 @@ public final class AppShareMirrorModule: Module {
     }
 
     OnAppEntersBackground {
-      self.setRouteFocus(nil)
+      // The route owns the focus lifetime: a posture change can hand the
+      // scene over and report a background for a moment, and only the route
+      // settles when that is a leave (it calls endRouteFocus then). The
+      // admission still ends here, so nothing can write while backgrounded.
       let owner = self.ownerID
       Self.homeReader.withLock { reader in
         if reader?.owner == owner { reader = nil }
