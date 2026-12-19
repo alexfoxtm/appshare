@@ -37,7 +37,8 @@ const CAPTURE_SCALE_NAMES: Readonly<Record<number, string | Msg>> = {
 
 /** "15", or "8.5" for a bitrate that is not whole megabits. */
 export function mbps(bitrate: number): string {
-  return bitrate % 1_000_000 === 0 ? String(bitrate / 1_000_000) : (bitrate / 1_000_000).toFixed(1);
+  const rate = (bitrate / 1_000_000).toFixed(1);
+  return rate.endsWith(".0") ? rate.slice(0, -2) : rate;
 }
 
 /** A preset's name, or "12 Mbps" for a value set by hand on the Mac. */

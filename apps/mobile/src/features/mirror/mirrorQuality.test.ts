@@ -48,6 +48,11 @@ it("names the Mac's presets and keeps any other bitrate as its rate", () => {
   expect(qualityTitle(25_000_000)).toBe("High · 25 Mbps");
   expect(mbps(150_000_000)).toBe("150");
   expect(mbps(8_500_000)).toBe("8.5");
+  // A rate that rounds to a whole megabit never keeps a trailing ".0".
+  expect(mbps(12_000_001)).toBe("12");
+  expect(mbps(149_999_999)).toBe("150");
+  expect(mbps(999_999)).toBe("1");
+  expect(qualityName(12_000_001)).toBe("12 Mbps");
 });
 
 it("offers exactly the supported presets, ascending and deduplicated", () => {
