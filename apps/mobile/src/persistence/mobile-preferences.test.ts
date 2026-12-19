@@ -7,11 +7,13 @@ import { vi } from "vite-plus/test";
 import { MobileDatabase, MobileDatabaseError } from "./mobile-database";
 import {
   forgetMirrorMacDisplay,
+  forgetMirrorMacZoomMode,
   layer,
   MobilePreferencesStore,
   rememberMirrorDisplay,
   rememberMirrorQuality,
   rememberMirrorZoomMode,
+  type Preferences,
 } from "./mobile-preferences";
 import { MobileSecureStorage, MobileSecureStorageError } from "./mobile-secure-storage";
 
@@ -213,6 +215,42 @@ it("remembers one Mac's Fit or Fill and keeps the others", () => {
   ).toEqual({ mirrorZoomModeByMac: { "mac-a": "fill", "mac-b": "fit" } });
   // An empty identity never persists.
   expect(rememberMirrorZoomMode({}, "", "fill")).toEqual({});
+});
+
+const forgetZoomCases: ReadonlyArray<{
+  readonly name: string;
+  readonly preferences: Preferences;
+  readonly macId: string;
+  readonly expected: Partial<Preferences>;
+}> = [
+  {
+    name: "removes only that Mac and keeps the others",
+    preferences: { mirrorZoomModeByMac: { "mac-a": "fill", "mac-b": "fit" } },
+    macId: "mac-a",
+    expected: { mirrorZoomModeByMac: { "mac-b": "fit" } },
+  },
+  {
+    name: "drops the last entry to an empty map",
+    preferences: { mirrorZoomModeByMac: { "mac-a": "fill" } },
+    macId: "mac-a",
+    expected: { mirrorZoomModeByMac: {} },
+  },
+  {
+    name: "saves nothing for an unknown Mac",
+    preferences: { mirrorZoomModeByMac: { "mac-b": "fit" } },
+    macId: "mac-a",
+    expected: {},
+  },
+  {
+    name: "saves nothing when no mode was remembered",
+    preferences: {},
+    macId: "mac-a",
+    expected: {},
+  },
+];
+
+it.each(forgetZoomCases)("forgetMirrorMacZoomMode $name", ({ preferences, macId, expected }) => {
+  expect(forgetMirrorMacZoomMode(preferences, macId)).toEqual(expected);
 });
 
 it.effect("persists a remembered display and forgets it when the Mac is removed", () => {
