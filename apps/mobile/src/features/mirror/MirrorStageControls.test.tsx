@@ -572,7 +572,8 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   expect(ui.button("Microphone")).not.toBeNull();
   expect(harness.announce).toHaveBeenCalledOnce();
   expect(harness.announce).toHaveBeenCalledWith("Phone microphone stopped");
-  expect(ui.text()).not.toContain("Phone microphone stopped");
+  // The same sentence is now drawn, not only spoken.
+  expect(ui.text()).toContain("Phone microphone stopped");
 
   // The same off publication again is not a second stop.
   await ui.rerender();
@@ -616,6 +617,7 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   await ui.rerender();
   expect(harness.announce).toHaveBeenCalledTimes(2);
   expect(harness.announce).toHaveBeenLastCalledWith("Another phone took the microphone");
+  expect(ui.text()).toContain("Another phone took the microphone");
 
   // The button's on command is the arm string, not the older mic feature.
   await ui.press("Microphone");
@@ -636,6 +638,37 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   };
   await ui.rerender();
   expect(ui.button("Microphone")).toBeNull();
+});
+
+it("sends one arm for a double tap before the Mac answers", async () => {
+  harness.width = 320;
+  const setMirrorAudio = vi.fn(async () => null);
+  const micSources = {
+    screen: {
+      ...sources.screen,
+      mirrorAudio: { revision: "audio-1", sound: "off" as const, mic: "off" as const },
+    },
+    window: { offered: false },
+  };
+  current = session({
+    share: {
+      phase: "sharing",
+      target: "screen",
+      displayId: "a",
+      picture: { width: 100, height: 100 },
+    },
+    sources: micSources,
+    sourcePublication: micSources,
+    setMirrorAudio,
+  });
+  await using ui = await renderStage();
+
+  // The first tap records arming before the Mac publishes it, so the second
+  // tap of a fast double tap finds the button pending and sends nothing.
+  await ui.press("Microphone");
+  await ui.press("Microphone");
+  expect(setMirrorAudio).toHaveBeenCalledOnce();
+  expect(setMirrorAudio).toHaveBeenCalledWith("microphone.arm", true);
 });
 
 it("confirms before leaving a live Mirror session to send files", async () => {

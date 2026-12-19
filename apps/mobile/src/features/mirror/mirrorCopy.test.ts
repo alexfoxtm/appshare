@@ -9,6 +9,7 @@ import { describe, expect, test } from "vite-plus/test";
 import {
   describeCloseGuidance,
   describeCloseReason,
+  describeMicrophoneNotice,
   describeMirrorError,
   MAC_NOTE_LIMIT,
   mirrorStatusCopy,
@@ -85,5 +86,15 @@ describe("describeMirrorError", () => {
       "The Mac is not offering a mirror right now.",
     );
     expect(describeMirrorError("futureCode", "raw")).toBe("Something went wrong.");
+  });
+});
+
+describe("describeMicrophoneNotice", () => {
+  test("names each microphone fallback in one visible line", () => {
+    expect(describeMicrophoneNotice("needsTrust")).toBe("Allow microphone access on the Mac");
+    expect(describeMicrophoneNotice("denied")).toBe("Microphone access was denied");
+    expect(describeMicrophoneNotice("stopped")).toBe("Phone microphone stopped");
+    expect(describeMicrophoneNotice("replaced")).toBe("Another phone took the microphone");
+    expect(describeMicrophoneNotice(null)).toBeNull();
   });
 });

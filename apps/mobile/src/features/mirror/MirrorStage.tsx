@@ -116,14 +116,17 @@ import {
   type MirrorMicrophoneControl,
 } from "./MirrorChromeSurface";
 import {
+  MICROPHONE_ANSWER_TIMEOUT_MS,
   MICROPHONE_ARM,
   MICROPHONE_DISARM,
   MICROPHONE_IDLE,
   microphoneAnswered,
-  microphoneCommand,
+  microphoneExpired,
+  microphonePress,
   microphoneSent,
   microphoneSession,
   type MicrophoneCommand,
+  type MicrophoneNotice,
   type MicrophoneState,
 } from "./MicrophoneControl.ts";
 import { MirrorOverflowMenu, type MirrorMenuPage } from "./MirrorOverflowMenu";
@@ -137,6 +140,7 @@ import {
 } from "./mirrorSpaces.ts";
 import {
   describeCloseGuidance,
+  describeMicrophoneNotice,
   disconnectConfirmation,
   describeCloseReason,
   describeShareEndReason,
@@ -262,6 +266,10 @@ function foldMicrophone(
 ): MicrophoneState {
   const next = microphoneSession(state, inSession);
   if (!inSession) return next;
+  // An arm was sent while the Mac already said off: that publication cannot
+  // be the arm's answer, so the button stays pending until the timeout or a
+  // real answer (on, pending, denied, replaced). A disarm's off is its answer.
+  if (mic === "off" && next.phase === "arming" && notice !== "replaced") return next;
   switch (mic) {
     case "on":
       return microphoneAnswered(
@@ -293,14 +301,18 @@ function buildMicrophoneControl(input: {
   readonly inSession: boolean;
   readonly mic: MicAudioState;
   readonly notice: MicNotice | null;
-  readonly onCommand: (command: MicrophoneCommand) => void;
+  readonly onCommand: (command: MicrophoneCommand, sent: MicrophoneState) => void;
 }): MirrorMicrophoneControl {
   const state = foldMicrophone(input.previous, input.inSession, input.mic, input.notice);
+  // One press per closure: the second tap of a double tap reads the first
+  // tap's in-flight state instead of the last publication.
+  let current = state;
   return {
     state,
     onPress: () => {
-      const command = microphoneCommand(state);
-      if (command !== null) input.onCommand(command);
+      const press = microphonePress(current);
+      current = press.state;
+      if (press.command !== null) input.onCommand(press.command, press.state);
     },
   };
 }
@@ -752,13 +764,18 @@ export function MirrorStage(props: {
   const capsuleSlotFree = showChrome;
   /** The last publication's answer: a stop is a change from on, not fresh idle. */
   const microphoneState = useRef<MicrophoneState>(MICROPHONE_IDLE);
+  // A tap is a local fact before the Mac's next publication: this re-render
+  // records it as pending and starts its timeout.
+  const [, refreshMicrophone] = useReducer((tick: number) => tick + 1, 0);
   const sessionMicrophone = buildMicrophoneControl({
     // oxlint-disable-next-line react/refs -- the previous publication is the fold's input; nothing else keeps that history
     previous: microphoneState.current,
     inSession: microphoneOffered && mountPicture,
     mic: micAudio?.mic ?? "unavailable",
     notice: readMicNotice(micAudio),
-    onCommand: (command) => {
+    onCommand: (command, sent) => {
+      microphoneState.current = sent;
+      refreshMicrophone();
       void session.setMirrorAudio(command, command === MICROPHONE_ARM).then((message) => {
         if (message !== null) setNotice(message);
       });
@@ -767,6 +784,30 @@ export function MirrorStage(props: {
   // oxlint-disable-next-line react/refs -- records this publication for the next fold
   microphoneState.current = sessionMicrophone.state;
   const microphone = microphoneOffered ? sessionMicrophone : null;
+  const microphonePhase = sessionMicrophone.state.phase;
+  // An unanswered command frees the button after a short wait: the Mac's
+  // answer normally ends it first, and a lost publication must not pin it.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the timeout is a timer for the in-flight wire command
+  useEffect(() => {
+    if (microphonePhase !== "arming" && microphonePhase !== "disarming") return;
+    const timer = setTimeout(() => {
+      microphoneState.current = microphoneExpired(microphoneState.current);
+      refreshMicrophone();
+    }, MICROPHONE_ANSWER_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [microphonePhase, refreshMicrophone, microphoneState]);
+  const microphoneNotice = sessionMicrophone.state.notice;
+  const shownMicrophoneNotice = useRef<MicrophoneNotice>(null);
+  // The Mac's fallback notice reaches the stage's visible notice line; a held
+  // notice is drawn once, and a cleared one may speak again later.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the Mac's published notice is an external source for the notice line
+  useEffect(() => {
+    if (microphoneNotice === shownMicrophoneNotice.current) return;
+    shownMicrophoneNotice.current = microphoneNotice;
+    if (microphoneNotice === null) return;
+    // oxlint-disable-next-line react/set-state-in-effect -- the notice line must follow the Mac's publication
+    setNotice(describeMicrophoneNotice(microphoneNotice));
+  }, [microphoneNotice]);
   // The Keyboard switch folds into the rail. It draws whenever the slot is
   // free and is disabled - never removed - while no live grant can act.
   // Hiding is local, so a drawn IME stays dismissible after the grant ends.

@@ -1,9 +1,8 @@
 /**
- * The phone's microphone button. It is the only phone control for feeding this
- * phone's microphone to the Mac: there is no Settings row. The button sends
- * `microphone.arm` and `microphone.disarm`, and the Mac's answer is what makes
- * the icon read on. The native bridge and the stage own the transport and the
- * placement; this module owns only the state those two agree on.
+ * The phone's microphone button, the only control feeding this phone's
+ * microphone to the Mac. It sends `microphone.arm`/`microphone.disarm`, and
+ * the Mac's answer is what makes the icon read on. The stage owns the
+ * transport and placement; this module owns the state they agree on.
  */
 
 export const MICROPHONE_ARM = "microphone.arm";
@@ -33,6 +32,9 @@ export function isMicrophoneReply(value: unknown): value is MicrophoneReply {
  */
 export type MicrophonePhase = "off" | "arming" | "on" | "disarming";
 
+/** How long an unanswered command stays pending before the button frees itself. */
+export const MICROPHONE_ANSWER_TIMEOUT_MS = 4_000;
+
 /**
  * Why the icon is off when the person did not turn it off: the Mac asked for a
  * one-time trust, refused, stopped the input, or another phone took it. `null`
@@ -56,9 +58,7 @@ export const MICROPHONE_IDLE: MicrophoneState = {
 /** A new session starts off and forgets the last one's notice. */
 export function microphoneSession(state: MicrophoneState, inSession: boolean): MicrophoneState {
   if (state.inSession === inSession) return state;
-  return inSession
-    ? { inSession: true, phase: "off", notice: null }
-    : { inSession: false, phase: "off", notice: null };
+  return inSession ? { inSession: true, phase: "off", notice: null } : MICROPHONE_IDLE;
 }
 
 /** The icon is filled/highlighted exactly while the Mac confirms the input. */
@@ -93,6 +93,27 @@ export function microphoneSent(
   }
   if (state.phase !== "on") return state;
   return { ...state, phase: "disarming", notice: null };
+}
+
+/**
+ * One tap: the command it would send and the state that already records it.
+ * A second tap reads that state, so it sends nothing until the Mac answers
+ * or the timeout frees the button.
+ */
+export function microphonePress(state: MicrophoneState): {
+  readonly state: MicrophoneState;
+  readonly command: MicrophoneCommand | null;
+} {
+  const command = microphoneCommand(state);
+  if (command === null) return { state, command: null };
+  return { state: microphoneSent(state, command), command };
+}
+
+/** The Mac never answered: drop the in-flight command back to the last fact. */
+export function microphoneExpired(state: MicrophoneState): MicrophoneState {
+  if (state.phase === "arming") return { ...state, phase: "off" };
+  if (state.phase === "disarming") return { ...state, phase: "on" };
+  return state;
 }
 
 /**

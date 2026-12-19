@@ -7,6 +7,7 @@ import { msg } from "gt-react-native";
 import { m } from "../../i18n/messages";
 import type { CloseReason, MirrorError } from "../../../modules/appshare-mirror/src/index.ts";
 import type { DisconnectName } from "./useMirrorDisconnectName";
+import type { MicrophoneNotice } from "./MicrophoneControl.ts";
 
 export function disconnectConfirmation(identity: DisconnectName | null, owner: string | undefined) {
   return {
@@ -167,11 +168,27 @@ export const mirrorStatusCopy = {
   controlTakenChip: () => m(msg("Another device has control")),
   controlStopped: () => m(msg("Control is off on your Mac. Choose Allow Control there.")),
   controlStoppedChip: () => m(msg("Control is off")),
+  microphoneNeedsTrust: () => m(msg("Allow microphone access on the Mac")),
+  microphoneDenied: () => m(msg("Microphone access was denied")),
+  microphoneStopped: () => m(msg("Phone microphone stopped")),
+  microphoneReplaced: () => m(msg("Another phone took the microphone")),
   pictureUnavailable: () => m(msg("This build can’t display the shared picture.")),
   foreignMac: () => m(msg("This route opened a different Mac.")),
   foreignMacGuidance: () => m(msg("Go back and open the right one.")),
   sharingEnded: () => m(msg("Sharing ended.")),
 } as const;
+
+const microphoneNoticeCopy: Record<NonNullable<MicrophoneNotice>, () => string> = {
+  needsTrust: mirrorStatusCopy.microphoneNeedsTrust,
+  denied: mirrorStatusCopy.microphoneDenied,
+  stopped: mirrorStatusCopy.microphoneStopped,
+  replaced: mirrorStatusCopy.microphoneReplaced,
+};
+
+/** One visible line for the Mac's microphone fallback notice. */
+export function describeMicrophoneNotice(notice: MicrophoneNotice): string | null {
+  return notice === null ? null : microphoneNoticeCopy[notice]();
+}
 
 const shareEndReasonCopy: Record<string, () => string> = {
   stopped: () => m(msg("Sharing stopped.")),
