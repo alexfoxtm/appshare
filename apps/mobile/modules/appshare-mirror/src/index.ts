@@ -666,6 +666,15 @@ export function beginMirrorTextSelection(): Promise<boolean> {
   return call(() => native.beginTextSelection!()).catch(() => false);
 }
 
+/**
+ * One file drop's outcome, in the platform's own shape: the iPad's staged send
+ * run, or the Galaxy's staged drop token (or its failure).
+ */
+export type MirrorDropEvent =
+  | { owner: number; added: number; refused: number }
+  | { readonly token: string }
+  | { readonly failed: true };
+
 export type AppShareMirrorViewProps = ViewProps & {
   ref?: Ref<AppShareMirrorViewHandle>;
   /**
@@ -692,23 +701,13 @@ export type AppShareMirrorViewProps = ViewProps & {
   /** The Select text still opened or closed: true takes Mac input away. */
   onTextSelectionChange?: (event: NativeSyntheticEvent<{ selecting: boolean }>) => void;
   /**
-   * Files dropped on the picture. Native already copied them into a fresh send
-   * run: `owner` is that run's owner, `added` and `refused` its counts. Text
-   * drags never arrive. On iPad only: the drop needs a pointer.
+   * A file drop, in the platform's shape: the iPad's staged send run (`owner`,
+   * `added`, `refused`) or the Galaxy's staged token (or `failed`). Dragged
+   * text never arrives.
    */
-  onDropFiles?: (
-    event: NativeSyntheticEvent<{ owner: number; added: number; refused: number }>,
-  ) => void;
+  onDropFiles?: (event: NativeSyntheticEvent<MirrorDropEvent>) => void;
   /** First frame drawn; `nativeEvent: { picture: Size }`. */
   onPictureReady?: (event: NativeSyntheticEvent<{ picture: Size }>) => void;
-  /**
-   * Android only: a file drop's outcome. `token` names the files staged on the
-   * native side; `failed` means the drag carried files but none could be
-   * opened, so the Mirror has nothing to hand to a send run.
-   */
-  onDropFiles?: (
-    event: NativeSyntheticEvent<{ readonly token: string } | { readonly failed: true }>,
-  ) => void;
 };
 
 /**
