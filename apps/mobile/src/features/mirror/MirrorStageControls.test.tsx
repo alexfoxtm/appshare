@@ -67,6 +67,7 @@ function session(overrides: Record<string, unknown> = {}) {
       setKeyboard: async () => null,
       inputMode: null,
       keys: null,
+      pasteText: null,
     },
     disconnecting: false,
     displaced: false,
@@ -457,6 +458,7 @@ it("tucks the Duo rail after idle in pointer mode, even on a reported hinge", as
           select: async () => null,
         },
         keys: null,
+        pasteText: null,
       },
     });
     await using ui = await renderStage();
