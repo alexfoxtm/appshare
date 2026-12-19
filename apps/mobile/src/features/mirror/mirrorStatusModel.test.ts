@@ -271,6 +271,81 @@ describe("mirrorStatusModel", () => {
     ).not.toBe("windowWaiting");
   });
 
+  test.each([
+    [
+      "known name at the deadline",
+      { app: "Safari", ageMs: 15_000, reason: null },
+      "Safari is not sending a picture yet",
+    ],
+    [
+      "known name on a long wait",
+      { app: "Safari", ageMs: 65_000, reason: null },
+      "Safari is not sending a picture yet",
+    ],
+    [
+      "padded name is trimmed",
+      { app: "  Safari  ", ageMs: 15_000, reason: null },
+      "Safari is not sending a picture yet",
+    ],
+    [
+      "blank name falls back",
+      { app: "", ageMs: 15_000, reason: null },
+      "The window is not sending a picture yet",
+    ],
+    [
+      "whitespace name falls back on a long wait",
+      { app: " \t ", ageMs: 65_000, reason: null },
+      "The window is not sending a picture yet",
+    ],
+    [
+      "minimized outranks a long wait",
+      { app: "Safari", ageMs: 65_000, reason: "minimized" },
+      "The window is minimized on the Mac.",
+    ],
+    [
+      "other Space outranks a long wait",
+      { app: "Safari", ageMs: 65_000, reason: "otherSpace" },
+      "The window is on another Space on the Mac.",
+    ],
+    [
+      "hidden app names the app",
+      { app: "  Safari  ", ageMs: 65_000, reason: "appHidden" },
+      "Safari is hidden on the Mac.",
+    ],
+    [
+      "hidden blank app falls back",
+      { app: "", ageMs: 15_000, reason: "appHidden" },
+      "The app is hidden on the Mac.",
+    ],
+  ] as const)("window wait copy: %s", (_name, wait, title) => {
+    const model = mirrorStatusModel({
+      ...base,
+      share: { phase: "starting", target: "window" },
+      windowWait: wait,
+    });
+    expect(model.kind).toBe("windowWaiting");
+    expect(model.title).toBe(title);
+    if (wait.reason !== null) {
+      expect(model.title).not.toBe(wait.reason);
+      expect(model.title).not.toContain("otherSpace");
+      expect(model.title).not.toContain("appHidden");
+    }
+  });
+
+  test.each([
+    ["none", { phase: "none" }],
+    ["null", null],
+    ["starting window", { phase: "starting", target: "window" }],
+  ] as const)("a timed-out window wait names the window through share %s", (_name, share) => {
+    const model = mirrorStatusModel({
+      ...base,
+      share,
+      windowWait: { app: "Safari", ageMs: 65_000, reason: null },
+    });
+    expect(model.kind).toBe("windowWaiting");
+    expect(model.title).toBe("Safari is not sending a picture yet");
+  });
+
   test("never surfaces a bridge message and never leaves the pending chip behind", () => {
     const closed = mirrorStatusModel({
       ...base,

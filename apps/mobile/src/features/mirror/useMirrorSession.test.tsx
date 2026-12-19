@@ -3476,6 +3476,54 @@ it("retries the window it waited on instead of reopening the list", async () => 
   await harness.dispose();
 });
 
+it("chooses another window by reopening the list without reattaching", async () => {
+  const harness = setup();
+  const { api } = harness;
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  api.autoConnect.value = true;
+  api.live.connection = connectedA;
+  await act(async () => api.emit("onSourcesChanged", windowPickerSources));
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "macWindow" });
+  });
+  await act(async () => api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer)));
+  api.shareChoices.push({});
+  await act(async () => {
+    await harness.latest().chooseWindow("w1");
+  });
+  expect(harness.latest().windowWait).toMatchObject({ app: "Notes" });
+
+  // Choose another window tears the stalled start down and clears its line.
+  await act(async () => {
+    harness.latest().chooseAnotherWindow();
+  });
+  expect(harness.latest().windowWait).toBeNull();
+  expect(harness.latest().restarting).toBe(true);
+
+  api.planNextAttempt("attempt-b");
+  await act(async () => {
+    api.gates.stopSharing.resolve();
+    api.gates.disconnect.resolve();
+  });
+  harness.api.live.connection = { ...connectedA, owner: "attempt-b" };
+  await act(async () => api.emit("onSourcesChanged", windowPickerSources));
+  expect(api.windowRequests).toHaveLength(2);
+  expect(harness.latest().windowResuming).toBe(false);
+
+  // The fresh offer waits for a pick instead of reattaching Notes.
+  await act(async () => {
+    api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer));
+    await Promise.resolve();
+  });
+  expect(api.choiceCalls).toEqual([{ offerId: "offer-1", choiceId: "w1" }]);
+  expect(harness.latest().windowWait).toBeNull();
+  expect(harness.latest().windowResumeNote).toBeNull();
+  expect(harness.latest().pendingWindow).not.toBeNull();
+  await harness.dispose();
+});
+
 it.each(["share read first", "teardown read first"] as const)(
   "fences a pending share in both ownership read orders: %s",
   async (order) => {
