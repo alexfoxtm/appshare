@@ -33,6 +33,7 @@ const harness = vi.hoisted(() => ({
   keyboardHeight: 0,
   picked: [] as string[],
   cancelled: 0,
+  fullScreen: 0,
   /** What native already holds for the live list when the chooser mounts. */
   heldArtwork: [] as WindowArtwork[],
   artworkListeners: new Set<(icon: WindowArtwork) => void>(),
@@ -98,6 +99,9 @@ function session(overrides: Record<string, unknown> = {}) {
       harness.picked.push(id);
     },
     choosing: false,
+    shareFullScreen: () => {
+      harness.fullScreen += 1;
+    },
     connection: {
       phase: "connected",
       macId: "mac-1",
@@ -536,6 +540,7 @@ beforeEach(() => {
   harness.keyboardHeight = 0;
   harness.picked = [];
   harness.cancelled = 0;
+  harness.fullScreen = 0;
   harness.heldArtwork = [];
   harness.artworkListeners.clear();
   harness.stillAsks = [];
@@ -834,7 +839,8 @@ it("replaces a failed list with Try again and an empty one with its own actions"
   expect(ui.button("Try again")).toBeNull();
   expect(ui.button("Open an App…")).not.toBeNull();
   await ui.press("Share Full Screen");
-  expect(harness.cancelled).toBe(1);
+  expect(harness.fullScreen).toBe(1);
+  expect(harness.cancelled).toBe(0);
   // A pull still refreshes the empty list.
   await ui.press("Pull to refresh");
   expect(restarts.count).toBe(2);
@@ -874,6 +880,32 @@ it.each(["ios", "android"] as const)(
 );
 
 it.each(["ios", "android"] as const)(
+  "asks the app catalog once per press even when the section remounts on %s",
+  async (platform) => {
+    harness.platform = platform;
+    harness.nativeModule.requestInstalledApps = async (opts) => {
+      harness.installedAsks.push(opts);
+      return [];
+    };
+    current = session({ pendingOffer: { ...offerA, choices: [] } });
+    await using ui = await renderStage();
+    await ui.press("Open an App…");
+    expect(harness.installedAsks).toEqual([{ offerId: "offer-a" }]);
+
+    // A refreshed offer remounts the installed section through its key; the
+    // spent press must not ask again.
+    const nextOffer: WindowOffer = { ...offerA, offerId: "offer-b", choices: [] };
+    current = session({
+      pendingOffer: nextOffer,
+      sources: { ...sourcesA, window: { offered: false, offer: nextOffer } },
+      sourcePublication: { ...sourcesA, window: { offered: false, offer: nextOffer } },
+    });
+    await ui.rerender();
+    expect(harness.installedAsks).toEqual([{ offerId: "offer-a" }]);
+  },
+);
+
+it.each(["ios", "android"] as const)(
   "bounds the wait on %s, then offers Retry and Share Full Screen",
   async (platform) => {
     harness.platform = platform;
@@ -900,7 +932,8 @@ it.each(["ios", "android"] as const)(
       });
       expect(ui.text()).toContain("The Mac is taking longer than usual to answer.");
       await ui.press("Share Full Screen");
-      expect(harness.cancelled).toBe(1);
+      expect(harness.fullScreen).toBe(1);
+      expect(harness.cancelled).toBe(0);
 
       // Retry re-arms the bounded wait instead of stacking a second block.
       await act(async () => {

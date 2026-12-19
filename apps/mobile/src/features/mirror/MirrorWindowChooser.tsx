@@ -677,6 +677,7 @@ export function MirrorWindowChooser(props: {
           fontScale={props.fontScale}
           offerId={installedListable ? props.artworkOfferId : null}
           openSignal={openAppsSignal}
+          onOpenHandled={() => setOpenAppsSignal(0)}
           showHeader={!(props.state === "empty" && !props.choosing)}
           onOpened={(note) => {
             if (pickedRef.current) return;

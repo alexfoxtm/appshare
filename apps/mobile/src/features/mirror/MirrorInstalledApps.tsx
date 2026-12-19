@@ -88,6 +88,8 @@ export function MirrorInstalledApps(props: {
   readonly onOpened: (note: string) => void;
   /** Bumped by the chooser's empty-state CTA to ask the catalog without a header press. */
   readonly openSignal?: number;
+  /** The signal was consumed, so a remount never repeats the same ask. */
+  readonly onOpenHandled?: () => void;
   /** Whether this section draws its own Open an app header. */
   readonly showHeader?: boolean;
 }) {
@@ -128,6 +130,7 @@ export function MirrorInstalledApps(props: {
     if (signal === 0 || signal === handledSignal.current) return;
     handledSignal.current = signal;
     askCatalog();
+    props.onOpenHandled?.();
   });
 
   // An empty or failed answer keeps the section mounted: the header is the
@@ -185,31 +188,33 @@ export function MirrorInstalledApps(props: {
     return (
       <MirrorRegion region="apps" pointerEvents="auto" style={{ gap: 8 }}>
         <ListSection>
-          <RowPressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Open an app`}
-            accessibilityState={{
-              disabled: phase === "loading" || openingId !== null,
-              busy: phase === "loading",
-            }}
-            disabled={phase === "loading" || openingId !== null}
-            onPress={askCatalog}
-          >
-            <View
-              className="min-h-14 flex-row items-center gap-3 pr-4"
-              style={{ paddingLeft: LIST_INSET }}
+          {(props.showHeader ?? true) ? (
+            <RowPressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Open an app`}
+              accessibilityState={{
+                disabled: phase === "loading" || openingId !== null,
+                busy: phase === "loading",
+              }}
+              disabled={phase === "loading" || openingId !== null}
+              onPress={askCatalog}
             >
-              <SymbolView
-                name="square.grid.2x2"
-                size={24}
-                tintColorClassName="accent-foreground-muted"
-              />
-              <AppText className="flex-1 text-base font-t3-medium text-foreground">
-                {gt`Open an app`}
-              </AppText>
-              {phase === "loading" ? <ActivityIndicator /> : null}
-            </View>
-          </RowPressable>
+              <View
+                className="min-h-14 flex-row items-center gap-3 pr-4"
+                style={{ paddingLeft: LIST_INSET }}
+              >
+                <SymbolView
+                  name="square.grid.2x2"
+                  size={24}
+                  tintColorClassName="accent-foreground-muted"
+                />
+                <AppText className="flex-1 text-base font-t3-medium text-foreground">
+                  {gt`Open an app`}
+                </AppText>
+                {phase === "loading" ? <ActivityIndicator /> : null}
+              </View>
+            </RowPressable>
+          ) : null}
           {shown.map((app) => {
             const opening = openingId === app.id;
             return (
@@ -240,6 +245,15 @@ export function MirrorInstalledApps(props: {
             );
           })}
         </ListSection>
+        {catalogLine === null ? null : (
+          <AppText
+            accessibilityLiveRegion="polite"
+            className={cn("px-1 text-sm", NOTE_TEXT)}
+            style={NOTE_STYLE}
+          >
+            {catalogLine}
+          </AppText>
+        )}
         {noteText === null ? null : (
           <AppText
             accessibilityLiveRegion="polite"

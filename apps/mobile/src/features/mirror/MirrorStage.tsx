@@ -2957,6 +2957,7 @@ export function MirrorStage(props: {
               fontScale={fontScale}
               onChoose={(choiceId) => void session.chooseWindow(choiceId)}
               onCancel={session.cancelWindow}
+              onShareFullScreen={session.shareFullScreen}
               onSearchFocusChange={setChooserSearching}
             />
           </MirrorRegion>

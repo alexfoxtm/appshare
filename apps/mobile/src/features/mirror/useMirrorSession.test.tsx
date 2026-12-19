@@ -2579,6 +2579,69 @@ it("returns to the live Full Screen share when the window list is cancelled", as
   await harness.dispose();
 });
 
+it("shares Full Screen from a window list with no remembered display", async () => {
+  const harness = setup();
+  const { api } = harness;
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api });
+  await openWindowChooser(harness);
+  expect(harness.latest().pendingWindow).not.toBeNull();
+
+  // The empty-state CTA asks for a real Full Screen share, not a bare cancel.
+  await act(async () => harness.latest().shareFullScreen());
+  api.planNextAttempt("attempt-b");
+  await act(async () => api.gates.stopSharing.resolve());
+  api.live.connection = { ...connectedA, owner: "attempt-b" };
+  await act(async () => api.gates.disconnect.resolve());
+  await act(async () =>
+    api.emit("onConnectionStateChanged", { ...connectedA, owner: "attempt-b" }),
+  );
+  await act(async () => api.emit("onSourcesChanged", screenSources({})));
+  expect(api.calls.filter((call) => call === "shareScreen")).toHaveLength(1);
+  await harness.dispose();
+});
+
+it("forgets a pending Full Screen return when the route retires", async () => {
+  const harness = setup();
+  const { api } = harness;
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  api.live.connection = connectedA;
+  await act(async () =>
+    api.emit(
+      "onSourcesChanged",
+      screenSources({ controlState: "available", controlRevision: controlRevisionOf(1) }),
+    ),
+  );
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "screen", displayId: "d1" });
+  });
+  await act(async () => {
+    api.emit("onShareStateChanged", sharingD1);
+    api.gates.shareScreen.resolve();
+  });
+
+  // The switch remembers the Full Screen...
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "macWindow" });
+  });
+  expect(harness.latest().restarting).toBe(true);
+  // ...but a route that retires owns no return into the next session.
+  await act(async () => api.blur());
+  await act(async () => api.gates.stopSharing.resolve());
+  api.planNextAttempt("attempt-b");
+  await act(async () => api.gates.disconnect.resolve());
+  api.live.connection = { ...connectedA, owner: "attempt-b" };
+  await act(async () =>
+    api.emit("onConnectionStateChanged", { ...connectedA, owner: "attempt-b" }),
+  );
+  await act(async () => api.emit("onSourcesChanged", screenSources({})));
+  expect(api.calls.filter((call) => call === "shareScreen")).toHaveLength(1);
+  await harness.dispose();
+});
+
 it("refreshes a window list once, only after the old owner released its link", async () => {
   const harness = setup();
   const { api } = harness;
