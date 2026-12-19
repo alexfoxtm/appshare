@@ -489,31 +489,23 @@ test("the top bar pins one line of tonal round targets with the exact chrome tok
     expect(exitIcon.getAttribute("data-size")).toBe(String(iconSize));
     expect(exitIcon.getAttribute("data-tint")).toBe(destructiveTint);
 
+    // One width rule on both platforms: 390 pt leaves the name room, so the
+    // pill draws it with the avatar and chevron, on Android as on iOS.
     const title = screen.button("Open display options");
-    if (platform === "android") {
-      expect(screen.cls(title)).toContain("android:size-12");
-      expect(screen.cls(title)).toContain("rounded-full");
-      expect(screen.cls(title)).toContain(roundSurface);
-      expect(title.textContent).toBe("");
-      expect(title.getAttribute("aria-valuetext")).toBe(actions.displayName);
-      const icon = title.querySelector('[data-symbol="desktopcomputer"]')!;
-      expect(icon.getAttribute("data-size")).toBe(String(iconSize));
-      expect(icon.getAttribute("data-tint")).toBe(bodyTint);
-    } else {
-      expect(screen.cls(title)).toContain(pillPress);
-      expect(screen.cls(title)).not.toMatch(/(^| )bg-secondary( |$)/);
-      expect(title.textContent).toContain("Studio Display (2)");
-      const avatar = title.querySelector("[data-class]")!;
-      expect(screen.cls(avatar)).toContain("size-7");
-      expect(screen.cls(avatar)).toContain(avatarSurface);
-      // The chip is a fixed dark surface: its avatar glyph, name and chevron use
-      // the fixed pairs, never the light theme's near-black foreground.
-      expect(avatar.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(bodyTint);
-      expect(textNode(title, "Studio Display (2)").getAttribute("data-class")).toContain(titleText);
-      expect(title.querySelector('[data-symbol="chevron.down"]')!.getAttribute("data-tint")).toBe(
-        bodyTint,
-      );
-    }
+    expect(screen.cls(title)).toContain(pillPress);
+    expect(screen.cls(title)).not.toMatch(/(^| )bg-secondary( |$)/);
+    expect(title.textContent).toContain("Studio Display (2)");
+    expect(title.getAttribute("aria-valuetext")).toBe(actions.displayName);
+    const avatar = title.querySelector("[data-class]")!;
+    expect(screen.cls(avatar)).toContain("size-7");
+    expect(screen.cls(avatar)).toContain(avatarSurface);
+    // The chip is a fixed dark surface: its avatar glyph, name and chevron use
+    // the fixed pairs, never the light theme's near-black foreground.
+    expect(avatar.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(bodyTint);
+    expect(textNode(title, "Studio Display (2)").getAttribute("data-class")).toContain(titleText);
+    expect(title.querySelector('[data-symbol="chevron.down"]')!.getAttribute("data-tint")).toBe(
+      bodyTint,
+    );
 
     // Rest overflow: the same tonal circle and the fixed body glyph.
     const overflow = screen.button("More options");
@@ -544,7 +536,7 @@ test("the top bar pins one line of tonal round targets with the exact chrome tok
   }
 });
 
-test("a narrow bar drops the display name first and keeps icon, chevron and spoken name", async () => {
+test("a narrow bar drops the display name first, then the pill, on every platform", async () => {
   // With Disconnect, Keyboard, Help and More drawn, 375 pt leaves the name 79
   // and 350 pt leaves it 54; one folded item returns 48.
   const screen = setup();
@@ -567,26 +559,23 @@ test("a narrow bar drops the display name first and keeps icon, chevron and spok
       // Every target keeps its platform size; only the name gives way.
       expect(screen.cls(title)).toContain("min-h-[44px]");
       expect(screen.cls(screen.button("More options"))).toContain("size-11");
-      if (platform === "ios") {
+      if (drawn) {
+        // Room for the name: the pill draws it beside the icon and chevron.
         expect(title.querySelector('[data-symbol="chevron.down"]')).not.toBeNull();
-        expect(title.textContent).toBe(drawn ? actions.displayName : "");
+        expect(title.textContent).toBe(actions.displayName);
       } else {
-        // Android never draws the name in the bar: the round pill carries it.
+        // No room: the same control becomes the round icon target on every
+        // platform, with the full name still spoken.
+        expect(title.querySelector('[data-symbol="chevron.down"]')).toBeNull();
         expect(title.textContent).toBe("");
       }
     }
 
     // A folded Keyboard is room the name gets back, same 350 pt bar.
-    if (platform === "ios") {
-      await screen.mount(
-        <MirrorTopBar
-          {...actions}
-          rect={{ x: 0, y: 28, width: 350, height: 56 }}
-          keyboard={null}
-        />,
-      );
-      expect(screen.button("Open display options").textContent).toBe(actions.displayName);
-    }
+    await screen.mount(
+      <MirrorTopBar {...actions} rect={{ x: 0, y: 28, width: 350, height: 56 }} keyboard={null} />,
+    );
+    expect(screen.button("Open display options").textContent).toBe(actions.displayName);
   } finally {
     await screen.dispose();
   }
@@ -777,27 +766,25 @@ test("a disabled chrome button washes out with no press feedback", async () => {
     );
     const display = screen.button("Open display options");
     expect(display.getAttribute("aria-disabled")).toBe("true");
+    // One width rule on both platforms: 390 pt fits the name, so the disabled
+    // control is the pill, with no press feedback.
+    expect(screen.cls(display)).not.toContain(pillPress);
+    expect(screen.cls(display)).not.toContain("active:");
+    expect(
+      display.querySelector('[data-symbol="desktopcomputer"]')!.getAttribute("data-tint"),
+    ).toBe(bodyTint);
+    expect(display.querySelector('[data-symbol="chevron.down"]')!.getAttribute("data-tint")).toBe(
+      bodyTint,
+    );
     if (platform === "ios") {
-      expect(screen.cls(display)).not.toContain(pillPress);
-      expect(screen.cls(display)).not.toContain("active:");
       expect(screen.cls(display)).toContain(disabledWash);
-      expect(
-        display.querySelector('[data-symbol="desktopcomputer"]')!.getAttribute("data-tint"),
-      ).toBe(bodyTint);
-      expect(display.querySelector('[data-symbol="chevron.down"]')!.getAttribute("data-tint")).toBe(
-        bodyTint,
-      );
       expect(textNode(display, actions.displayName).getAttribute("data-class")).toContain(
         titleText,
       );
     } else {
-      // Android draws the Display item as a RoundButton: no wash, muted glyph.
-      expect(screen.cls(display)).toContain(roundSurface);
+      // Android disables with muted roles, never the iOS 0.38 wash.
       expect(screen.cls(display)).not.toContain("opacity-[0.38]");
-      expect(screen.cls(display)).not.toContain("active:");
-      expect(
-        display.querySelector('[data-symbol="desktopcomputer"]')!.getAttribute("data-tint"),
-      ).toBe(disabledTint);
+      expect(textNode(display, actions.displayName)).not.toBeNull();
     }
   } finally {
     await screen.dispose();
@@ -1186,8 +1173,8 @@ test("the session microphone keeps one icon at any phone width and announces eac
     const notices = [
       ["needsTrust", "The Mac needs microphone permission"],
       ["denied", "Microphone access was denied"],
-      ["stopped", "Phone microphone stopped"],
-      ["replaced", "Another phone took the microphone"],
+      ["stopped", "This device's microphone stopped"],
+      ["replaced", "Another device took the microphone"],
     ] as const;
     for (const [notice, copy] of notices) {
       state = Object.assign({}, state, { phase: "off" as const, notice });

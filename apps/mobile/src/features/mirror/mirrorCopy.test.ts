@@ -97,8 +97,8 @@ describe("describeMicrophoneNotice", () => {
   test("names each microphone fallback in one visible line", () => {
     expect(describeMicrophoneNotice("needsTrust")).toBe("The Mac needs microphone permission");
     expect(describeMicrophoneNotice("denied")).toBe("Microphone access was denied");
-    expect(describeMicrophoneNotice("stopped")).toBe("Phone microphone stopped");
-    expect(describeMicrophoneNotice("replaced")).toBe("Another phone took the microphone");
+    expect(describeMicrophoneNotice("stopped")).toBe("This device's microphone stopped");
+    expect(describeMicrophoneNotice("replaced")).toBe("Another device took the microphone");
     expect(describeMicrophoneNotice(null)).toBeNull();
   });
 });

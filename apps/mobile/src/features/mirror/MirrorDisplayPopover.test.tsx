@@ -1153,9 +1153,10 @@ async function openPopover(options: PopoverEnvironment = {}) {
     await press("Close");
     await dismissHelp();
   };
+  // Share Source owns window switching: open the one surface if it is not up.
   const openWindow = async () => {
-    await press("More options");
-    await press("Window");
+    if (!container.querySelector('[aria-label="Share Source"]'))
+      await press("Open display options");
   };
   if (options.openDisplay !== false) await press("Open display options");
   return {
@@ -1180,7 +1181,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
       await act(async () => [...routeInactive.retires].at(-1)?.("blur"));
     },
     controls: () => container.querySelector<HTMLElement>('[data-testid="mirror-chrome"]'),
-    card: () => container.querySelector<HTMLElement>('[aria-label="Display options"]'),
+    card: () => container.querySelector<HTMLElement>('[aria-label="Share Source"]'),
     menu: () => container.querySelector<HTMLElement>('[role="menu"]'),
     emit: (sources: Sources) => emit(sources),
     share: (state: ShareState) => share(state),
@@ -1397,8 +1398,8 @@ it("waits for both saved choices before spending a direct screen start", async (
   await act(async () => ui.share({ phase: "starting", target: "screen" }));
   expect(viewStream).toMatchObject(pair);
   await ui.press("More options");
-  expect(ui.menu()!.textContent).toContain("Resolution");
-  expect(ui.menu()!.textContent).toContain("Frame rate");
+  expect(ui.menu()!.textContent).toContain("Device resolution");
+  expect(ui.menu()!.textContent).toContain("Device frame rate");
   loadState = "loading";
   await ui.rerender();
   expect(viewStream).not.toHaveProperty("maxFrameRate");
@@ -1974,7 +1975,7 @@ it("keeps the App Windows sheet up through a foreground interruption", async () 
   await act(async () => ui.emit(macOffer));
   await ui.dismissPicker();
   await ui.openWindow();
-  const sheet = () => ui.container.querySelector('[aria-label="Window"]');
+  const sheet = () => ui.container.querySelector('[aria-label="Share Source"]');
   expect(sheet()).not.toBeNull();
   try {
     // Control Centre / the notification panel: the scene is inactive but the
@@ -2568,7 +2569,7 @@ it("shows the Mac's own note when it refused with one", async () => {
   expect(displayButton(ui, "Studio")?.disabled).toBe(false);
 });
 
-const requestWindow = "Choose a window";
+const requestWindow = "Share an App Window…";
 const waiting = "Looking for open Mac windows…";
 const macOffer: Sources = {
   screen: { offered: true, canControl: false, displays: [] },
@@ -3270,64 +3271,66 @@ it.skipIf(isAndroid)(
   },
 );
 
-it.skipIf(isAndroid)("offers Match on the Duo stage bar only when the aspects differ", async () => {
-  const window = { width: 951, height: 669 };
-  const insets = { top: 0, bottom: 34, left: 0, right: 84 };
-  await using ui = await openPopover({
-    window,
-    insets,
-    isPad: false,
-    metrics: {
-      ...window,
-      hasHinge: true,
-      horizontalSizeClass: "compact",
-      verticalBarEdge: "right",
-      safeArea: insets,
-      reservedRegions: [],
-    },
-  });
-  const withMatch: Sources = {
-    ...activeControl,
-    screen: {
-      ...activeControl.screen,
-      displays: [...activeControl.screen.displays, matchDisplay],
-    },
-  };
-  await act(async () =>
-    ui.emit({ ...screens, screen: { ...screens.screen, displays: withMatch.screen.displays } }),
-  );
-  await ui.press("Studio");
-  await ui.dismissPicker();
-  await act(async () => ui.share({ ...sharing, displayId: "a" }));
-  await act(async () =>
-    ui.emit({ ...withMatch, screen: { ...withMatch.screen, currentDisplayId: "a" } }),
-  );
-  // The 3:2 fixture against the Duo's 1.42:1 is within 10%: no stage offer.
-  await act(async () => ui.emitViewport(viewport));
-  // The viewport settles in the zoom handle; one render exposes the new size.
-  await ui.rerender();
-  expect(ui.button("Match this device")).toBeNull();
-  // A 16:9 Mac is 25% off: the bar offers Match, and it shares that display.
-  await act(async () => ui.emitViewport({ ...viewport, picture: { width: 1600, height: 900 } }));
-  await ui.rerender();
-  native.stopRouteControl.mockImplementationOnce(async () => {
-    ui.emit({
-      ...withMatch,
-      screen: {
-        ...withMatch.screen,
-        currentDisplayId: "a",
-        controlState: "available",
-        controlRevision: "22222222-2222-4222-8222-222222222222",
+it.skipIf(isAndroid)(
+  "shares Match from the one Share Source control, never a second rail button",
+  async () => {
+    const window = { width: 951, height: 669 };
+    const insets = { top: 0, bottom: 34, left: 0, right: 84 };
+    await using ui = await openPopover({
+      window,
+      insets,
+      isPad: false,
+      metrics: {
+        ...window,
+        hasHinge: true,
+        horizontalSizeClass: "compact",
+        verticalBarEdge: "right",
+        safeArea: insets,
+        reservedRegions: [],
       },
     });
-  });
-  await ui.press("Match this device");
-  expect(native.shareRoute).toHaveBeenLastCalledWith(
-    "fixture-owner",
-    "fixture-focus",
-    expect.objectContaining({ target: "screen", displayId: matchDisplay.id }),
-  );
-});
+    const withMatch: Sources = {
+      ...activeControl,
+      screen: {
+        ...activeControl.screen,
+        displays: [...activeControl.screen.displays, matchDisplay],
+      },
+    };
+    await act(async () =>
+      ui.emit({ ...screens, screen: { ...screens.screen, displays: withMatch.screen.displays } }),
+    );
+    await ui.press("Studio");
+    await ui.dismissPicker();
+    await act(async () => ui.share({ ...sharing, displayId: "a" }));
+    await act(async () =>
+      ui.emit({ ...withMatch, screen: { ...withMatch.screen, currentDisplayId: "a" } }),
+    );
+    await act(async () => ui.emitViewport(viewport));
+    await ui.rerender();
+    // Match is one row inside Share Source, never a second rail glyph.
+    expect(ui.container.querySelectorAll('[aria-label="Match this device"]')).toHaveLength(0);
+    await ui.press("Open display options");
+    // The stream resize withdraws the grant for a moment: the Mac answers with
+    // an available control while the Match switch runs.
+    native.stopRouteControl.mockImplementationOnce(async () => {
+      ui.emit({
+        ...withMatch,
+        screen: {
+          ...withMatch.screen,
+          currentDisplayId: "a",
+          controlState: "available",
+          controlRevision: "22222222-2222-4222-8222-222222222222",
+        },
+      });
+    });
+    await ui.press("Match this device");
+    expect(native.shareRoute).toHaveBeenLastCalledWith(
+      "fixture-owner",
+      "fixture-focus",
+      expect.objectContaining({ target: "screen", displayId: matchDisplay.id }),
+    );
+  },
+);
 
 it("keeps the bar controls while the Display picker is open and idle", async () => {
   vi.useFakeTimers();
@@ -3862,7 +3865,7 @@ it("states the one-at-a-time display rule only when the Mac offers displays", as
   expect(fallback.card()!.textContent).not.toContain(note);
 });
 
-it("keeps window choices and settings out of the iPhone display list", async () => {
+it("keeps the More settings out of the Share Source card on the iPhone", async () => {
   await using ui = await openPopover({ isPad: false });
   await act(async () => ui.emit(screens));
   const card = ui.card()!;
@@ -3872,6 +3875,33 @@ it("keeps window choices and settings out of the iPhone display list", async () 
   for (const moved of ["Quality", "Keys", "Spaces", "Split at fold"]) {
     expect(card.textContent, moved).not.toContain(moved);
   }
+});
+
+it("draws Full Screen and App Window together in one Share Source", async () => {
+  await using ui = await openPopover();
+  await act(async () =>
+    ui.emit({ ...macOffer, screen: { ...macOffer.screen, displays: screens.screen.displays } }),
+  );
+  const card = ui.card()!;
+  // One surface answers both questions: the Mac's displays and the window.
+  expect(card.textContent).toContain("Full Screen");
+  expect(card.textContent).toContain("App Window");
+  expect(ui.button("Studio")).not.toBeNull();
+  expect(ui.button("Share an App Window…")).not.toBeNull();
+  // The rule note is the display section's footer, not the window's.
+  expect(card.textContent).toContain("One display at a time.");
+});
+
+it("opens and closes Share Source from one tap on its trigger", async () => {
+  await using ui = await openPopover();
+  // A mounted trigger with nothing pending opens on the first tap.
+  expect(ui.card()).not.toBeNull();
+  // The same tap while it is open closes it, never a no-op.
+  await ui.press("Open display options");
+  expect(ui.card()).toBeNull();
+  // And the next tap opens a fresh surface.
+  await ui.press("Open display options");
+  expect(ui.card()).not.toBeNull();
 });
 
 it("dismisses the Display picker on an outside tap", async () => {
@@ -5129,8 +5159,9 @@ it("shows the Mac's quality in the menu and sends one preset over the same sessi
   expect(ui.card()).toBeNull();
   await ui.press("More options");
   await ui.press("Quality");
-  const auto = ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps");
+  const auto = ui.button("Auto");
   expect(auto).not.toBeNull();
+  expect(auto!.getAttribute("aria-valuetext")).toBe("Balanced · 15 Mbps");
   expect(auto!.getAttribute("aria-selected")).toBe("true");
   expect(ui.button("High, 25 Mbps")).not.toBeNull();
 
@@ -5157,7 +5188,7 @@ it("keeps a refused preset unselected and says which one the Mac kept", async ()
   await ui.press("More options");
   await ui.press("Quality");
   await ui.press("Extreme, 150 Mbps");
-  expect(ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps")).not.toBeNull();
+  expect(ui.button("Auto")).not.toBeNull();
   expect(ui.button("Extreme, 150 Mbps")!.getAttribute("aria-selected")).toBe("false");
   expect(ui.container.textContent).toContain("The Mac kept Balanced; Extreme is not supported.");
 });
@@ -5168,7 +5199,7 @@ it("keeps the quality page across a display change without touching the session"
   await ui.press("More options");
   await ui.press("Quality");
   await act(async () => ui.emit(screens));
-  expect(ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps")).not.toBeNull();
+  expect(ui.button("Auto")).not.toBeNull();
   expect(native.changeQuality).not.toHaveBeenCalled();
   expect(native.shareRoute).not.toHaveBeenCalled();
 });
@@ -5190,7 +5221,7 @@ it("lays every quality row out on a book-fold pane, on one side of the crease", 
     await ui.press("More options");
     await ui.press("Quality");
     for (const label of [
-      "Auto. The Mac's quality now: Balanced · 15 Mbps",
+      "Auto",
       "Low, 4 Mbps",
       "Efficient, 8 Mbps",
       "Balanced, 15 Mbps",
@@ -5857,8 +5888,8 @@ duoOnly("keeps the system bar from the first show, never a floating toolbar", as
   await ui.press("Fit screen");
   expect(native.fill).toHaveBeenCalledOnce();
   expect(native.fit).toHaveBeenCalledOnce();
-  await ui.press("Window");
-  expectInward(ui.button("Window")!);
+  await ui.press("Open display options");
+  expectInward(ui.card()!);
   await ui.dismissPicker();
   expect(picture.dataset.pointerEvents).toBe("auto");
 
@@ -5966,7 +5997,7 @@ it("routes audio through More without opening Display and offers no control requ
   );
   await ui.press("More options");
   await ui.press("Mac audio");
-  await ui.press("Use phone mic on the Mac");
+  await ui.press("Use this device's mic on the Mac");
   expect(native.setMirrorAudio.mock.calls).toEqual([
     [owner, "fixture-focus", revision, "sound", true],
     [owner, "fixture-focus", revision, "mic", true],

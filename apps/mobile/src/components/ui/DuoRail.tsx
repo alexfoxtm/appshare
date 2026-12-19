@@ -112,7 +112,9 @@ function renderItem(item: DuoRailSlot, key: string) {
         key={key}
         icon={item.icon}
         accessibilityLabel={item.label}
-        title={item.title ?? item.label}
+        // No fallback to the label: an untitled menu stays untitled, so the
+        // system overflow cannot grow a second copy of the rail's own ⋯ name.
+        title={item.title}
         disabled={item.disabled}
         axisBehavior="verticalPreferred"
         separateBackground

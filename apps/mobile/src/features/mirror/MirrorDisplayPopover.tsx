@@ -1,9 +1,11 @@
 /**
- * Display and More → Window share the same surface and opening lifetime.
- * Android presents the list in T3's native sheet with grouped list rows, so
- * TalkBack order, press states and dismissal are the platform's own; iOS keeps
- * the anchored card. A window request opens the stage's chooser over the
- * picture. The screen list never shares the remembered display on open.
+ * One Share Source surface for every way of sharing: the Mac's displays and
+ * Match under Full Screen, the shared app window and the window chooser under
+ * App Window. Android presents it in T3's native sheet with grouped list rows,
+ * so TalkBack order, press states and dismissal are the platform's own; iOS
+ * keeps the anchored glass card. A window request opens the stage's chooser
+ * over the picture. The screen list never shares the remembered display on
+ * open.
  */
 
 import { useGT } from "gt-react-native";
@@ -28,7 +30,6 @@ const MATCHED_DISPLAY_ID = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
 type MirrorDisplayPopoverProps = {
   readonly onlyDisplay?: boolean | undefined;
   readonly onOnlyDisplay?: (enabled: boolean) => Promise<void>;
-  readonly picker: "screens" | "windows";
   readonly cardStyle: ViewStyle;
   readonly sources: Sources;
   readonly currentDisplayId?: string;
@@ -56,8 +57,8 @@ export function MirrorDisplayPopover(props: MirrorDisplayPopoverProps) {
   );
 }
 
-/** One row the Display surface draws, from Mac displays or an action. */
-type DisplayRowModel = {
+/** One row the Share Source surface draws, from a display, a window or an action. */
+type ShareRowModel = {
   readonly key: string;
   readonly icon: AppSymbolName;
   readonly number?: string;
@@ -65,8 +66,10 @@ type DisplayRowModel = {
   readonly label: string;
   /** The name without the number the card's badge already draws. */
   readonly text: string;
-  /** A display choice: marked checked, and it may be the remembered pick. */
-  readonly display: boolean;
+  /** A secondary line under the name. */
+  readonly detail?: string;
+  /** A choice: marked checked, and it may be the remembered pick. */
+  readonly choice: boolean;
   readonly selected: boolean;
   readonly lastUsed: boolean;
   readonly disabled: boolean;
@@ -81,17 +84,25 @@ type DisplayLayoutModel = {
   readonly onPress: () => void;
 };
 
+type ShareSectionModel = {
+  readonly key: "screen" | "window";
+  readonly title: string;
+  readonly rows: ReadonlyArray<ShareRowModel>;
+  readonly empty: string | null;
+  readonly footer: string | null;
+};
+
 /**
  * The rows both surfaces draw, resolved once: numbering duplicate display
- * names, the remembered display as a preselection, the layout action and the
- * notes. Nothing here shares by itself.
+ * names, the remembered display as a preselection, Match as one display row,
+ * the shared window, the window action and the notes. Nothing here shares by
+ * itself.
  */
-function useDisplayModel(props: MirrorDisplayPopoverProps) {
+function useShareModel(props: MirrorDisplayPopoverProps) {
   const gt = useGT();
   const changingLayout = useRef(false);
   const [changing, setChanging] = useState(false);
   const screen = props.sources.screen;
-  const screensOnly = props.picker === "screens";
   /** Preselection only: the remembered pick never shares on its own. */
   const effectiveCurrentDisplayId = props.currentDisplayId ?? props.rememberedDisplayId;
   const layoutDetail = props.onlyDisplay
@@ -100,15 +111,15 @@ function useDisplayModel(props: MirrorDisplayPopoverProps) {
   const displayNames = new Set(screen.displays.map((display) => display.name));
   const showDefaultScreenAction =
     screen.displays.length === 0 && screen.currentDisplayId === undefined;
-  const rows: DisplayRowModel[] = [];
-  if (screensOnly && screen.offered) {
+  const screenRows: ShareRowModel[] = [];
+  if (screen.offered) {
     if (showDefaultScreenAction) {
-      rows.push({
+      screenRows.push({
         key: "start-screen",
         icon: "play.fill",
         label: gt`Start screen mirror`,
         text: gt`Start screen mirror`,
-        display: false,
+        choice: false,
         selected: false,
         lastUsed: false,
         disabled: props.disabled,
@@ -131,13 +142,19 @@ function useDisplayModel(props: MirrorDisplayPopoverProps) {
       const number = matched
         ? undefined
         : (/\((\d{1,2})\)$/.exec(label)?.[1] ?? /^(\d{1,2})\. /.exec(label)?.[1]);
-      rows.push({
+      const text = matched
+        ? gt`Match this device`
+        : number
+          ? label.replace(/ \(\d{1,2}\)$/, "").replace(/^\d{1,2}\. /, "")
+          : label;
+      screenRows.push({
         key: display.id,
         icon: matched ? "iphone" : "desktopcomputer",
         number,
-        label,
-        text: number ? label.replace(/ \(\d{1,2}\)$/, "").replace(/^\d{1,2}\. /, "") : label,
-        display: true,
+        label: matched && display.name !== text ? `${text}, ${display.name}` : label,
+        text,
+        detail: matched && display.name !== text ? display.name : undefined,
+        choice: true,
         selected,
         lastUsed: selected && props.currentDisplayId === undefined,
         disabled: props.disabled || changing,
@@ -165,31 +182,73 @@ function useDisplayModel(props: MirrorDisplayPopoverProps) {
           },
         }
       : null;
-  return {
-    gt,
-    screensOnly,
-    rows,
-    layout,
-    ruleNote:
+
+  const windowRows: ShareRowModel[] = [];
+  if (props.currentWindowLabel) {
+    windowRows.push({
+      key: "current-window",
+      icon: "macwindow",
+      label: `${props.currentWindowLabel}, ${gt`Showing`}`,
+      text: props.currentWindowLabel,
+      detail: gt`Showing`,
+      choice: true,
+      selected: true,
+      lastUsed: false,
+      disabled: true,
+    });
+  }
+  if (props.onRequestWindow) {
+    const requestWindow = props.onRequestWindow;
+    windowRows.push({
+      key: "request-window",
+      icon: "macwindow",
+      label: props.currentWindowLabel ? gt`Switch Window…` : gt`Share an App Window…`,
+      text: props.currentWindowLabel ? gt`Switch Window…` : gt`Share an App Window…`,
+      choice: false,
+      selected: false,
+      lastUsed: false,
+      disabled: props.disabled,
+      onPress: requestWindow,
+    });
+  }
+
+  const screenSection: ShareSectionModel = {
+    key: "screen",
+    title: gt`Full Screen`,
+    rows: screenRows,
+    empty: screen.offered ? null : gt`No screens are offered right now.`,
+    footer:
       screen.displays.length > 0
         ? gt`One display at a time. Choosing another replaces the current share.`
         : null,
+  };
+  const windowSection: ShareSectionModel = {
+    key: "window",
+    title: gt`App Window`,
+    rows: windowRows,
+    empty: windowRows.length === 0 ? gt`No app windows are available.` : null,
+    footer: null,
+  };
+
+  return {
+    gt,
+    layout,
+    sections: [screenSection, windowSection],
     // The unavailable line replaces the action notice, never repeats it.
     displayNotice: props.unavailableNotice ? null : props.displayNotice,
-    hasWindows: props.onRequestWindow !== null || props.currentWindowLabel !== null,
   };
 }
 
-/** The in-window card iOS keeps: one anchored surface under the Display chip. */
+/** The in-window card iOS keeps: one anchored surface under the Share Source chip. */
 function MirrorDisplayCard(props: MirrorDisplayPopoverProps) {
-  const model = useDisplayModel(props);
+  const model = useShareModel(props);
   const gt = model.gt;
   return (
     <OverlayPortal>
       <GlassSurface
         opaque
         role="menu"
-        accessibilityLabel={model.screensOnly ? gt`Display options` : gt`Window`}
+        accessibilityLabel={gt`Share Source`}
         onAccessibilityEscape={props.onClose}
         style={[
           {
@@ -209,32 +268,38 @@ function MirrorDisplayCard(props: MirrorDisplayPopoverProps) {
           style={{ flexShrink: 1 }}
           contentContainerStyle={{ paddingVertical: 4 }}
         >
-          <DisplayNotices notice={model.displayNotice} screensOnly={model.screensOnly} onDark />
+          <DisplayNotices notice={model.displayNotice} onDark />
           {props.unavailableNotice ? (
             <AppText className="px-3 py-2 text-sm text-white/75">{props.unavailableNotice}</AppText>
-          ) : model.screensOnly ? (
-            model.rows.length > 0 ? (
-              <>
-                {model.ruleNote ? (
-                  <AppText className="px-3 py-1 text-xs text-white/60">{model.ruleNote}</AppText>
-                ) : null}
-                {model.rows.map((row) => (
+          ) : (
+            model.sections.map((section, index) => (
+              <View key={section.key}>
+                {index > 0 ? <View className="mt-1 border-t border-white/10" /> : null}
+                <AppText
+                  accessibilityRole="header"
+                  className="px-3 pt-3 pb-1 text-xs font-t3-medium tracking-wide text-white/55 uppercase"
+                >
+                  {section.title}
+                </AppText>
+                {section.rows.map((row) => (
                   <PickerRow
                     key={row.key}
                     icon={row.icon}
-                    wrapTitle={row.display}
+                    wrapTitle={row.choice}
                     displayNumber={row.number}
                     text={row.text}
                     label={
-                      row.display ? `${row.label}${row.selected ? ", selected" : ""}` : row.label
+                      row.choice && row.onPress !== undefined
+                        ? `${row.label}${row.selected ? ", selected" : ""}`
+                        : row.label
                     }
-                    selected={row.display ? row.selected : undefined}
-                    detail={row.lastUsed ? gt`Last used` : undefined}
+                    detail={row.lastUsed ? gt`Last used` : row.detail}
+                    selected={row.choice ? row.selected : undefined}
                     disabled={row.disabled}
                     onPress={row.onPress}
                   />
                 ))}
-                {model.layout ? (
+                {section.key === "screen" && model.layout ? (
                   <View className="mt-1 border-t border-white/10 pt-1">
                     <PickerRow
                       icon={model.layout.icon}
@@ -247,35 +312,14 @@ function MirrorDisplayCard(props: MirrorDisplayPopoverProps) {
                     />
                   </View>
                 ) : null}
-              </>
-            ) : (
-              <AppText className="px-3 py-2 text-sm text-white/75">
-                {gt`No screens are offered right now.`}
-              </AppText>
-            )
-          ) : model.hasWindows ? (
-            <>
-              {props.onRequestWindow ? (
-                <PickerRow
-                  icon="macwindow"
-                  text={gt`Choose a window`}
-                  disabled={props.disabled}
-                  onPress={props.onRequestWindow}
-                />
-              ) : null}
-              {props.currentWindowLabel ? (
-                <PickerRow
-                  icon="macwindow"
-                  text={props.currentWindowLabel}
-                  detail={gt`Showing`}
-                  label={`${props.currentWindowLabel}, ${gt`Showing`}`}
-                />
-              ) : null}
-            </>
-          ) : (
-            <AppText className="px-3 py-2 text-sm text-white/75">
-              {gt`No windows are available.`}
-            </AppText>
+                {section.empty ? (
+                  <AppText className="px-3 py-2 text-sm text-white/75">{section.empty}</AppText>
+                ) : null}
+                {section.footer ? (
+                  <AppText className="px-3 py-1 text-xs text-white/60">{section.footer}</AppText>
+                ) : null}
+              </View>
+            ))
           )}
         </ScrollView>
       </GlassSurface>
@@ -284,22 +328,33 @@ function MirrorDisplayCard(props: MirrorDisplayPopoverProps) {
 }
 
 /**
- * Android's native sheet: the screen list as grouped Material rows with the
+ * Splits a section around its choice run. Only the choices join the radio
+ * group; actions stay plain buttons, so TalkBack never announces "Share an
+ * App Window" as a radio option.
+ */
+function splitRows(rows: ReadonlyArray<ShareRowModel>) {
+  const first = rows.findIndex((row) => row.choice);
+  return {
+    leading: first < 0 ? rows : rows.slice(0, first),
+    choices: rows.filter((row) => row.choice),
+    trailing: first < 0 ? [] : rows.slice(first).filter((row) => !row.choice),
+  };
+}
+
+/**
+ * Android's native sheet: both sections as grouped Material rows with the
  * platform's own ripple, radio state, TalkBack order and dismissal. It is not
  * anchored to the bar, so a fold, split or book posture change cannot detach
  * it; Back, a swipe or a tap outside close it without an action.
  */
 function MirrorDisplaySheet(props: MirrorDisplayPopoverProps) {
-  const model = useDisplayModel(props);
+  const model = useShareModel(props);
   const gt = model.gt;
   const insets = useSafeAreaInsets();
   const [closing, setClosing] = useState(false);
-  const title = model.screensOnly ? gt`Display options` : gt`Window`;
-  const actionRows = model.rows.filter((row) => !row.display);
-  const choiceRows = model.rows.filter((row) => row.display);
   return (
     <Sheet
-      title={title}
+      title={gt`Share Source`}
       closing={closing}
       onClose={props.onClose}
       onAndroidCloseRequest={() => setClosing(true)}
@@ -309,21 +364,27 @@ function MirrorDisplaySheet(props: MirrorDisplayPopoverProps) {
         contentContainerClassName="gap-3 p-4"
         contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
       >
-        <DisplayNotices notice={model.displayNotice} screensOnly={model.screensOnly} />
+        <DisplayNotices notice={model.displayNotice} />
         {props.unavailableNotice ? (
           <AppText className="text-sm text-foreground-muted">{props.unavailableNotice}</AppText>
-        ) : model.screensOnly ? (
-          model.rows.length > 0 ? (
-            <ListSection footer={model.ruleNote ?? undefined}>
-              {actionRows.map((row) => (
+        ) : (
+          model.sections.map((section) => (
+            <ListSection
+              key={section.key}
+              title={section.title}
+              footer={section.footer ?? undefined}
+            >
+              {splitRows(section.rows).leading.map((row) => (
                 <DisplayAction key={row.key} row={row} />
               ))}
-              <View accessibilityRole="radiogroup" accessibilityLabel={gt`Displays`}>
-                {choiceRows.map((row, index) => (
+              {/* Only the choices are radio members: an action button inside
+                  the group would be announced as one. */}
+              <View accessibilityRole="radiogroup" accessibilityLabel={section.title}>
+                {splitRows(section.rows).choices.map((row) => (
                   <ListChoiceRow
                     key={row.key}
                     label={row.label}
-                    description={row.lastUsed ? gt`Last used` : undefined}
+                    description={row.lastUsed ? gt`Last used` : row.detail}
                     leading={
                       <SymbolView
                         name={row.icon}
@@ -333,55 +394,27 @@ function MirrorDisplaySheet(props: MirrorDisplayPopoverProps) {
                       />
                     }
                     selected={row.selected}
-                    // The start action above is a row too: separate from it.
-                    separated={index > 0 || actionRows.length > 0}
+                    separated={row.key !== section.rows[0]?.key}
                     disabled={row.disabled}
                     onPress={() => row.onPress?.()}
                   />
                 ))}
               </View>
-              {model.layout ? (
+              {splitRows(section.rows).trailing.map((row) => (
+                <DisplayAction key={row.key} row={row} />
+              ))}
+              {section.key === "screen" && model.layout ? (
                 <View className="border-t border-border-subtle">
                   <LayoutAction action={model.layout} />
                 </View>
               ) : null}
+              {section.empty ? (
+                <AppText className="px-4 py-3 text-sm text-foreground-muted">
+                  {section.empty}
+                </AppText>
+              ) : null}
             </ListSection>
-          ) : (
-            <AppText className="text-sm text-foreground-muted">
-              {gt`No screens are offered right now.`}
-            </AppText>
-          )
-        ) : model.hasWindows ? (
-          <ListSection>
-            {props.onRequestWindow ? (
-              <RowPressable
-                accessibilityRole="button"
-                accessibilityLabel={gt`Choose a window`}
-                accessibilityState={{ disabled: props.disabled }}
-                disabled={props.disabled}
-                onPress={props.onRequestWindow}
-              >
-                <ListRowLayout icon="macwindow" label={gt`Choose a window`} />
-              </RowPressable>
-            ) : null}
-            {props.currentWindowLabel ? (
-              <View
-                accessible
-                accessibilityRole="text"
-                accessibilityLabel={`${props.currentWindowLabel}, ${gt`Showing`}`}
-              >
-                <ListRowLayout
-                  icon="macwindow"
-                  label={props.currentWindowLabel}
-                  description={gt`Showing`}
-                />
-              </View>
-            ) : null}
-          </ListSection>
-        ) : (
-          <AppText className="text-sm text-foreground-muted">
-            {gt`No windows are available.`}
-          </AppText>
+          ))
         )}
       </ScrollView>
     </Sheet>
@@ -389,17 +422,18 @@ function MirrorDisplaySheet(props: MirrorDisplayPopoverProps) {
 }
 
 /** A one-shot action row: start the mirror, or open the window chooser. */
-function DisplayAction(props: { readonly row: DisplayRowModel }) {
+function DisplayAction(props: { readonly row: ShareRowModel }) {
   const { row } = props;
+  const disabled = row.disabled || row.onPress === undefined;
   return (
     <RowPressable
       accessibilityRole="button"
-      accessibilityLabel={row.text}
-      accessibilityState={{ disabled: row.disabled }}
-      disabled={row.disabled}
+      accessibilityLabel={row.label}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
       onPress={() => row.onPress?.()}
     >
-      <ListRowLayout icon={row.icon} label={row.text} />
+      <ListRowLayout icon={row.icon} label={row.text} description={row.detail} />
     </RowPressable>
   );
 }
@@ -426,14 +460,13 @@ function LayoutAction(props: { readonly action: DisplayLayoutModel }) {
   );
 }
 
-/** The action notice the Display surface owns, above the list. */
+/** The action notice the Share Source surface owns, above the sections. */
 function DisplayNotices(props: {
   readonly notice?: string | null;
-  readonly screensOnly: boolean;
   /** The iOS card is always dark; the Android sheet follows the theme. */
   readonly onDark?: boolean;
 }) {
-  if (!props.screensOnly || !props.notice) return null;
+  if (!props.notice) return null;
   return (
     <AppText
       accessibilityRole="alert"

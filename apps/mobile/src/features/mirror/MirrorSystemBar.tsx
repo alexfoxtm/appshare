@@ -1,26 +1,34 @@
 /**
  * The Mirror session controls on the Duo's one shared rail: Close leads at the
- * top, then Display and Match, the input mode, and Keyboard and More at the
- * foot. Match joins Display only while the Mac's aspect differs from the
- * picture area's. Help lives in More, never a second rail glyph.
+ * top, then the one Share Source control, the input mode, and Keyboard and
+ * More at the foot. Share Source's glyph and name state the active mode -
+ * a Mac display, the matched display, or one app window - so the mode is
+ * readable without opening it. Help lives in More, never a second rail glyph.
  */
 
 import { useGT } from "gt-react-native";
 
 import { DuoRail, type DuoRailMenuAction } from "../../components/ui/DuoRail";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
-import type {
-  MirrorChromeActions,
-  MirrorInputModeToggle,
-  MirrorKeyboardControl,
+import {
+  shareSourceIcon,
+  type MirrorChromeActions,
+  type MirrorInputModeToggle,
+  type MirrorKeyboardControl,
+  type MirrorShareSource,
 } from "./MirrorChromeSurface";
+
+export type { MirrorShareSource };
 
 /** White glyphs on the always-dark stage; a toggle that is on fills with the iOS blue. */
 const BAR_TINT = "#FFFFFF";
 const ON_TINT = "#0A84FF";
 
 export function MirrorSystemBar(
-  props: Pick<MirrorChromeActions, "displayDisabled" | "onOpenDisplay" | "onDisconnect"> & {
+  props: Pick<
+    MirrorChromeActions,
+    "displayDisabled" | "onOpenDisplay" | "onDisconnect" | "shareSource"
+  > & {
     /** False hides the bar: the stage then draws no session controls at all. */
     readonly shown: boolean;
     /**
@@ -30,11 +38,6 @@ export function MirrorSystemBar(
     readonly inert?: boolean;
     readonly keyboard: MirrorKeyboardControl | null;
     readonly inputMode: MirrorInputModeToggle | null;
-    /**
-     * Match the Mac's display to this device, offered on the stage only when
-     * the Mac's aspect differs from the picture area's by more than 10%.
-     */
-    readonly match?: { readonly onPress: () => void } | null;
     /** The ⋯ rows, already resolved by the stage. */
     readonly menu?: ReadonlyArray<DuoRailMenuAction>;
     /** Every rail press restarts the rail's idle wait. */
@@ -55,6 +58,17 @@ export function MirrorSystemBar(
     const run = action.onPress;
     return run === undefined ? action : { ...action, onPress: act(run) };
   };
+  const menu = props.menu ?? [];
+  // The stage sends the active source; a direct mount falls back to the
+  // window note in the menu, then to a plain Mac display.
+  const source: MirrorShareSource =
+    props.shareSource ?? (menu.some((row) => row.key === "window-note") ? "window" : "screen");
+  const shareLabel =
+    source === "window"
+      ? gt`Open display options, App Window`
+      : source === "match"
+        ? gt`Open display options, Matched Display`
+        : gt`Open display options`;
   return (
     <>
       <NativeStackScreenOptions
@@ -78,19 +92,11 @@ export function MirrorSystemBar(
           }}
           actions={[
             {
-              icon: "desktopcomputer",
-              label: gt`Open display options`,
+              icon: shareSourceIcon(source),
+              label: shareLabel,
               onPress: act(props.onOpenDisplay),
               disabled: props.displayDisabled || inert,
             },
-            props.match
-              ? {
-                  icon: "iphone",
-                  label: gt`Match this device`,
-                  onPress: act(props.match.onPress),
-                  disabled: inert,
-                }
-              : null,
             inputMode
               ? {
                   icon: trackpad ? "computermouse" : "hand.point.up.left",
@@ -118,15 +124,16 @@ export function MirrorSystemBar(
               : null
           }
           more={
-            (props.menu ?? []).length === 0
+            menu.length === 0
               ? null
               : {
                   type: "menu",
                   icon: "ellipsis",
                   label: gt`More options`,
-                  title: gt`More actions`,
+                  // Untitled on purpose: the overflow must not add a second
+                  // "More actions" level inside its own ⋯ menu.
                   disabled: inert,
-                  actions: (props.menu ?? []).map(railAction),
+                  actions: menu.map(railAction),
                 }
           }
         />

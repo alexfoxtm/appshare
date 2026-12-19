@@ -127,6 +127,7 @@ import {
   MirrorKeyStrip,
   MirrorTopBar,
   type MirrorMicrophoneControl,
+  type MirrorShareSource,
 } from "./MirrorChromeSurface";
 import {
   MICROPHONE_ANSWER_TIMEOUT_MS,
@@ -527,9 +528,8 @@ export function MirrorStage(props: {
     !windowed &&
     mirrorCompactWindow({ window: { width, height }, metrics });
   const [splitAtFold, setSplitAtFold] = useState(true);
-  const [picker, setPicker] = useState<"screens" | "windows" | null>(null);
+  const [picker, setPicker] = useState<"screens" | null>(null);
   const pickerOpen = picker !== null;
-  const popoverOpen = picker === "screens";
   const [chrome, dispatchChrome] = useReducer(chromeReducer, INITIAL_CHROME_STATE);
   const gt = useGT();
   const resolve = useMessages();
@@ -1284,24 +1284,6 @@ export function MirrorStage(props: {
             (inputModeControlState?.mode ?? "directTouch") === "directTouch",
         }
       : null;
-  // Match is the one mode that fills the Duo with no crop and no bands: offer
-  // it only when the Mac's shape is far enough from the stage's (over 10%).
-  const matchDisplay =
-    session.sources.screen.displays.find((display) => display.id === MATCH_DISPLAY_ID) ?? null;
-  const stageAspect = height > 0 ? width / height : 1;
-  const pictureAspect =
-    zoom.picture !== null && zoom.picture.height > 0
-      ? zoom.picture.width / zoom.picture.height
-      : stageAspect;
-  const matchOffered =
-    matchDisplay !== null &&
-    Math.max(stageAspect, pictureAspect) / Math.min(stageAspect, pictureAspect) > 1.1 &&
-    (session.share?.phase !== "sharing" || session.share.target !== "window") &&
-    (session.share?.phase !== "sharing" || session.share.displayId !== MATCH_DISPLAY_ID) &&
-    session.control.phase === "active" &&
-    !session.acting &&
-    !session.disconnecting;
-
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
   // A fold page holds the controls: tucking would hand the crease to the picture.
   // The Duo's system rail is not a page: it floats over a picture that already
@@ -1336,6 +1318,13 @@ export function MirrorStage(props: {
   const displayName = windowShare
     ? windowShare.app.trim() || resolve(msg("Mac window"))
     : (session.shownScreen?.label ?? "Display");
+  // One source of truth for the Share Source mode, read by both bar grammars:
+  // a window share, the Mac's virtual matched display, or a plain display.
+  const shareSource: MirrorShareSource = windowShare
+    ? "window"
+    : session.shownScreen?.id === MATCH_DISPLAY_ID
+      ? "match"
+      : "screen";
   const currentWindowLabel = windowShare
     ? // oxlint-disable-next-line t3code/no-em-dash-copy -- joins two Mac-supplied names, as the session's own window label does
       [windowShare.app.trim(), windowShare.title.trim()].filter(Boolean).join(" — ") ||
@@ -1825,7 +1814,7 @@ export function MirrorStage(props: {
   // the safe top has no room above it; the slot then moves to another side or
   // becomes a safe-area sheet, never a zero-height modal with a scrim. The
   // layout's own popover area keeps a book card on its side of the crease.
-  const pickerAnchor = picker === "windows" ? overflowAnchor : displayAnchor;
+  const pickerAnchor = displayAnchor;
   // The vertical side bar is a full-height column: across a horizontal fold the card may
   // use either clear pane, the trigger's own side first, so a keyboard over the
   // lower pane no longer hides Display and Window from the upper one.
@@ -1869,7 +1858,6 @@ export function MirrorStage(props: {
 
   const openPopover = (
     origin: RefObject<ElementRef<typeof Pressable> | null> = displayRef,
-    kind: "screens" | "windows" = "screens",
   ): boolean => {
     // A pending window share, or a pane with no room for the anchored card,
     // would orphan or hide it; the deck plan and the rail slot both refuse it,
@@ -1881,7 +1869,7 @@ export function MirrorStage(props: {
     openingOriginRef.current = origin;
     openingRef.current = beginOpening(session.captureToken(), controlTag(origin));
     pendingFocusRef.current = null;
-    setPicker(kind);
+    setPicker("screens");
     return true;
   };
 
@@ -2131,8 +2119,7 @@ export function MirrorStage(props: {
   const popoverCardStyle: ViewStyle = useMemo(() => {
     const cardPosition = (slot: MirrorRect, margin: number) => {
       const width = Math.min(288, slot.width - 2 * margin);
-      const start =
-        picker === "windows" ? pickerAnchor.x + pickerAnchor.width - width : pickerAnchor.x;
+      const start = pickerAnchor.x;
       const left = Math.max(slot.x + margin, Math.min(start, slot.x + slot.width - margin - width));
       return { left, width };
     };
@@ -2192,7 +2179,7 @@ export function MirrorStage(props: {
       top: slot.y + Math.max(0, (slot.height - columnHeight) / 2),
       maxHeight: columnHeight,
     };
-  }, [layout, deckDocked, height, popoverSlot, picker, pickerAnchor, barInset]);
+  }, [layout, deckDocked, height, popoverSlot, pickerAnchor, barInset]);
 
   const spacesOwnership = session.sources.screen.spacesOwnership;
   const onSelectSpace = props.onSelectSpace ?? session.control.spaces?.select;
@@ -2223,7 +2210,7 @@ export function MirrorStage(props: {
   // Same condition as the opening guard, except that an open card can always be
   // closed from the button that opened it.
   const displayDisabled =
-    session.acting || session.disconnecting || (displayOpeningBlocked && !popoverOpen);
+    session.acting || session.disconnecting || (displayOpeningBlocked && !pickerOpen);
   // Menu rows are built from this render, so each closure carries the session
   // token it was built against: an open menu held across a replacement can
   // never act on the successor.
@@ -2259,37 +2246,7 @@ export function MirrorStage(props: {
     void zoom.run(mode);
   };
 
-  /**
-   * The sheet's Match row does what the display list's entry does: share the
-   * Mac's virtual display that takes this device's shape. The token captured
-   * now fences the answer, so a closed menu cannot surface it.
-   */
-  const matchDevice = () => {
-    if (!matchOffered || matchDisplay === null) return;
-    const token = session.captureToken();
-    setNotice(null);
-    void session
-      .selectDisplay(
-        matchDisplay.id,
-        matchDisplay.name,
-        () => props.isRouteActive() && sameToken(sessionRef.current.captureToken(), token),
-      )
-      .then((result) => {
-        if (result && !result.ok && session.isCurrentShareResult(result)) {
-          setNotice(result.message);
-        }
-      });
-  };
-
   const mirrorMenu = useMirrorMenuActions({
-    onOpenWindow:
-      panelReachable &&
-      (session.canRequestWindow ||
-        currentWindowLabel !== null ||
-        session.sources.window.offered ||
-        session.sources.window.offer !== undefined)
-        ? () => openPopover(overflowRef, "windows")
-        : null,
     input:
       !railChrome.vertical && !inputButtonVisible && inputModeControl
         ? {
@@ -2311,7 +2268,6 @@ export function MirrorStage(props: {
           ? () => void zoom.run("fit")
           : undefined,
     },
-    match: matchOffered ? { onPress: matchDevice } : null,
     quality: {
       settings: session.quality.settings,
       busy: session.quality.busy,
@@ -2459,7 +2415,7 @@ export function MirrorStage(props: {
           menu={guardedMenu}
           keyboard={railKeyboard}
           inputMode={inputModeControl ?? null}
-          match={matchOffered ? { onPress: matchDevice } : null}
+          shareSource={shareSource}
           onInteract={interact}
         />
       ) : null}
@@ -2512,7 +2468,8 @@ export function MirrorStage(props: {
                     overflowButtonRef={overflowRef}
                     displayName={displayName}
                     displayDisabled={displayDisabled}
-                    displayOpen={popoverOpen}
+                    displayOpen={pickerOpen}
+                    shareSource={shareSource}
                     onOpenDisplay={onOpenDisplay}
                     onDisconnect={disconnectFromExit}
                     onHelp={() => openHelp("help")}
@@ -2704,7 +2661,6 @@ export function MirrorStage(props: {
             )}
             <MirrorDisplayPopover
               key={opening.id}
-              picker={picker}
               cardStyle={popoverCardStyle}
               sources={session.sources}
               currentDisplayId={session.shownScreen?.id}
