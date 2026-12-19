@@ -459,6 +459,42 @@ describe("a Windows press is answered in window terms", () => {
     expect(result.action).toBe("openDisplay");
   });
 
+  test("a Windows press with no share yet still gets the window line", () => {
+    const result = problem({ ...pressed, share: null });
+    expect(result.kind).toBe("windowNotOffered");
+    expect(result.title).toBe("No window to share");
+  });
+
+  test.each<{ readonly name: string; readonly patch: Partial<MirrorProblemInput> }>([
+    { name: "no held publication", patch: { ...pressed, sources: null } },
+    {
+      name: "a share already starting",
+      patch: { ...pressed, share: { phase: "starting", target: "window" } },
+    },
+    {
+      name: "a window list already offered",
+      patch: {
+        ...pressed,
+        sources: {
+          ...pressed.sources!,
+          window: {
+            offered: false,
+            offer: {
+              offerId: "offer-1",
+              phase: "available",
+              catalog: "running",
+              page: 0,
+              pageCount: 1,
+              choices: [],
+            },
+          },
+        },
+      },
+    },
+  ])("$name is not turned into a window dead end", ({ patch }) => {
+    expect(classify(patch)).toBeNull();
+  });
+
   test("an acknowledged window picker is a wait, not a problem", () => {
     expect(
       classify({
