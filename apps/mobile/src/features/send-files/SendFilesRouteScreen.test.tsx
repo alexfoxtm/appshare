@@ -293,6 +293,41 @@ it("says a blocked link plainly and ends nothing on the other session", async ()
   expect(native.closeHomeFiles).toHaveBeenCalledWith(selection.owner);
 });
 
+it("shows the sending progress rounded down and omits it without a size", async () => {
+  const { selection, unmount } = await mount();
+  await act(async () => {
+    for (const listener of state.events)
+      listener({
+        owner: selection.owner,
+        link: "ready",
+        sending: true,
+        items: [{ id: "1", name: "clip.mov", bytes: 1_000, state: "sending", sentBytes: 995 }],
+      });
+  });
+  expect(state.viewProps?.progress).toEqual({ label: "clip.mov", percent: 99 });
+  await act(async () => {
+    for (const listener of state.events)
+      listener({
+        owner: selection.owner,
+        link: "ready",
+        sending: true,
+        items: [{ id: "1", name: "clip.mov", bytes: null, state: "sending", sentBytes: 995 }],
+      });
+  });
+  expect(state.viewProps?.progress).toBeUndefined();
+  await act(async () => {
+    for (const listener of state.events)
+      listener({
+        owner: selection.owner,
+        link: "ready",
+        sending: false,
+        items: [{ id: "1", name: "clip.mov", bytes: 1_000, state: "sent", sentBytes: 995 }],
+      });
+  });
+  expect(state.viewProps?.progress).toBeUndefined();
+  await unmount();
+});
+
 it("keeps the run through a background stop and shows the model's words", async () => {
   const { native, selection, unmount } = await mount();
   await act(async () => {
