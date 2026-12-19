@@ -151,6 +151,8 @@ export type MirrorChromeActions = {
   readonly helpVisible: boolean;
   /** The ⋯ rows, already resolved by the stage. */
   readonly menu?: ReadonlyArray<DuoRailMenuAction>;
+  /** The native ⋯ menu left: the stage arms its post-dismiss pointer guard. */
+  readonly onMenuDismiss?: () => void;
   /** The anchored surfaces those items open, so each one reports expanded. */
   readonly displayOpen?: boolean;
   readonly helpOpen?: boolean;
@@ -475,7 +477,13 @@ export function MirrorTopBar(
           expanded={props.helpOpen === true}
         />
       ) : null}
-      <MirrorMenu actions={props.menu ?? []} onOpenChange={setMoreOpen}>
+      <MirrorMenu
+        actions={props.menu ?? []}
+        onOpenChange={(open) => {
+          setMoreOpen(open);
+          if (!open) props.onMenuDismiss?.();
+        }}
+      >
         <RoundButton
           buttonRef={props.overflowButtonRef}
           label={gt`More options`}
@@ -599,6 +607,8 @@ export function MirrorDismissLayer(props: {
       importantForAccessibility="no-hide-descendants"
       // Claim the responder before any view underneath can.
       onStartShouldSetResponder={() => true}
+      // Once claimed, the dismissing touch is never handed to the picture.
+      onResponderTerminationRequest={() => false}
       onResponderRelease={props.onDismiss}
       style={{
         position: "absolute",
@@ -875,7 +885,9 @@ export function MirrorKeyStrip(props: {
       {props.onHide !== undefined &&
       props.hideLabel !== undefined &&
       props.hideIcon !== undefined ? (
-        <View className="shrink-0">
+        // The pinned hide target keeps 8 pt off the scroller: the row's gap
+        // plus this padding, so the last key and its chevron never touch it.
+        <View className="shrink-0 pl-1">
           <RoundButton label={props.hideLabel} icon={props.hideIcon} onPress={props.onHide} />
         </View>
       ) : null}

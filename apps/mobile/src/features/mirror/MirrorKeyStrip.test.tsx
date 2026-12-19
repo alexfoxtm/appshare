@@ -311,6 +311,9 @@ test("pins the hide action far-right outside the scroll content", async () => {
     const buttons = [...screen.strip()!.querySelectorAll("button")];
     expect(buttons[buttons.length - 1]).toBe(hide);
     expect(hide?.parentElement?.getAttribute("data-class")).toContain("shrink-0");
+    // The pinned target keeps 8 pt off the scroller: the row's 4 pt gap plus
+    // this 4 pt padding, so the last key and its chevron never touch it.
+    expect(hide?.parentElement?.getAttribute("data-class")).toContain("pl-1");
     act(() => hide!.click());
     expect(onHide).toHaveBeenCalledOnce();
     expect(onPress).not.toHaveBeenCalled();
@@ -418,13 +421,29 @@ test("keeps the rail's side clear: leading in book posture, trailing in flat", a
   const screen = setup();
   try {
     // Book: the rail is on the leading edge, so the FIRST key needs the room.
-    await screen.mount({ railClearance: { left: 56, right: 0 } });
-    expect(scrollHandlers.props.contentContainerStyle?.paddingLeft).toBe(56);
+    await screen.mount({ railClearance: { left: 64, right: 0 } });
+    expect(scrollHandlers.props.contentContainerStyle?.paddingLeft).toBe(64);
     expect(scrollHandlers.props.contentContainerStyle?.paddingRight).toBe(18);
+    await act(async () => {
+      scrollHandlers.props.onLayout?.({
+        nativeEvent: { layout: { width: 200, height: 48 } },
+      });
+      scrollHandlers.props.onContentSizeChange?.(1200, 48);
+      scrollHandlers.props.onScroll?.({ nativeEvent: { contentOffset: { x: 100, y: 0 } } });
+    });
+    // The chevron starts after the rail's clearance, never under it.
+    expect(screen.fade("left")?.style.left).toBe("64px");
     // Flat: the rail is trailing, the row keeps its end pad plus the rail.
-    await screen.mount({ railClearance: { left: 0, right: 84 } });
+    await screen.mount({ railClearance: { left: 0, right: 92 } });
     expect(scrollHandlers.props.contentContainerStyle?.paddingLeft).toBe(0);
-    expect(scrollHandlers.props.contentContainerStyle?.paddingRight).toBe(18 + 84);
+    expect(scrollHandlers.props.contentContainerStyle?.paddingRight).toBe(18 + 92);
+    await act(async () => {
+      scrollHandlers.props.onLayout?.({
+        nativeEvent: { layout: { width: 200, height: 48 } },
+      });
+      scrollHandlers.props.onContentSizeChange?.(1200, 48);
+    });
+    expect(screen.fade("right")?.style.right).toBe("92px");
   } finally {
     await screen.dispose();
   }

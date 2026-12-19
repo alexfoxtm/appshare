@@ -13,9 +13,11 @@ import {
   deriveMatchRequestRect,
   deriveMirrorChrome,
   foldBarAuditLine,
+  KEY_ROW_CONTROL_GAP,
   matchRequestSize,
   mirrorBarPlacement,
   mirrorChromeDevice,
+  mirrorKeyRowClearance,
   mirrorTopBarFit,
   mirrorTopBarRow,
   restingChromeInput,
@@ -1880,5 +1882,60 @@ describe("Galaxy split-screen and freeform windows", () => {
       ].filter((rect): rect is MirrorRect => rect !== null);
       for (const rect of rects) expect(inside(rect, window)).toBe(true);
     }
+  });
+});
+
+describe("the key row's clearance past a floating control", () => {
+  const strip: MirrorRect = { x: 0, y: 500, width: 951, height: 44 };
+
+  test("a trailing rail keeps its overlap plus the visible gap", () => {
+    const rail: MirrorRect = { x: 867, y: 0, width: 84, height: 669 };
+    expect(mirrorKeyRowClearance({ strip, rail })).toEqual({
+      left: 0,
+      right: 951 - 867 + KEY_ROW_CONTROL_GAP,
+    });
+  });
+
+  test("a leading rail in book posture keeps the first key clear", () => {
+    const rail: MirrorRect = { x: 0, y: 180, width: 56, height: 266 };
+    expect(mirrorKeyRowClearance({ strip, rail })).toEqual({
+      left: 56 + KEY_ROW_CONTROL_GAP,
+      right: 0,
+    });
+  });
+
+  test("a rail fully outside the row reserves nothing", () => {
+    const rail: MirrorRect = { x: 1000, y: 0, width: 84, height: 669 };
+    expect(mirrorKeyRowClearance({ strip, rail })).toEqual({ left: 0, right: 0 });
+  });
+
+  test("a rail ending flush with the row still keeps the visible gap", () => {
+    // The Duo's bar: the strip stops exactly where the rail's column starts.
+    expect(
+      mirrorKeyRowClearance({ strip, rail: { x: 951, y: 0, width: 84, height: 669 } }),
+    ).toEqual({ left: 0, right: KEY_ROW_CONTROL_GAP });
+    // Book: the strip begins exactly at the rail's right edge.
+    expect(
+      mirrorKeyRowClearance({
+        strip: { ...strip, x: 56, width: 622 },
+        rail: { x: 0, y: 180, width: 56, height: 266 },
+      }),
+    ).toEqual({ left: KEY_ROW_CONTROL_GAP, right: 0 });
+  });
+
+  test("the gap is a parameter and never negative", () => {
+    const rail: MirrorRect = { x: 867, y: 0, width: 84, height: 669 };
+    expect(mirrorKeyRowClearance({ strip, rail, gap: 0 })).toEqual({ left: 0, right: 84 });
+    expect(mirrorKeyRowClearance({ strip, rail, gap: -20 })).toEqual({ left: 0, right: 84 });
+  });
+
+  test("a missing strip or rail, or an empty one, needs no inset", () => {
+    const rail: MirrorRect = { x: 867, y: 0, width: 84, height: 669 };
+    expect(mirrorKeyRowClearance({ strip: null, rail })).toEqual({ left: 0, right: 0 });
+    expect(mirrorKeyRowClearance({ strip, rail: null })).toEqual({ left: 0, right: 0 });
+    expect(mirrorKeyRowClearance({ strip, rail: { ...rail, width: 0 } })).toEqual({
+      left: 0,
+      right: 0,
+    });
   });
 });

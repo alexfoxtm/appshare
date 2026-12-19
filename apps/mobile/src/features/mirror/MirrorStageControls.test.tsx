@@ -7,7 +7,7 @@ import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
-import { MirrorStage } from "./MirrorStage";
+import { MirrorStage, MIRROR_POINTER_GUARD_MS } from "./MirrorStage";
 
 const harness = vi.hoisted(() => ({
   width: 390,
@@ -18,6 +18,8 @@ const harness = vi.hoisted(() => ({
   retries: 0,
   chooseAnother: 0,
   announce: vi.fn(),
+  /** Whether this case mounts the native picture (the guard tests need one). */
+  mountPicture: false,
   send: {
     begins: [] as unknown[],
     dispatch: vi.fn(),
@@ -136,9 +138,12 @@ vi.mock("./MirrorOverflowMenu", () => ({
   MirrorMenu: (props: {
     children?: ReactNode;
     actions?: readonly { key: string; label: string; onPress?: () => void }[];
+    onOpenChange?: (open: boolean) => void;
   }) => (
     <>
       {props.children}
+      <button aria-label="Open More menu" onClick={() => props.onOpenChange?.(true)} />
+      <button aria-label="Close More menu" onClick={() => props.onOpenChange?.(false)} />
       {props.actions?.map((action) => (
         <button key={action.key} aria-label={action.label} onClick={action.onPress}>
           {action.label}
@@ -155,6 +160,20 @@ vi.mock("../send-files/sendFilesSelection", () => ({
   },
 }));
 vi.mock("./MirrorWindowChooser", () => ({ MirrorWindowChooser: () => null }));
+// The native Mirror view is the one surface a stray click could reach: a
+// guard test mounts it as an inspectable element and reads its pointerEvents.
+vi.mock("../../../modules/appshare-mirror/src/index.ts", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    getOptionalAppShareMirrorView: () =>
+      harness.mountPicture
+        ? (props: { pointerEvents?: string }) => (
+            <div data-testid="mirror-view" data-pointer-events={props.pointerEvents} />
+          )
+        : null,
+  };
+});
 
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
@@ -174,7 +193,19 @@ vi.mock("../../connection/homePairing", () => ({ readLocalNetworkAccess: () => "
 vi.mock("../../connection/savedMacsNative", () => ({ readDisconnectName: () => null }));
 
 vi.mock("react-native", () => {
-  const View = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
+  const View = ({
+    children,
+    pointerEvents,
+    testID,
+  }: {
+    children?: ReactNode;
+    pointerEvents?: string;
+    testID?: string;
+  }) => (
+    <div data-pointer-events={pointerEvents} data-testid={testID}>
+      {children}
+    </div>
+  );
   const ScrollView = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
   return {
     View,
@@ -419,9 +450,14 @@ async function renderStage(overrides: Partial<ComponentProps<typeof MirrorStage>
   const button = (label: string) =>
     container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
   const card = () => container.querySelector<HTMLElement>('[aria-label="Display options"]');
+  const byTestId = (testID: string) =>
+    container.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
   return {
     button,
     card,
+    byTestId,
+    labels: () =>
+      [...container.querySelectorAll("button")].map((entry) => entry.getAttribute("aria-label")),
     text: () => container.textContent ?? "",
     async press(label: string) {
       await act(async () => button(label)!.click());
@@ -453,6 +489,7 @@ beforeEach(() => {
   harness.chooseAnother = 0;
   harness.metrics = null;
   harness.posture = null;
+  harness.mountPicture = false;
   harness.announce.mockClear();
   harness.send.begins.length = 0;
   harness.send.dispatch.mockClear();
@@ -483,6 +520,129 @@ it("keeps an open Display card closable while a window request blocks new ones",
   expect(ui.button("Open display options")!.disabled).toBe(true);
   await ui.press("Open display options");
   expect(ui.card()).toBeNull();
+});
+
+it("keeps the picture deaf for 180 ms after the Display card closes", async () => {
+  vi.useFakeTimers();
+  harness.mountPicture = true;
+  try {
+    current = session({
+      share: {
+        phase: "sharing",
+        target: "screen",
+        displayId: "a",
+        picture: { width: 100, height: 100 },
+      },
+    });
+    await using ui = await renderStage();
+    expect(ui.byTestId("mirror-pointer-guard")).toBeNull();
+    await ui.press("Open display options");
+    expect(ui.card()).not.toBeNull();
+    // The trigger's second press is an overlay open -> closed transition.
+    await ui.press("Open display options");
+    expect(ui.card()).toBeNull();
+    expect(ui.byTestId("mirror-pointer-guard")).not.toBeNull();
+    // The native picture itself refuses touches, not just the guard's frame.
+    expect(ui.byTestId("mirror-view")?.getAttribute("data-pointer-events")).toBe("none");
+    expect(ui.byTestId("mirror-region-trackpad")?.getAttribute("data-pointer-events")).toBe("none");
+    // One frame short of the guard: still deaf.
+    await ui.advance(MIRROR_POINTER_GUARD_MS - 1);
+    expect(ui.byTestId("mirror-pointer-guard")).not.toBeNull();
+    await ui.advance(1);
+    expect(ui.byTestId("mirror-pointer-guard")).toBeNull();
+    expect(ui.byTestId("mirror-view")?.getAttribute("data-pointer-events")).toBe("auto");
+    expect(ui.byTestId("mirror-region-trackpad")?.getAttribute("data-pointer-events")).toBe(
+      "box-none",
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the picture deaf after the More menu closes", async () => {
+  vi.useFakeTimers();
+  harness.mountPicture = true;
+  try {
+    current = session({
+      share: {
+        phase: "sharing",
+        target: "screen",
+        displayId: "a",
+        picture: { width: 100, height: 100 },
+      },
+    });
+    await using ui = await renderStage();
+    expect(ui.labels()).toContain("Open More menu");
+    await ui.press("Open More menu");
+    expect(ui.byTestId("mirror-pointer-guard")).toBeNull();
+    await ui.press("Close More menu");
+    expect(ui.byTestId("mirror-pointer-guard")).not.toBeNull();
+    expect(ui.byTestId("mirror-view")?.getAttribute("data-pointer-events")).toBe("none");
+    await ui.advance(MIRROR_POINTER_GUARD_MS);
+    expect(ui.byTestId("mirror-pointer-guard")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the picture deaf after the help sheet closes", async () => {
+  vi.useFakeTimers();
+  harness.mountPicture = true;
+  try {
+    current = session({
+      share: {
+        phase: "sharing",
+        target: "screen",
+        displayId: "a",
+        picture: { width: 100, height: 100 },
+      },
+    });
+    await using ui = await renderStage();
+    await ui.press("Gestures and help");
+    expect(ui.byTestId("mirror-help")).not.toBeNull();
+    await ui.press("Close help");
+    expect(ui.byTestId("mirror-help")).toBeNull();
+    expect(ui.byTestId("mirror-pointer-guard")).not.toBeNull();
+    await ui.advance(MIRROR_POINTER_GUARD_MS);
+    expect(ui.byTestId("mirror-pointer-guard")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("guards the picture when Show controls brings the rail back", async () => {
+  vi.useFakeTimers();
+  harness.mountPicture = true;
+  try {
+    harness.width = 951;
+    harness.height = 669;
+    harness.metrics = {
+      width: 951,
+      height: 669,
+      hasHinge: true,
+      horizontalSizeClass: "compact",
+      verticalBarEdge: "right",
+      safeArea: { top: 0, bottom: 34, left: 0, right: 84 },
+      reservedRegions: [],
+    };
+    current = session({
+      share: {
+        phase: "sharing",
+        target: "screen",
+        displayId: "a",
+        picture: { width: 1600, height: 1000 },
+      },
+    });
+    await using ui = await renderStage();
+    // The rail tucks after its idle window; the handle is then the way back.
+    await ui.advance(8_000);
+    await ui.press("Show controls");
+    expect(ui.byTestId("mirror-pointer-guard")).not.toBeNull();
+    await ui.advance(MIRROR_POINTER_GUARD_MS);
+    expect(ui.byTestId("mirror-pointer-guard")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("keeps the input toggle during a window share, disabled: Direct Touch is the only input", async () => {

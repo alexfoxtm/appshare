@@ -1240,24 +1240,40 @@ export type MirrorKeyRowClearance = {
 };
 
 /**
- * The key row's content clearance around a floating rail the row still runs
- * under (a relocated panel on the fallback edge), so its first or last key can
- * scroll out. On the Duo's vertical bar the row ends at the rail: zero.
+ * The least visible room between the key row and a floating control it shares
+ * a band with. The reserved inset is the control's overlap plus this gap, so
+ * the last key and the scroll chevron never sit against its edge.
+ */
+export const KEY_ROW_CONTROL_GAP = 8;
+
+/**
+ * The key row's content clearance around a floating rail - the one the row
+ * still runs under (a relocated panel on the fallback edge) or the one it ends
+ * beside (the Duo's vertical bar) - so its first or last key can scroll out
+ * with a visible gap. The row itself stays as wide as the keyboard.
  */
 export function mirrorKeyRowClearance(input: {
   readonly strip: MirrorRect | null;
   readonly rail: MirrorRect | null;
+  /** Visible room past the control; defaults to {@link KEY_ROW_CONTROL_GAP}. */
+  readonly gap?: number;
 }): MirrorKeyRowClearance {
   const strip = input.strip;
   const rail = input.rail;
   if (strip === null || rail === null || strip.width <= 0 || rail.width <= 0) {
     return { left: 0, right: 0 };
   }
+  const gap = Math.max(0, input.gap ?? KEY_ROW_CONTROL_GAP);
   const stripCenter = strip.x + strip.width / 2;
   const railCenter = rail.x + rail.width / 2;
-  return railCenter < stripCenter
-    ? { left: Math.max(0, rail.x + rail.width - strip.x), right: 0 }
-    : { left: 0, right: Math.max(0, strip.x + strip.width - rail.x) };
+  // The visible gap the rail leaves on its side, whether it overlaps the row
+  // or only ends beside it: an overlap reserves itself plus the gap, an
+  // adjacent rail reserves just the gap, and a distant one reserves nothing.
+  const room = (distance: number) => Math.max(0, gap - Math.max(0, distance));
+  const overlap =
+    railCenter < stripCenter ? rail.x + rail.width - strip.x : strip.x + strip.width - rail.x;
+  const inset = Math.max(0, overlap) + room(-overlap);
+  return railCenter < stripCenter ? { left: inset, right: 0 } : { left: 0, right: inset };
 }
 
 /** The tucked rail's way back: one labelled glass button, never a bare glyph. */

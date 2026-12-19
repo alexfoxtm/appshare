@@ -8,7 +8,9 @@ import * as Clipboard from "expo-clipboard";
 import { useGT } from "gt-react-native";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Animated,
   AppState,
+  Easing,
   Pressable,
   ScrollView,
   View,
@@ -19,6 +21,7 @@ import {
 
 import { AppText } from "../../components/ui/AppText";
 import { startKeyHoldRepeat, type KeyHoldRepeat } from "../../lib/keyHoldRepeat";
+import { useReduceMotion } from "./mirrorReduceMotion.ts";
 import {
   MIRROR_FUNCTION_KEYS,
   MIRROR_MODIFIER_KEYS,
@@ -46,6 +49,16 @@ const EDGE_FADE_WIDTH = 18;
 const EDGE_FADE_PAD = EDGE_FADE_WIDTH;
 /** Scroll noise below this is not an edge. */
 const EDGE_EPSILON = 4;
+/**
+ * The key's press shrink: 140 ms ease-out, inside the 120-160 ms band. A held
+ * key repeats without a new press, so repeats never restart it, and reduced
+ * motion keeps only the instant opacity tint.
+ */
+const KEY_PRESS_DURATION_MS = 140;
+const KEY_PRESS_SCALE = 0.96;
+
+/** A Pressable that accepts an Animated transform. */
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 /** One finger's hold on one repeatable key. */
 type KeyHold = {
@@ -95,9 +108,25 @@ function KeyButton(props: {
   readonly onPressIn?: () => void;
   /** The finger lifted or left: the hold ends. */
   readonly onPressOut?: () => void;
+  /** The platform asked for reduced motion: the press tints, never moves. */
+  readonly reduceMotion: boolean;
 }) {
+  const [scale] = useState(() => new Animated.Value(1));
+  // A strip that unmounts mid-press must not keep animating a dead value.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stops the press animation with the unmounted key
+  useEffect(() => () => scale.stopAnimation(), [scale]);
+  const pressTo = (toValue: number) => {
+    if (props.disabled || props.reduceMotion) return;
+    scale.stopAnimation();
+    Animated.timing(scale, {
+      toValue,
+      duration: KEY_PRESS_DURATION_MS,
+      easing: Easing.out(Easing.quad),
+      useNativeDriver: true,
+    }).start();
+  };
   return (
-    <Pressable
+    <AnimatedPressable
       accessibilityRole="button"
       accessibilityLabel={props.label}
       accessibilityValue={props.value === undefined ? undefined : { text: props.value }}
@@ -109,8 +138,15 @@ function KeyButton(props: {
       }}
       disabled={props.disabled}
       onPress={props.onPress}
-      onPressIn={props.onPressIn}
-      onPressOut={props.onPressOut}
+      onPressIn={() => {
+        pressTo(KEY_PRESS_SCALE);
+        props.onPressIn?.();
+      }}
+      onPressOut={() => {
+        pressTo(1);
+        props.onPressOut?.();
+      }}
+      style={{ transform: [{ scale }] }}
       className={[
         "shrink-0 items-center justify-center rounded-full px-3",
         HIT_TARGET,
@@ -127,7 +163,7 @@ function KeyButton(props: {
       >
         {props.glyph}
       </AppText>
-    </Pressable>
+    </AnimatedPressable>
   );
 }
 
@@ -163,6 +199,10 @@ export function MirrorCommandStrip(props: {
   readonly contentInset?: { readonly left: number; readonly right: number };
 }) {
   const gt = useGT();
+  // One subscription for the row. An unknown preference counts as reduced
+  // motion, the same rule `zoomAnimated` applies: never animate before the
+  // platform has answered.
+  const reduceMotion = useReduceMotion() !== false;
   // The row's viewport, content and offset decide which edge still hides keys:
   // a one-row strip has no room for a second row, so the fade is its cue.
   const scrollMetricsRef = useRef({
@@ -395,6 +435,7 @@ export function MirrorCommandStrip(props: {
             glyph={MODIFIER_GLYPHS[entry.name]}
             hint={gt`Applies to the next key`}
             disabled={props.disabled}
+            reduceMotion={reduceMotion}
             selected={(latched & entry.bit) !== 0}
             onPress={() => pressModifier(entry.name)}
           />
@@ -409,6 +450,7 @@ export function MirrorCommandStrip(props: {
                   label={gt`Space key`}
                   glyph={gt`space`}
                   disabled={props.disabled}
+                  reduceMotion={reduceMotion}
                   onPress={() => pressKey(entry.usage)}
                 />
               ) : (
@@ -418,6 +460,7 @@ export function MirrorCommandStrip(props: {
                   glyph={entry.name.toUpperCase()}
                   value={entry.name.toUpperCase()}
                   disabled={props.disabled}
+                  reduceMotion={reduceMotion}
                   onPress={() => pressKey(entry.usage)}
                 />
               ),
@@ -431,6 +474,7 @@ export function MirrorCommandStrip(props: {
             label={keyLabels[entry.name]}
             glyph={KEY_GLYPHS[entry.name]}
             disabled={props.disabled}
+            reduceMotion={reduceMotion}
             onPressIn={() => pressIn(entry)}
             onPressOut={entry.repeat ? endHold : undefined}
             onPress={() => releaseKey(entry.usage)}
@@ -444,6 +488,7 @@ export function MirrorCommandStrip(props: {
             glyph={`F${index + 1}`}
             value={`F${index + 1}`}
             disabled={props.disabled}
+            reduceMotion={reduceMotion}
             onPress={() => pressKey(entry.usage)}
           />
         ))}
@@ -454,6 +499,7 @@ export function MirrorCommandStrip(props: {
               label={gt`Paste from clipboard`}
               glyph={gt`paste`}
               disabled={!pasteAvailable}
+              reduceMotion={reduceMotion}
               onPress={paste}
             />
           </>
@@ -469,7 +515,7 @@ export function MirrorCommandStrip(props: {
             position: "absolute",
             top: 0,
             bottom: 0,
-            left: 0,
+            left: Math.max(0, props.contentInset?.left ?? 0),
             width: EDGE_FADE_WIDTH,
             experimental_backgroundImage: `linear-gradient(to right, ${STRIP_SURFACE} 0%, transparent 100%)`,
           }}
@@ -488,7 +534,7 @@ export function MirrorCommandStrip(props: {
             position: "absolute",
             top: 0,
             bottom: 0,
-            right: 0,
+            right: Math.max(0, props.contentInset?.right ?? 0),
             width: EDGE_FADE_WIDTH,
             experimental_backgroundImage: `linear-gradient(to right, transparent 0%, ${STRIP_SURFACE} 100%)`,
           }}
