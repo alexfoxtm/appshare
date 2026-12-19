@@ -25,6 +25,7 @@ import { RowPressable } from "../../components/ui/RowPressable";
 import { cn } from "../../lib/cn";
 import {
   getAppShareMirror,
+  isInstalledAppsAvailable,
   windowArtworkUri,
   windowStillUri,
   type ConnectionState,
@@ -43,11 +44,12 @@ import {
   WINDOW_CHOOSER_STACK_FONT_SCALE,
   type WindowAppFilter,
 } from "./mirrorWindowFilter.ts";
-import type { WindowListState } from "./mirrorOffers.ts";
+import {
+  WINDOW_LIST_TIMEOUT_MS,
+  windowListRecovery,
+  type WindowListState,
+} from "./mirrorOffers.ts";
 import { useWindowArtwork, type WindowArtworkStore } from "./useWindowArtwork.ts";
-
-/** How long a list may take before one line names the usual Mac cause. */
-const SLOW_LIST_HINT_MS = 8_000;
 
 const HORIZONTAL_PAD = 16;
 
@@ -232,6 +234,12 @@ export function MirrorWindowChooser(props: {
   readonly fontScale: number;
   readonly onChoose: (choiceId: string) => void;
   readonly onCancel: () => void;
+  /**
+   * Leave the window list and share the whole Mac screen. Falls back to
+   * Cancel, which returns to the live Full Screen stream when the chooser
+   * replaced one.
+   */
+  readonly onShareFullScreen?: (() => void) | undefined;
   /** One manual retry: Refresh while a list shows, Try again at a dead end. */
   readonly onRestart: () => void;
   readonly restarting: boolean;
@@ -242,7 +250,10 @@ export function MirrorWindowChooser(props: {
   const resolve = useMessages();
   const [query, setQuery] = useState("");
   const [app, setApp] = useState<string | null>(null);
-  const [slowHint, setSlowHint] = useState(false);
+  const [timedOut, setTimedOut] = useState(false);
+  // The empty state's primary action opens the installed-app catalog; the
+  // section owns that ask, so the chooser only raises its signal.
+  const [openAppsSignal, setOpenAppsSignal] = useState(0);
   // Kept here, not in the installed section: the refresh an open starts
   // remounts that section, and the note must outlive it.
   const [openedNote, setOpenedNote] = useState<string | null>(null);
@@ -264,15 +275,19 @@ export function MirrorWindowChooser(props: {
   const artwork = useWindowArtwork(props.artworkOfferId);
 
   const pending = props.state === "pending" && !props.choosing;
-  // A wait over 8 s is usually the Mac's screen-recording permission, which
-  // sends nothing: one line names it, and a list that arrives drops it.
+  // A wait is bounded: the Mac sends nothing when it lacks screen-recording
+  // permission, so after the timeout the chooser offers a retry and a way
+  // back to Full Screen instead of spinning for ever. A list that arrives,
+  // or a retry, drops the timeout.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- times a wait on the Mac, which sends nothing when it lacks permission
   useEffect(() => {
-    if (!pending) return;
-    const timer = setTimeout(() => setSlowHint(true), SLOW_LIST_HINT_MS);
+    if (!pending || timedOut) return;
+    const timer = setTimeout(() => setTimedOut(true), WINDOW_LIST_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [pending]);
-  if (!pending && slowHint) setSlowHint(false);
+  }, [pending, timedOut]);
+  if (!pending && timedOut) setTimedOut(false);
+  const recovery = windowListRecovery(props.state, timedOut ? WINDOW_LIST_TIMEOUT_MS : 0);
+  const shareFullScreen = props.onShareFullScreen ?? props.onCancel;
 
   const choices = props.choices ?? [];
   const filters = windowAppFilters(choices);
@@ -441,10 +456,7 @@ export function MirrorWindowChooser(props: {
             disabled={props.restarting}
             onPress={props.onRestart}
           />
-        ) : props.state === "failed" ||
-          props.state === "empty" ||
-          props.state === "denied" ||
-          props.state === "closed" ? (
+        ) : props.state === "failed" || props.state === "denied" || props.state === "closed" ? (
           <Button label={resolve(msg("Try again"))} onPress={props.onRestart} />
         ) : null}
         <Button
@@ -518,6 +530,64 @@ export function MirrorWindowChooser(props: {
           >
             {countLine}
           </AppText>
+        ) : null}
+        {recovery === "empty" && !props.choosing ? (
+          <View className="flex-row flex-wrap gap-3 px-1">
+            {isInstalledAppsAvailable() ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt`Open an App…`}
+                className="min-h-[48px] items-center justify-center rounded-full bg-primary px-4"
+                onPress={() => setOpenAppsSignal((signal) => signal + 1)}
+              >
+                <AppText className="text-base font-t3-medium text-primary-foreground">
+                  {gt`Open an App…`}
+                </AppText>
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Share Full Screen`}
+              className="min-h-[48px] items-center justify-center rounded-full bg-secondary px-4"
+              onPress={shareFullScreen}
+            >
+              <AppText className="text-base font-t3-medium text-secondary-foreground">
+                {gt`Share Full Screen`}
+              </AppText>
+            </Pressable>
+          </View>
+        ) : null}
+        {recovery === "retry" && props.state === "pending" ? (
+          <View className="gap-3 rounded-2xl bg-secondary px-4 py-3">
+            <AppText accessibilityLiveRegion="polite" className="text-sm text-secondary-foreground">
+              {gt`The Mac is taking longer than usual to answer.`}
+            </AppText>
+            <View className="flex-row flex-wrap gap-3">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt`Retry`}
+                className="min-h-[48px] items-center justify-center rounded-full bg-primary px-4"
+                onPress={() => {
+                  setTimedOut(false);
+                  props.onRestart();
+                }}
+              >
+                <AppText className="text-base font-t3-medium text-primary-foreground">
+                  {gt`Retry`}
+                </AppText>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt`Share Full Screen`}
+                className="min-h-[48px] items-center justify-center rounded-full bg-card px-4"
+                onPress={shareFullScreen}
+              >
+                <AppText className="text-base font-t3-medium text-foreground">
+                  {gt`Share Full Screen`}
+                </AppText>
+              </Pressable>
+            </View>
+          </View>
         ) : null}
         {listable ? (
           shown.length > 0 ? (
@@ -609,6 +679,8 @@ export function MirrorWindowChooser(props: {
           hidden={app !== null}
           fontScale={props.fontScale}
           offerId={installedListable ? props.artworkOfferId : null}
+          openSignal={openAppsSignal}
+          showHeader={!(props.state === "empty" && !props.choosing)}
           onOpened={(note) => {
             if (pickedRef.current) return;
             setOpenedNote(note);
@@ -617,19 +689,11 @@ export function MirrorWindowChooser(props: {
           query={query}
           rowWidth={rowWidth}
         />
-        {props.choosing || props.state === "pending" ? (
+        {props.choosing || (props.state === "pending" && !timedOut) ? (
           <ActivityIndicator
             color={android ? undefined : MIRROR_CHROME_TITLE}
             style={{ marginTop: 16 }}
           />
-        ) : null}
-        {slowHint ? (
-          <AppText
-            className={cn("px-1 text-center text-sm", CHROME_BODY)}
-            style={CHROME_BODY_STYLE}
-          >
-            {gt`Check that AppShare may record the screen on your Mac.`}
-          </AppText>
         ) : null}
       </ScrollView>
     </View>

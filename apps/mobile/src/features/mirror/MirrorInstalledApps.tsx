@@ -6,7 +6,7 @@
 
 import { Image } from "expo-image";
 import { useGT } from "gt-react-native";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
@@ -86,6 +86,10 @@ export function MirrorInstalledApps(props: {
    * remounted by the refresh it starts.
    */
   readonly onOpened: (note: string) => void;
+  /** Bumped by the chooser's empty-state CTA to ask the catalog without a header press. */
+  readonly openSignal?: number;
+  /** Whether this section draws its own Open an app header. */
+  readonly showHeader?: boolean;
 }) {
   const gt = useGT();
   const [phase, setPhase] = useState<CatalogPhase>("idle");
@@ -96,16 +100,7 @@ export function MirrorInstalledApps(props: {
   const askingRef = useRef(false);
   const openingRef = useRef(false);
 
-  // An empty or failed answer keeps the section mounted: the header is the
-  // only way to ask again, so it must not disappear with the rows.
-  if (props.hidden || props.offerId === null || !isInstalledAppsAvailable()) {
-    return null;
-  }
-
   const offerId = props.offerId;
-  const stacked = props.fontScale >= WINDOW_CHOOSER_STACK_FONT_SCALE;
-  const needle = props.query.trim().toLocaleLowerCase();
-  const shown = apps.filter((app) => needle === "" || app.app.toLocaleLowerCase().includes(needle));
 
   const askCatalog = () => {
     if (askingRef.current || openingRef.current || offerId === null) return;
@@ -123,6 +118,27 @@ export function MirrorInstalledApps(props: {
         askingRef.current = false;
       });
   };
+
+  // The chooser's empty state asks for the catalog through this signal; the
+  // last one handled is kept so a re-render never repeats the ask.
+  const handledSignal = useRef(props.openSignal ?? 0);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows a press outside this section
+  useEffect(() => {
+    const signal = props.openSignal ?? 0;
+    if (signal === 0 || signal === handledSignal.current) return;
+    handledSignal.current = signal;
+    askCatalog();
+  });
+
+  // An empty or failed answer keeps the section mounted: the header is the
+  // only way to ask again, so it must not disappear with the rows.
+  if (props.hidden || offerId === null || !isInstalledAppsAvailable()) {
+    return null;
+  }
+
+  const stacked = props.fontScale >= WINDOW_CHOOSER_STACK_FONT_SCALE;
+  const needle = props.query.trim().toLocaleLowerCase();
+  const shown = apps.filter((app) => needle === "" || app.app.toLocaleLowerCase().includes(needle));
 
   const noteFor = (app: InstalledApp, result: InstalledAppOpenResult): string =>
     result.note?.trim()
@@ -169,31 +185,33 @@ export function MirrorInstalledApps(props: {
     return (
       <MirrorRegion region="apps" pointerEvents="auto" style={{ gap: 8 }}>
         <ListSection>
-          <RowPressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Open an app`}
-            accessibilityState={{
-              disabled: phase === "loading" || openingId !== null,
-              busy: phase === "loading",
-            }}
-            disabled={phase === "loading" || openingId !== null}
-            onPress={askCatalog}
-          >
-            <View
-              className="min-h-14 flex-row items-center gap-3 pr-4"
-              style={{ paddingLeft: LIST_INSET }}
+          {(props.showHeader ?? true) ? (
+            <RowPressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Open an app`}
+              accessibilityState={{
+                disabled: phase === "loading" || openingId !== null,
+                busy: phase === "loading",
+              }}
+              disabled={phase === "loading" || openingId !== null}
+              onPress={askCatalog}
             >
-              <SymbolView
-                name="square.grid.2x2"
-                size={24}
-                tintColorClassName="accent-foreground-muted"
-              />
-              <AppText className="flex-1 text-base font-t3-medium text-foreground">
-                {gt`Open an app`}
-              </AppText>
-              {phase === "loading" ? <ActivityIndicator /> : null}
-            </View>
-          </RowPressable>
+              <View
+                className="min-h-14 flex-row items-center gap-3 pr-4"
+                style={{ paddingLeft: LIST_INSET }}
+              >
+                <SymbolView
+                  name="square.grid.2x2"
+                  size={24}
+                  tintColorClassName="accent-foreground-muted"
+                />
+                <AppText className="flex-1 text-base font-t3-medium text-foreground">
+                  {gt`Open an app`}
+                </AppText>
+                {phase === "loading" ? <ActivityIndicator /> : null}
+              </View>
+            </RowPressable>
+          ) : null}
           {shown.map((app) => {
             const opening = openingId === app.id;
             return (
@@ -224,6 +242,15 @@ export function MirrorInstalledApps(props: {
             );
           })}
         </ListSection>
+        {catalogLine === null ? null : (
+          <AppText
+            accessibilityLiveRegion="polite"
+            className={cn("px-1 text-sm", NOTE_TEXT)}
+            style={NOTE_STYLE}
+          >
+            {catalogLine}
+          </AppText>
+        )}
         {noteText === null ? null : (
           <AppText
             accessibilityLiveRegion="polite"
@@ -239,19 +266,21 @@ export function MirrorInstalledApps(props: {
 
   return (
     <MirrorRegion region="apps" pointerEvents="auto" style={{ gap: 8 }}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={gt`Open an app`}
-        accessibilityState={{ disabled: phase === "loading" || openingId !== null }}
-        className="min-h-[48px] flex-row items-center gap-2 px-1"
-        disabled={phase === "loading" || openingId !== null}
-        onPress={askCatalog}
-      >
-        <AppText className="text-base font-t3-medium" style={{ color: MIRROR_CHROME_TITLE }}>
-          {gt`Open an app`}
-        </AppText>
-        {phase === "loading" ? <ActivityIndicator color={MIRROR_CHROME_TITLE} /> : null}
-      </Pressable>
+      {(props.showHeader ?? true) ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Open an app`}
+          accessibilityState={{ disabled: phase === "loading" || openingId !== null }}
+          className="min-h-[48px] flex-row items-center gap-2 px-1"
+          disabled={phase === "loading" || openingId !== null}
+          onPress={askCatalog}
+        >
+          <AppText className="text-base font-t3-medium" style={{ color: MIRROR_CHROME_TITLE }}>
+            {gt`Open an app`}
+          </AppText>
+          {phase === "loading" ? <ActivityIndicator color={MIRROR_CHROME_TITLE} /> : null}
+        </Pressable>
+      ) : null}
       {catalogLine === null ? null : (
         <AppText accessibilityLiveRegion="polite" className="px-1 text-sm text-white/70">
           {catalogLine}

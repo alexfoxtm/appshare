@@ -33,19 +33,42 @@ export function windowListState(
 }
 
 /**
+ * How long a window list may take before the chooser stops calling it a wait.
+ * The Mac sends nothing when it lacks screen-recording permission, so a wait
+ * without a bound would spin for ever.
+ */
+export const WINDOW_LIST_TIMEOUT_MS = 9_000;
+
+/**
+ * What a window-list state offers after a wait: the plain wait, the bounded
+ * timeout's recovery, an empty list's own actions, or a terminal retry.
+ */
+export type WindowListRecovery = "waiting" | "retry" | "empty" | "none";
+
+export function windowListRecovery(state: WindowListState, waitedMs: number): WindowListRecovery {
+  switch (state) {
+    case "pending":
+      return waitedMs >= WINDOW_LIST_TIMEOUT_MS ? "retry" : "waiting";
+    case "empty":
+      return "empty";
+    case "denied":
+    case "failed":
+    case "closed":
+      return "retry";
+    case "choices":
+      return "none";
+  }
+}
+
+/**
  * One line per state for every surface. A terminal state never reads as a
  * spinner, and a pending one never reads as an empty list.
  */
 export const windowListCopy = {
-  pending: () => m(msg("Loading windows…")),
+  pending: () => m(msg("Looking for open Mac windows…")),
   choosing: () => m(msg("Opening window…")),
   denied: () => m(msg("The Mac did not allow window sharing.")),
-  empty: () =>
-    m(
-      msg(
-        "No windows are available. Open an app on your Mac, and allow AppShare under Screen & System Audio Recording in the Mac’s System Settings.",
-      ),
-    ),
+  empty: () => m(msg("No open windows on your Mac")),
   choices: () => m(msg("Choose a window")),
   failed: () => m(msg("Couldn’t load the window list.")),
   closed: () => m(msg("The window list closed.")),
