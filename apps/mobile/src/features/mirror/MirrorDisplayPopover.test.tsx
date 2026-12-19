@@ -3323,6 +3323,157 @@ it("tucks the top bar on idle and brings it back from the reveal handle", async 
   }
 });
 
+it("gives the whole window to the picture when tucked in the top-bar grammar and restores a fresh wait", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  const window = { width: 1180, height: 820 };
+  try {
+    await using ui = await openPopover({
+      openDisplay: false,
+      window,
+      insets: { top: 24, bottom: 20, left: 0, right: 0 },
+    });
+    await showPicture(ui);
+    const pictureRect = (): MirrorRect => {
+      const style = ui.container.querySelector<HTMLElement>(
+        '[data-testid="mirror-picture"]',
+      )!.style;
+      return {
+        x: Number.parseFloat(style.left || "0"),
+        y: Number.parseFloat(style.top || "0"),
+        width: Number.parseFloat(style.width || "0"),
+        height: Number.parseFloat(style.height || "0"),
+      };
+    };
+    const full = { x: 0, y: 0, width: window.width, height: window.height };
+    const reserved = pictureRect();
+    // The Android overlay grammar lets the picture span the window even while
+    // the controls show; the iOS top-bar grammar gives the bar its inset.
+    if (!isAndroid) {
+      expect(reserved.y).toBeGreaterThan(0);
+      expect(reserved.height).toBeLessThan(window.height);
+    }
+    expect(ui.button("Open display options")).not.toBeNull();
+    expect(ui.button("Show keyboard")).not.toBeNull();
+    expect(ui.toolbars()).toHaveLength(1);
+    expect(ui.button("Show controls")).toBeNull();
+
+    await act(async () => vi.advanceTimersByTime(4_000));
+    expect(ui.button("Open display options")).toBeNull();
+    expect(ui.button("Show keyboard")).toBeNull();
+    expect(ui.toolbars()).toHaveLength(0);
+    // The tucked rail reserves nothing: the picture itself takes the window.
+    expect(pictureRect()).toEqual(full);
+    const handle = ui.button("Show controls");
+    expect(handle).not.toBeNull();
+    expect(handle!.getAttribute("role")).toBe("button");
+    expect(handle!.getAttribute("aria-description")).toBe("Brings the Mirror controls back");
+
+    await ui.press("Show controls");
+    expect(ui.button("Open display options")).not.toBeNull();
+    expect(ui.button("Show keyboard")).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+    expect(pictureRect()).toEqual(reserved);
+
+    // A reveal press starts a full fresh idle wait; the previous deadline is gone.
+    await act(async () => vi.advanceTimersByTime(3_999));
+    expect(ui.button("Open display options")).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(ui.button("Open display options")).toBeNull();
+    expect(ui.button("Show controls")).not.toBeNull();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
+it("drops the tuck and brings the reserved top bar back when an unavailable source unmounts the picture", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  try {
+    await using ui = await openPopover({
+      openDisplay: false,
+      window: { width: 1180, height: 820 },
+      insets: { top: 24, bottom: 20, left: 0, right: 0 },
+    });
+    await showPicture(ui);
+    await act(async () => vi.advanceTimersByTime(4_000));
+    expect(ui.button("Show controls")).not.toBeNull();
+    expect(ui.button("Open display options")).toBeNull();
+
+    await act(async () => ui.emit({ ...activeControl, unavailable: "macLocked" }));
+    // mountPicture is part of the tuck gate: no reveal handle may sit over
+    // the recovery panel once the native picture is gone.
+    expect(ui.container.querySelector('[role="img"]')).toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+    expect(ui.button("Open display options")).not.toBeNull();
+    expect(ui.toolbars()).toHaveLength(1);
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the picture mounted through an inactive scene while tucked and returns the bar instead of the handle", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  const window = { width: 1180, height: 820 };
+  try {
+    await using ui = await openPopover({
+      openDisplay: false,
+      window,
+      insets: { top: 24, bottom: 20, left: 0, right: 0 },
+    });
+    await showPicture(ui);
+    const pictureRect = (): MirrorRect => {
+      const style = ui.container.querySelector<HTMLElement>(
+        '[data-testid="mirror-picture"]',
+      )!.style;
+      return {
+        x: Number.parseFloat(style.left || "0"),
+        y: Number.parseFloat(style.top || "0"),
+        width: Number.parseFloat(style.width || "0"),
+        height: Number.parseFloat(style.height || "0"),
+      };
+    };
+    const reserved = pictureRect();
+    await act(async () => vi.advanceTimersByTime(4_000));
+    expect(pictureRect()).toEqual({ x: 0, y: 0, width: window.width, height: window.height });
+    expect(ui.container.querySelector('[role="img"]')).not.toBeNull();
+    expect(ui.button("Show controls")).not.toBeNull();
+
+    environment.active = false;
+    await ui.rerender();
+    expect(ui.container.querySelector('[role="img"]')).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+    expect(ui.button("Open display options")).toBeNull();
+    expect(ui.toolbars()).toHaveLength(0);
+
+    environment.active = true;
+    await ui.rerender();
+    expect(ui.container.querySelector('[role="img"]')).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+    expect(ui.button("Open display options")).not.toBeNull();
+    expect(pictureRect()).toEqual(reserved);
+    await act(async () => vi.advanceTimersByTime(3_999));
+    expect(ui.button("Open display options")).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(ui.button("Open display options")).toBeNull();
+    expect(ui.button("Show controls")).not.toBeNull();
+    expect(pictureRect()).toEqual({ x: 0, y: 0, width: window.width, height: window.height });
+  } finally {
+    environment.active = true;
+    environment.foreground = true;
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
 it("keeps the top bar while Help is open and idle", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000);
