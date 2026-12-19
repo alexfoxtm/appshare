@@ -170,6 +170,8 @@ export interface Preferences {
   readonly themeMode?: MobileThemeMode;
   readonly androidNavigationStyle?: AndroidNavigationStyle;
   readonly mirrorGatherOnMatch?: boolean;
+  /** Unset means on: the Mac's text focus opens the Mirror keyboard unless turned off. */
+  readonly mirrorKeyboardAutomatically?: boolean;
   /** Mirror stream cap; unset means Auto, which follows the display. */
   readonly mirrorFrameRate?: MirrorFrameRate;
   readonly mirrorMaxStreamLongEdge?: MirrorMaxStreamLongEdge;
@@ -302,6 +304,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     themeMode?: MobileThemeMode;
     androidNavigationStyle?: AndroidNavigationStyle;
     mirrorGatherOnMatch?: boolean;
+    mirrorKeyboardAutomatically?: boolean;
     mirrorFrameRate?: MirrorFrameRate;
     mirrorMaxStreamLongEdge?: MirrorMaxStreamLongEdge;
     baseFontSize?: number;
@@ -416,6 +419,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.mirrorGatherOnMatch === "boolean") {
     preferences.mirrorGatherOnMatch = parsed.mirrorGatherOnMatch;
+  }
+  if (typeof parsed.mirrorKeyboardAutomatically === "boolean") {
+    preferences.mirrorKeyboardAutomatically = parsed.mirrorKeyboardAutomatically;
   }
   if (isMirrorFrameRate(parsed.mirrorFrameRate)) {
     preferences.mirrorFrameRate = parsed.mirrorFrameRate;

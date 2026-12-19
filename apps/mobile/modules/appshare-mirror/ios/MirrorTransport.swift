@@ -40,6 +40,8 @@ enum MirrorWireKind: Int {
   case viewerModeRequest = 216 // out: a display request or a Mac-approved window request
   case terminalSession = 210 // in/out: the Mac Terminal attachment's frames
   case fileTransfer = 209 // in/out: explicit file transfer; upload frames on a files link
+  /// In: the Mac's text focus, `TextInputFocus` JSON, on the ordinary Mirror link only.
+  case textInputFocus = 225
 }
 
 /// One kind 14 cursor: the Mac's current pointer image and where its tip is.

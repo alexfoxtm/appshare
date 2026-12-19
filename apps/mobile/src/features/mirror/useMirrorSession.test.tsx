@@ -118,6 +118,7 @@ function makeApi() {
     onSourcesChanged: [],
     onShareStateChanged: [],
     onSlowLinkChanged: [],
+    onTextInputFocus: [],
   };
   /** Native subscriptions: a remove that actually detaches, so a leak shows. */
   const listenerStats = { added: 0, removed: 0 };
@@ -334,7 +335,14 @@ function makeApi() {
   return api;
 }
 
-function setup(options: { posture?: boolean; resume?: boolean; manualResume?: boolean } = {}) {
+function setup(
+  options: {
+    posture?: boolean;
+    resume?: boolean;
+    manualResume?: boolean;
+    keyboardAutomatically?: boolean;
+  } = {},
+) {
   const api = makeApi();
   let useMirrorSession!: UseMirrorSession;
   const document = { nodeType: 9, addEventListener() {}, removeEventListener() {} };
@@ -369,6 +377,7 @@ function setup(options: { posture?: boolean; resume?: boolean; manualResume?: bo
       undefined,
       options.resume === true,
       "Studio",
+      options.keyboardAutomatically,
     );
   function PlainProbe() {
     latest = open();
@@ -1857,6 +1866,149 @@ it("pins the keyboard and Keys through Stop and a fresh approval, then one tap e
     ),
   );
   expect(harness.latest().control.keyboardVisible).toBe(true);
+  await harness.dispose();
+});
+
+it("opens the keyboard on the Mac's text focus and closes only the one it opened", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  expect(harness.latest().control.keyboardAutoOpened).toBe(false);
+
+  // The Mac focused editable text: one show intent for the exact grant.
+  await act(async () =>
+    harness.api.emit("onTextInputFocus", {
+      editable: true,
+      frame: { x: 120, y: 240, width: 300, height: 22 },
+    }),
+  );
+  expect(harness.api.setRouteKeyboard).toHaveBeenCalledExactlyOnceWith(
+    "attempt-a",
+    "focus-1",
+    true,
+    controlRevisionOf(1),
+  );
+  expect(harness.latest().control.keyboardAutoOpened).toBe(true);
+  expect(harness.latest().control.caretFrame).toEqual({ x: 120, y: 240, width: 300, height: 22 });
+
+  // The responder mounted; focus then leaves text.
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({
+        controlState: "active",
+        controlRevision: controlRevisionOf(1),
+        controlKeyboard: true,
+      }),
+    ),
+  );
+  await act(async () => harness.api.emit("onTextInputFocus", { editable: false, frame: null }));
+  expect(harness.api.setRouteKeyboard).toHaveBeenLastCalledWith(
+    "attempt-a",
+    "focus-1",
+    false,
+    controlRevisionOf(1),
+  );
+  expect(harness.latest().control.keyboardAutoOpened).toBe(false);
+  expect(harness.latest().control.caretFrame).toBeNull();
+  await harness.dispose();
+});
+
+it("keeps a keyboard the person opened through a host blur", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+
+  // The person pressed Show: that keyboard is theirs, not the Mac's focus.
+  await act(async () => {
+    void harness.latest().control.setKeyboard(true);
+  });
+  expect(harness.api.setRouteKeyboard).toHaveBeenCalledExactlyOnceWith(
+    "attempt-a",
+    "focus-1",
+    true,
+    controlRevisionOf(1),
+  );
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({
+        controlState: "active",
+        controlRevision: controlRevisionOf(1),
+        controlKeyboard: true,
+      }),
+    ),
+  );
+  await act(async () => harness.api.emit("onTextInputFocus", { editable: false, frame: null }));
+  // No second intent: a manual keyboard is never closed by the host's blur.
+  expect(harness.api.setRouteKeyboard).toHaveBeenCalledTimes(1);
+  expect(harness.api.dismissKeyboard).not.toHaveBeenCalled();
+  await harness.dispose();
+});
+
+it("does not open the keyboard on text focus when the setting is off", async () => {
+  const harness = setup({ keyboardAutomatically: false });
+  await reachActiveControl(harness, controlRevisionOf(1));
+  await act(async () =>
+    harness.api.emit("onTextInputFocus", {
+      editable: true,
+      frame: { x: 10, y: 20, width: 100, height: 18 },
+    }),
+  );
+  expect(harness.api.setRouteKeyboard).not.toHaveBeenCalled();
+  expect(harness.latest().control.keyboardAutoOpened).toBe(false);
+  // The manual toggle still works with the setting off.
+  await act(async () => {
+    void harness.latest().control.setKeyboard(true);
+  });
+  expect(harness.api.setRouteKeyboard).toHaveBeenCalledExactlyOnceWith(
+    "attempt-a",
+    "focus-1",
+    true,
+    controlRevisionOf(1),
+  );
+  await harness.dispose();
+});
+
+it("changes nothing when the Mac never reports text focus", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  // An old Mac sends no text focus at all: only the person's toggle acts.
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({
+        controlState: "active",
+        controlRevision: controlRevisionOf(1),
+        controlKeyboard: false,
+      }),
+    ),
+  );
+  expect(harness.api.setRouteKeyboard).not.toHaveBeenCalled();
+  expect(harness.api.dismissKeyboard).not.toHaveBeenCalled();
+  expect(harness.latest().control.keyboardAutoOpened).toBe(false);
+  await act(async () => {
+    void harness.latest().control.setKeyboard(true);
+  });
+  expect(harness.api.setRouteKeyboard).toHaveBeenCalledExactlyOnceWith(
+    "attempt-a",
+    "focus-1",
+    true,
+    controlRevisionOf(1),
+  );
+  await harness.dispose();
+});
+
+it("drops an auto-opened keyboard episode with the grant that opened it", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  await act(async () => harness.api.emit("onTextInputFocus", { editable: true, frame: null }));
+  expect(harness.latest().control.keyboardAutoOpened).toBe(true);
+
+  // Control ends: the next grant starts with no episode remembered.
+  await act(async () =>
+    harness.api.emit("onSourcesChanged", screenSources({ controlKeyboard: false })),
+  );
+  expect(harness.latest().control.phase).not.toBe("active");
+  expect(harness.latest().control.keyboardAutoOpened).toBe(false);
   await harness.dispose();
 });
 

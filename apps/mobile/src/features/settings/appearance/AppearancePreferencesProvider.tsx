@@ -79,6 +79,8 @@ interface AppearancePreferencesContextValue {
   readonly setAndroidNavigationStyle: (value: AndroidNavigationStyle) => void;
   readonly mirrorGatherOnMatch: boolean;
   readonly setMirrorGatherOnMatch: (value: boolean) => void;
+  readonly mirrorKeyboardAutomatically: boolean;
+  readonly setMirrorKeyboardAutomatically: (value: boolean) => void;
   readonly mirrorFrameRate: MirrorFrameRate;
   readonly setMirrorFrameRate: (value: MirrorFrameRate) => void;
   readonly mirrorMaxStreamLongEdge: MirrorMaxStreamLongEdge;
@@ -337,6 +339,10 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   const mirrorGatherOnMatch = storedPreferences?.mirrorGatherOnMatch ?? false;
   const setMirrorGatherOnMatch = (value: boolean) =>
     updatePreferences({ mirrorGatherOnMatch: value });
+  // Unset means on: the Mac's text focus opens the keyboard by default.
+  const mirrorKeyboardAutomatically = storedPreferences?.mirrorKeyboardAutomatically ?? true;
+  const setMirrorKeyboardAutomatically = (value: boolean) =>
+    updatePreferences({ mirrorKeyboardAutomatically: value });
   const mirrorFrameRate = normalizeMirrorFrameRate(storedPreferences?.mirrorFrameRate);
   const setMirrorFrameRate = (value: MirrorFrameRate) =>
     updatePreferences({ mirrorFrameRate: value });
@@ -389,6 +395,8 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       setAndroidNavigationStyle,
       mirrorGatherOnMatch,
       setMirrorGatherOnMatch,
+      mirrorKeyboardAutomatically,
+      setMirrorKeyboardAutomatically,
       mirrorFrameRate,
       setMirrorFrameRate,
       mirrorMaxStreamLongEdge,
@@ -429,6 +437,8 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       setAndroidNavigationStyle,
       mirrorGatherOnMatch,
       setMirrorGatherOnMatch,
+      mirrorKeyboardAutomatically,
+      setMirrorKeyboardAutomatically,
       mirrorFrameRate,
       setMirrorFrameRate,
       mirrorMaxStreamLongEdge,

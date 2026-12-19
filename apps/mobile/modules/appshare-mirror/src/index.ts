@@ -22,6 +22,7 @@ import type {
   Size,
   Sources,
   StartAt,
+  TextInputFocus,
   Viewport,
   WindowArtwork,
 } from "./types.ts";
@@ -46,6 +47,7 @@ export type {
   Sources,
   Spaces,
   StartAt,
+  TextInputFocus,
   Viewport,
   WindowArtwork,
   WindowArtworkKind,
@@ -109,6 +111,12 @@ export type MirrorNativeEvents = {
    * never emits it: nothing waits and no row changes.
    */
   onWindowArtwork: (event: NativeSyntheticEvent<WindowArtwork>) => void;
+  /**
+   * The Mac's focused element became editable text, or left it, with the
+   * caret's frame in shared-content points when it has one. An older Mac or
+   * native build never emits it: the listener stays silent and nothing changes.
+   */
+  onTextInputFocus: (event: NativeSyntheticEvent<TextInputFocus>) => void;
 };
 
 export type MirrorStartOutcome =

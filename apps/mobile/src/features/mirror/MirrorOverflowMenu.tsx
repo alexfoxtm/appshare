@@ -95,6 +95,11 @@ export type MirrorMenuProps = {
     readonly value: boolean;
     readonly onChange: (enabled: boolean) => void;
   } | null;
+  /** The "Show keyboard automatically" setting: the Mac's text focus opens the keyboard. */
+  readonly keyboardAutomatically?: {
+    readonly value: boolean;
+    readonly onChange: (enabled: boolean) => void;
+  } | null;
   readonly resolution?:
     | {
         readonly value: MirrorMaxStreamLongEdge;
@@ -398,6 +403,17 @@ export function useMirrorMenuActions(props: MirrorMenuProps): DuoRailMenuAction[
       icon: sf("macwindow"),
       checked: gather.value,
       onPress: () => gather.onChange(!gather.value),
+    });
+  }
+
+  if (props.keyboardAutomatically) {
+    const keyboard = props.keyboardAutomatically;
+    actions.push({
+      key: "keyboard-automatically",
+      label: gt`Show keyboard automatically`,
+      icon: sf("keyboard"),
+      checked: keyboard.value,
+      onPress: () => keyboard.onChange(!keyboard.value),
     });
   }
 

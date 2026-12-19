@@ -240,10 +240,18 @@ enum HomeTerminalDelivery {
     // so they ride whatever the picture grant is doing.
     if wireKind == 14 || wireKind == 50 { return true }
     if wireKind == 207 || wireKind == 16 || wireKind == 43 { return true }
+    // The Mac's text focus is the ordinary Mirror link's; the two dedicated
+    // links returned above.
+    if wireKind == 225 { return true }
     // A shared window's wait is a reason, not a picture: the Mac sends it
     // exactly while the capture is suspended, so it needs no picture grant.
     if wireKind == 226 { return true }
-    return pictureGranted && (wireKind == 0 || wireKind == 1)
+    if pictureGranted && (wireKind == 0 || wireKind == 1) { return true }
+    // The ordinary mirror link drains a kind it does not use (Android already
+    // does): a newer host may send a message this build has no case for, and
+    // closing the link would lose the share. Media without a grant, and the
+    // dedicated Terminal and Files links' own traffic, stay refused.
+    return wireKind != 0 && wireKind != 1 && wireKind != 209 && wireKind != 210
   }
 }
 

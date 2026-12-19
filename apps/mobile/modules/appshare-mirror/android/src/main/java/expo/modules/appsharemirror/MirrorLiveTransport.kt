@@ -571,6 +571,7 @@ private class MirrorLiveSocket(
         32 -> 12 shl 20 // clipboard
         209 -> 45 + (64 shl 10) // file transfer
         MirrorWireKind.WINDOW_ARTWORK.value -> 65_536 // one window icon: checked before any use
+        MirrorWireKind.TEXT_INPUT_FOCUS.value -> MirrorTextInputFocusDecoder.MAX_BYTES
         MirrorWireKind.TERMINAL.value -> if (channel == MirrorLiveChannel.TERMINAL) {
           HomeTerminalProtocol.MAX_PAYLOAD_BYTES
         } else {
@@ -615,6 +616,10 @@ private class MirrorLiveSocket(
         MirrorWireKind.FRAME.value -> MirrorWireKind.FRAME.takeIf { channel == MirrorLiveChannel.MIRROR }
         MirrorWireKind.WINDOW_ARTWORK.value ->
           MirrorWireKind.WINDOW_ARTWORK.takeIf { channel == MirrorLiveChannel.MIRROR }
+        // The Mac's text focus belongs to the ordinary Mirror link; the
+        // Terminal and Files links never read it.
+        MirrorWireKind.TEXT_INPUT_FOCUS.value ->
+          MirrorWireKind.TEXT_INPUT_FOCUS.takeIf { channel == MirrorLiveChannel.MIRROR }
         // The Mac's cursor image: a hardware pointer over the picture draws it.
         MirrorWireKind.CURSOR_SHAPE.value ->
           MirrorWireKind.CURSOR_SHAPE.takeIf { channel == MirrorLiveChannel.MIRROR }
@@ -635,6 +640,23 @@ private class MirrorLiveSocket(
       val media = kind == MirrorWireKind.PARAMETER_SETS || kind == MirrorWireKind.FRAME
       val ingress = if (media) pictureSink?.capture?.invoke(owner)?.takeIf { it.grant.owner == owner } else null
       if (kind == null || (media && ingress == null)) {
+        // The focus lane is bound by payload shape, not by a number: a host
+        // kind this build does not know yet still reaches it when the message
+        // names itself with `type`. Only a small Mirror payload is inspected,
+        // and only for a truly unknown kind: 209 and 210 keep their channels.
+        if (kind == null && MirrorFocusRouting.admitsPayloadShape(
+            first, length, channel == MirrorLiveChannel.MIRROR,
+          )
+        ) {
+          val payload = ByteArray(length.toInt())
+          readFully(input, payload)
+          if (!stopped && MirrorTextInputFocusDecoder.decode(payload) != null) {
+            onMessage(
+              MirrorInbound(owner, MirrorWireKind.SCOPED_FIELD_FOCUS, payload, headerBytes[9] == 1.toByte()),
+            )
+          }
+          continue
+        }
         var remaining = length.toInt()
         while (remaining > 0) {
           val count = minOf(remaining, scratch.size)
