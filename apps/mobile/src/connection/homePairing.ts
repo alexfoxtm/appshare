@@ -57,7 +57,7 @@ type Result =
   | { status: "saved"; macId: string }
   | { status: "cancelled" }
   | { status: "failed"; code: Failure };
-type Removal = { status: "forgotten" | "stale" | "managed-elsewhere" | "storage-failure" };
+export type Removal = { status: "forgotten" | "stale" | "managed-elsewhere" | "storage-failure" };
 type LocalNetworkAccess = "granted" | "denied" | "unknown";
 export interface Home {
   localNetworkAccess?(): LocalNetworkAccess;

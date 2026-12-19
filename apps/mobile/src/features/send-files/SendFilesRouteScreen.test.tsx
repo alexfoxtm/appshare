@@ -20,10 +20,19 @@ type ConfirmRequest = {
 type ViewProps = {
   readonly title: string;
   readonly stateLine?: string;
+  readonly notice?: { readonly text: string; readonly tone: "warning" | "error" };
   readonly guidance: readonly string[];
   readonly progress?: { readonly label: string; readonly percent: number };
-  readonly primary: { readonly label: string; readonly onPress: () => void };
-  readonly secondary?: { readonly label: string; readonly onPress: () => void };
+  readonly primary: {
+    readonly label: string;
+    readonly onPress: () => void;
+    readonly disabled?: boolean;
+  };
+  readonly secondary?: {
+    readonly label: string;
+    readonly onPress: () => void;
+    readonly disabled?: boolean;
+  };
   readonly items: readonly {
     readonly id: string;
     readonly name: string;
@@ -508,6 +517,73 @@ it("an unconfirmed row sends again only through its own action", async () => {
   await unmount();
 });
 
+it("a pick that refused items says how many in one line", async () => {
+  const { native, selection, unmount } = await mount();
+  native.pickHomeFiles.mockResolvedValueOnce({ added: 0, refused: 3 });
+  await act(async () => {
+    for (const listener of state.events)
+      listener({
+        owner: selection.owner,
+        link: "ready",
+        sending: false,
+        items: [{ id: "1", name: "a.jpg", bytes: 10, state: "ready", sentBytes: 0 }],
+      });
+  });
+  expect(state.viewProps?.secondary?.label).toBe("Add More");
+  await act(async () => state.viewProps?.secondary?.onPress());
+  expect(state.viewProps?.notice).toEqual({
+    text: "3 items couldn't be added",
+    tone: "warning",
+  });
+  await unmount();
+});
+
+it("at the cap Add More is disabled and the cap is the reason", async () => {
+  const { selection, unmount } = await mount();
+  await act(async () => {
+    for (const listener of state.events)
+      listener({
+        owner: selection.owner,
+        link: "ready",
+        sending: false,
+        items: Array.from({ length: 50 }, (_, index) => ({
+          id: String(index),
+          name: `Image ${index}.jpg`,
+          bytes: 10,
+          state: "ready" as const,
+          sentBytes: 0,
+        })),
+      });
+  });
+  expect(state.viewProps?.primary.label).toBe("Send");
+  expect(state.viewProps?.secondary?.label).toBe("Add More");
+  expect(state.viewProps?.secondary?.disabled).toBe(true);
+  expect(state.viewProps?.notice).toEqual({
+    text: "Up to 50 files per send",
+    tone: "warning",
+  });
+  await unmount();
+});
+
+it("a picker that fails to open is shown as an error", async () => {
+  const { native, selection, unmount } = await mount();
+  native.pickHomeFiles.mockRejectedValueOnce(new Error("no activity"));
+  await act(async () => {
+    for (const listener of state.events)
+      listener({
+        owner: selection.owner,
+        link: "ready",
+        sending: false,
+        items: [{ id: "1", name: "a.jpg", bytes: 10, state: "ready", sentBytes: 0 }],
+      });
+  });
+  await act(async () => state.viewProps?.secondary?.onPress());
+  expect(state.viewProps?.notice).toEqual({
+    text: "Couldn't open the picker.",
+    tone: "error",
+  });
+  await unmount();
+});
 it("adopts a dropped file set on the first snapshot and sends it", async () => {
   const { native, selection, deliver, unmount } = await mount({
     macId: "mac-1",

@@ -173,6 +173,19 @@ it("lists every root row in one order, with its current state", async () => {
   }
 });
 
+it("reads Keys On while the keyboard is up", async () => {
+  const ui = setup();
+  try {
+    const menu = await ui.render(
+      fullProps({ keys: { open: true, available: true, onToggle: vi.fn() } }),
+    );
+    // The IME's key strip and the menu row read the same accepted state.
+    expect(menu.find("keys")?.checked).toBe(true);
+  } finally {
+    await ui.dispose();
+  }
+});
+
 it("keeps optional entry points away when their page would be empty", async () => {
   const ui = setup();
   try {

@@ -810,6 +810,9 @@ internal class HomeFileSession(
       }
       publishLocked()
     }
+    // The receipt is final: the bytes are on the Mac, and the pick's slot is
+    // free for the next batch. The sent row stays in the list.
+    picks.remove(id)
   }
 
   private fun handleCancel(id: String, reason: String) {
