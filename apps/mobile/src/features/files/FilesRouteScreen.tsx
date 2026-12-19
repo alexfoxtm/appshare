@@ -112,10 +112,12 @@ export function FilesRouteScreen() {
     [gt],
   );
 
+  /* oxlint-disable react/set-state-in-effect -- the root listing is an external fetch; its loading state is set before awaiting */
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lists the root folder when the screen opens and after a refresh
   useEffect(() => {
     void loadDirectory(ROOT, refreshVersion > 0);
   }, [loadDirectory, refreshVersion]);
+  /* oxlint-enable react/set-state-in-effect */
 
   const refresh = useCallback(() => {
     requests.current.clear();
@@ -168,6 +170,13 @@ export function FilesRouteScreen() {
   }, [navigation]);
 
   const rootError = state.directories.get(ROOT)?.error ?? null;
+  const directoryErrors = useMemo(() => {
+    const errors = new Map<string, string>();
+    for (const [path, directory] of state.directories) {
+      if (path !== ROOT && directory.error !== null) errors.set(path, directory.error);
+    }
+    return errors;
+  }, [state.directories]);
 
   return (
     <View className="flex-1 bg-sheet">
@@ -192,6 +201,7 @@ export function FilesRouteScreen() {
           setExpandedPaths={setExpandedPaths}
           entries={entries}
           error={rootError}
+          directoryErrors={directoryErrors}
           isPending={state.loading.has(ROOT)}
           isRefreshing={isRefreshing}
           searchQuery={searchQuery}

@@ -666,6 +666,15 @@ export function beginMirrorTextSelection(): Promise<boolean> {
   return call(() => native.beginTextSelection!()).catch(() => false);
 }
 
+/**
+ * One file drop's outcome, in the platform's own shape: the iPad's staged send
+ * run, or the Galaxy's staged drop token (or its failure).
+ */
+export type MirrorDropEvent =
+  | { owner: number; added: number; refused: number }
+  | { readonly token: string }
+  | { readonly failed: true };
+
 export type AppShareMirrorViewProps = ViewProps & {
   ref?: Ref<AppShareMirrorViewHandle>;
   /**
@@ -691,16 +700,14 @@ export type AppShareMirrorViewProps = ViewProps & {
   onNotice?: (event: NativeSyntheticEvent<{ message: string }>) => void;
   /** The Select text still opened or closed: true takes Mac input away. */
   onTextSelectionChange?: (event: NativeSyntheticEvent<{ selecting: boolean }>) => void;
+  /**
+   * A file drop, in the platform's shape: the iPad's staged send run (`owner`,
+   * `added`, `refused`) or the Galaxy's staged token (or `failed`). Dragged
+   * text never arrives.
+   */
+  onDropFiles?: (event: NativeSyntheticEvent<MirrorDropEvent>) => void;
   /** First frame drawn; `nativeEvent: { picture: Size }`. */
   onPictureReady?: (event: NativeSyntheticEvent<{ picture: Size }>) => void;
-  /**
-   * Android only: a file drop's outcome. `token` names the files staged on the
-   * native side; `failed` means the drag carried files but none could be
-   * opened, so the Mirror has nothing to hand to a send run.
-   */
-  onDropFiles?: (
-    event: NativeSyntheticEvent<{ readonly token: string } | { readonly failed: true }>,
-  ) => void;
 };
 
 /**
@@ -726,6 +733,18 @@ export type AppShareMirrorViewHandle = {
    * command runs, so it can never apply a value a resize has outdated.
    */
   fill: (opts?: { animated?: boolean }) => Promise<Viewport>;
+  /**
+   * One sample from the Flex control surface's touchpad: surface-local dp,
+   * the surface's width dividing both axes. The native function takes `x`
+   * and `y` as separate doubles, never one point object.
+   */
+  trackpadEvent: (
+    phase: "begin" | "move" | "end" | "cancel",
+    time: number,
+    surfaceWidth: number,
+    x: number,
+    y: number,
+  ) => Promise<void>;
 };
 
 let nativeMirrorView: ComponentType<AppShareMirrorViewProps> | null | undefined;
@@ -786,6 +805,8 @@ function AppShareMirrorViewWithCommands(props: AppShareMirrorViewProps) {
       setZoom: (zoom, opts) => invokeView(innerRef, (view) => view.setZoom(zoom, opts)),
       zoomBy: (factor, opts) => invokeView(innerRef, (view) => view.zoomBy(factor, opts)),
       fill: (opts) => invokeView(innerRef, (view) => fillView(view, opts)),
+      trackpadEvent: (phase, time, surfaceWidth, x, y) =>
+        invokeView(innerRef, (view) => view.trackpadEvent(phase, time, surfaceWidth, x, y)),
     }),
     [ref],
   );
@@ -866,6 +887,8 @@ export function getAppShareMirrorViewCommands(
     setZoom: (zoom, opts) => call(() => view.setZoom(zoom, opts)),
     zoomBy: (factor, opts) => call(() => view.zoomBy(factor, opts)),
     fill: (opts) => call(() => fillView(view, opts)),
+    trackpadEvent: (phase, time, surfaceWidth, x, y) =>
+      call(() => view.trackpadEvent(phase, time, surfaceWidth, x, y)),
   };
 }
 

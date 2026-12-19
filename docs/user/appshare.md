@@ -43,6 +43,8 @@ With two paired devices open, the one you touched last has control and the other
 
 Press and hold a saved Mac, then choose **Send files…**. A screen reader finds the same action on the row. One screen sends to one Mac.
 
+On iPad you can also drag files straight onto the Mirror picture, from Files, Photos or another app in Split View or Stage Manager. They open on the Send Files screen, ready to send; dragged text is ignored. Mirror stops on this device first, after you confirm.
+
 You can send photos and files, up to 50 at a time. Files land in the folder set under **Received Files** in the Mac's AppShare settings: **Downloads/AppShare** unless you chose another one. The Mac marks them as downloads.
 
 On a Galaxy in split screen, you can also drag files from My Files or Photos onto the Mirror: they open in Send Files and start sending. Dragged text is ignored.
