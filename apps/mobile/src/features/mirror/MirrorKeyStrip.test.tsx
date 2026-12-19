@@ -342,9 +342,13 @@ test("a narrow row keeps the toggle off the keys, pads the last key and fades th
   const screen = setup();
   try {
     // The narrowest place the row draws: a 320 pt strip in the Galaxy's
-    // 48 dp key row, the keyboard's hide toggle pinned at its end.
+    // 48 dp key row, the keyboard's hide toggle pinned at its end. The text
+    // path exists there, so Paste is the row's last key, after the pad.
     const stripWidth = 320;
-    await screen.mount({ rect: { x: 0, y: 700, width: stripWidth, height: 48 } });
+    await screen.mount({
+      rect: { x: 0, y: 700, width: stripWidth, height: 48 },
+      onPasteText: () => {},
+    });
     const scroll = screen.scroll()!;
     const hide = screen.hideButton()!;
     // The toggle is the scroller's sibling, never over a key.
