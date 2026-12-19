@@ -903,6 +903,134 @@ it("keeps the mic pending while the Mac answers, and frees it when it never does
   }
 });
 
+it("shows the bridge line when a mic command fails without a microphone notice", async () => {
+  harness.width = 320;
+  let resolveAudio: ((message: string | null) => void) | null = null;
+  const setMirrorAudio = vi.fn(
+    () =>
+      new Promise<string | null>((resolve) => {
+        resolveAudio = resolve;
+      }),
+  );
+  const micSources = {
+    screen: {
+      ...sources.screen,
+      mirrorAudio: { revision: "audio-1", sound: "off" as const, mic: "off" as const },
+    },
+    window: { offered: false },
+  };
+  current = session({
+    share: {
+      phase: "sharing",
+      target: "screen",
+      displayId: "a",
+      picture: { width: 100, height: 100 },
+    },
+    sources: micSources,
+    sourcePublication: micSources,
+    setMirrorAudio,
+  });
+  await using ui = await renderStage();
+
+  await ui.press("Microphone");
+  expect(ui.text()).not.toContain("This Mac is not offering that.");
+  await act(async () => {
+    resolveAudio!("This Mac is not offering that.");
+  });
+  expect(ui.text()).toContain("This Mac is not offering that.");
+});
+
+it("frees a disarm that never gets an answer and keeps the next tap a disarm", async () => {
+  vi.useFakeTimers();
+  try {
+    harness.width = 320;
+    // The keyboard holds the chrome up while the timeout under test runs.
+    harness.keyboardHeight = 200;
+    const setMirrorAudio = vi.fn(async () => null);
+    const share = {
+      phase: "sharing" as const,
+      target: "screen" as const,
+      displayId: "a",
+      picture: { width: 100, height: 100 },
+    };
+    const micSources = {
+      screen: {
+        ...sources.screen,
+        mirrorAudio: { revision: "audio-1", sound: "off" as const, mic: "on" as const },
+      },
+      window: { offered: false },
+    };
+    current = session({
+      share,
+      sources: micSources,
+      sourcePublication: micSources,
+      setMirrorAudio,
+    });
+    await using ui = await renderStage();
+
+    await ui.press("Microphone on");
+    expect(setMirrorAudio).toHaveBeenCalledWith("microphone.disarm", false);
+    expect(ui.button("Microphone")?.disabled).toBe(true);
+    await ui.advance(3_100);
+    expect(ui.button("Microphone")?.disabled).toBe(false);
+
+    await ui.press("Microphone");
+    expect(setMirrorAudio).toHaveBeenCalledTimes(2);
+    expect(setMirrorAudio).toHaveBeenLastCalledWith("microphone.disarm", false);
+    expect(ui.button("Microphone")?.disabled).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("names an unsolicited denial while live and repeats it after the notice clears", async () => {
+  vi.useFakeTimers();
+  try {
+    harness.width = 320;
+    harness.keyboardHeight = 200;
+    const share = {
+      phase: "sharing" as const,
+      target: "screen" as const,
+      displayId: "a",
+      picture: { width: 100, height: 100 },
+    };
+    const micSources = (mic: "on" | "denied") => ({
+      screen: {
+        ...sources.screen,
+        mirrorAudio: { revision: "audio-1", sound: "off" as const, mic },
+      },
+      window: { offered: false },
+    });
+    const setMirrorAudio = vi.fn(async () => null);
+    const live = micSources("on");
+    current = session({ share, sources: live, sourcePublication: live, setMirrorAudio });
+    await using ui = await renderStage();
+    expect(ui.button("Microphone on")).not.toBeNull();
+
+    // A refusal arriving while the Mac had confirmed on still stops the input
+    // and names the phone's denial.
+    const denied = micSources("denied");
+    current = session({ share, sources: denied, sourcePublication: denied, setMirrorAudio });
+    await ui.rerender();
+    expect(ui.button("Microphone")).not.toBeNull();
+    expect(ui.text()).toContain("Microphone access was denied");
+
+    // Let the stage's notice line clear, then show the same denial again: the
+    // Mac's cleared notice may speak again.
+    await ui.advance(8_100);
+    expect(ui.text()).not.toContain("Microphone access was denied");
+    const backOn = micSources("on");
+    current = session({ share, sources: backOn, sourcePublication: backOn, setMirrorAudio });
+    await ui.rerender();
+    expect(ui.button("Microphone on")).not.toBeNull();
+    current = session({ share, sources: denied, sourcePublication: denied, setMirrorAudio });
+    await ui.rerender();
+    expect(ui.text()).toContain("Microphone access was denied");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("confirms before leaving a live Mirror session to send files", async () => {
   await using ui = await renderStage();
   await ui.press("More options");
