@@ -133,6 +133,23 @@ describe("mirrorLinkHealth", () => {
     expect(health.title).toBe("Link quality unknown");
   });
 
+  it.each([
+    { field: "behindMs", ms: 999.6, expected: "frame delay 1 s" },
+    { field: "behindMs", ms: 59_960, expected: "frame delay 1 min" },
+    { field: "behindMs", ms: 3_599_999, expected: "frame delay 1 h" },
+    { field: "behindMs", ms: 999.4, expected: "frame delay 999 ms" },
+    { field: "behindMs", ms: 59_940, expected: "frame delay 59.9 s" },
+    { field: "stalledMs", ms: 59_960, expected: "no frame for 1 min" },
+    { field: "stalledMs", ms: 3_599_999, expected: "no frame for 1 h" },
+  ] satisfies ReadonlyArray<{
+    field: "behindMs" | "stalledMs";
+    ms: number;
+    expected: string;
+  }>)("$field $ms ms reads $expected", ({ field, ms, expected }) => {
+    const health = mirrorLinkHealth({ ...base, [field]: ms })!;
+    expect(health.measured[0]).toBe(expected);
+  });
+
   it("shows an old round-trip sample as old and never ranks it", () => {
     const health = mirrorLinkHealth({ ...base, rttMs: 24, sampleAgeMs: 120_000 })!;
     // The stale sample cannot outrank the stream that is running now.
