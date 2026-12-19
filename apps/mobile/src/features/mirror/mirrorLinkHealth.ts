@@ -1,21 +1,8 @@
 /**
- * The Mirror link's health as one compact note, from measured facts only.
- *
- * Facts this build already has:
- * - the Mac's running stream (`HostSettings.stream`: fps, mbps) and this
- *   connection's frame-rate limit (`HostSettings.maxFPS`);
- * - the Home path sample's measured round trip (`rttMs`) and its age, when
- *   the caller holds one (the session open actually measured it: TCP connect
- *   plus the pinned TLS handshake, not a ping);
- * - the connection and share phases that prove a live picture.
- *
- * `behindMs` and `stalledMs` are accepted only from a source that measured a
- * frame delay or a stretch with no new frame. This build's mirror module
- * publishes neither, so they stay unknown and the note never claims them.
- * A fact a source did not measure stays null; with nothing measured the
- * state is `unknown`, and the words Behind/Stalled appear only when a
- * measured value proves them. The thresholds are display policy over those
- * numbers, never a measurement of their own.
+ * The Mirror link's compact health note from measured facts only: the running
+ * stream, the Home path sample, and the live connection/share phases. An
+ * unmeasured fact stays null; Behind/Stalled appear only when a measured value
+ * proves them, and thresholds are display policy, never measurements.
  */
 
 import { msg } from "gt-react-native";
@@ -26,6 +13,7 @@ import type {
   HostSettings,
   ShareState,
 } from "../../../modules/appshare-mirror/src/index.ts";
+import { mirrorDurationText } from "./durationText";
 
 export type MirrorLinkHealthState = "healthy" | "degraded" | "poor" | "unknown";
 
@@ -80,16 +68,6 @@ function measuredNumber(value: number | null | undefined): number | null {
 /** A live picture on a connected link is the only state the note describes. */
 function liveShare(facts: MirrorLinkFacts): boolean {
   return facts.connection?.phase === "connected" && facts.share?.phase === "sharing";
-}
-
-/** "300 ms", "2.5 s", "2 min": a measured span, never a predicted one. */
-function durationText(ms: number): string {
-  if (ms < 1_000) return `${Math.round(ms)} ms`;
-  if (ms < 60_000) {
-    const seconds = ms / 1_000;
-    return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)} s`;
-  }
-  return `${Math.round(ms / 60_000)} min`;
 }
 
 /**
@@ -158,9 +136,9 @@ export function mirrorLinkHealth(facts: MirrorLinkFacts): MirrorLinkHealth | nul
 
   const measured: string[] = [];
   if (stalledMs !== null && stalledMs >= STALLED_DEGRADED_MS) {
-    measured.push(`no frame for ${durationText(stalledMs)}`);
+    measured.push(`no frame for ${mirrorDurationText(stalledMs)}`);
   }
-  if (behindMs !== null) measured.push(`frame delay ${durationText(behindMs)}`);
+  if (behindMs !== null) measured.push(`frame delay ${mirrorDurationText(behindMs)}`);
   if (fps !== null) {
     measured.push(
       targetFps !== null && fps < targetFps ? `${fps} of ${targetFps} fps` : `${fps} fps`,
@@ -170,7 +148,7 @@ export function mirrorLinkHealth(facts: MirrorLinkFacts): MirrorLinkHealth | nul
     measured.push(
       rttFresh
         ? `RTT ${Math.round(rtt)} ms`
-        : `RTT ${Math.round(rtt)} ms (${durationText(sampleAge ?? 0)} old)`,
+        : `RTT ${Math.round(rtt)} ms (${mirrorDurationText(sampleAge ?? 0)} old)`,
     );
   }
 

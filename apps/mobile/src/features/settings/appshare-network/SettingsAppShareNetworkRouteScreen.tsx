@@ -16,6 +16,7 @@ import { ListRowLayout } from "../../../components/ui/ListRowLayout";
 import { RowPressable } from "../../../components/ui/RowPressable";
 import { ScreenScrollView as ScrollView } from "../../../components/ui/ScreenScrollView";
 import { MOBILE_LIST_TEXT_COLUMN } from "../../../lib/designTokens";
+import { sampleAgeDurationText } from "../../mirror/durationText";
 import { useNavigationContentClearance } from "../../navigation/useNavigationContentClearance";
 import { SettingsScreen } from "../components/SettingsScreen";
 import { SettingsSection } from "../components/SettingsSection";
@@ -171,14 +172,6 @@ function ConnectionDetails({ path }: { path: AppSharePathPresentation }) {
   );
 }
 
-/** Compact duration for a native-reported age; never a predicted value. */
-function durationText(ageMs: number): string {
-  if (ageMs < 10_000) return `${Math.round(ageMs)} ms`;
-  if (ageMs < 60_000) return `${Math.round(ageMs / 1_000)} s`;
-  if (ageMs < 3_600_000) return `${Math.round(ageMs / 60_000)} min`;
-  return `${Math.round(ageMs / 3_600_000)} h`;
-}
-
 function transportLabel(gt: ReturnType<typeof useGT>, transport: AppSharePathTransport): string {
   switch (transport) {
     case "tcp":
@@ -213,7 +206,7 @@ function ConnectionQualitySection({ path }: { path: AppSharePathPresentation }) 
         detail={
           path.sampleAgeMs === null
             ? gt`Unavailable`
-            : gt`${{ age: durationText(path.sampleAgeMs) }} ago`
+            : gt`${{ age: sampleAgeDurationText(path.sampleAgeMs) }} ago`
         }
       />
       <ListRowLayout label={gt`Transport`} detail={transportLabel(gt, path.transport)} />
