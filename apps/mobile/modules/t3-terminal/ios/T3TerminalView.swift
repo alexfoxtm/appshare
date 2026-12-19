@@ -242,7 +242,7 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   /// The readable margin before the first text column, in points. The viewport
   /// is inset on its leading side only, so the grid fit, the cursor and every
   /// coordinate read share the same origin; the other sides keep their own.
-  var contentInsetLeft: CGFloat = 0 {
+  public var contentInsetLeft: CGFloat = 0 {
     didSet {
       guard oldValue != contentInsetLeft else { return }
       viewportLeading?.constant = max(0, contentInsetLeft)
