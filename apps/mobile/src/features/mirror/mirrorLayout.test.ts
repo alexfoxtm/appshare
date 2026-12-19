@@ -168,6 +168,60 @@ describe("Galaxy fold", () => {
     expect(layout.capsule.mode).toBe("docked");
   });
 
+  test("a bent horizontal hinge follows the same Split at fold toggle as an angle-less one", () => {
+    const tabletop: MirrorLayoutInput = {
+      ...unfolded,
+      hinge: {
+        orientation: "horizontal",
+        bent: true,
+        rect: { x: 0, y: 1084, width: 1812, height: 8 },
+      },
+    };
+    // On: the laptop split, exactly as the Duo plans it with no angle.
+    expect(deriveMirrorLayout(tabletop).posture).toBe("laptop");
+    // Off: one picture spans the fold, no deck.
+    const merged = deriveMirrorLayout({ ...tabletop, splitAtFold: false });
+    expect(merged.posture).toBe("flat");
+    expect(merged.deckRect).toBeNull();
+    expect(merged.capsule.mode).toBe("floating");
+  });
+
+  test("Split at fold is offered for a horizontal crease, bent or not, and never otherwise", () => {
+    const base = { ...unfolded };
+    const horizontal = { x: 0, y: 1084, width: 1812, height: 8 };
+    // Android reports the fold bent; iOS reports the division with no angle.
+    expect(
+      splitAtFoldRenders({
+        ...base,
+        hinge: { orientation: "horizontal", bent: true, rect: horizontal },
+      }),
+    ).toBe(true);
+    expect(
+      splitAtFoldRenders({
+        ...base,
+        hinge: { orientation: "horizontal", bent: null, rect: horizontal },
+      }),
+    ).toBe(true);
+    // No crease, a book crease, or a flat report has no lower deck to control.
+    expect(splitAtFoldRenders({ ...base, hinge: null })).toBe(false);
+    expect(
+      splitAtFoldRenders({
+        ...base,
+        hinge: {
+          orientation: "vertical",
+          bent: true,
+          rect: { x: 900, y: 0, width: 8, height: 2176 },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      splitAtFoldRenders({
+        ...base,
+        hinge: { orientation: "horizontal", bent: false, rect: horizontal },
+      }),
+    ).toBe(false);
+  });
+
   test("book (vertical, bent): full picture, capsule and popover on the wider side", () => {
     const layout = deriveMirrorLayout({
       ...unfolded,

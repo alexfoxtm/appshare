@@ -2054,18 +2054,16 @@ export function MirrorStage(props: {
 
   // The switch is offered only while the split actually leaves a deck to
   // control: with the keyboard over the lower pane, on and off draw the same
-  // picture, so "Split at fold" would promise a split that never renders.
-  const showSplitToggle =
-    Platform.OS === "ios" &&
-    hinge?.orientation === "horizontal" &&
-    hinge.bent === null &&
-    splitAtFoldRenders({
-      window: { width, height },
-      safeArea: insets,
-      hinge,
-      screenReader,
-      keyboardHeight,
-    });
+  // picture, so "Split at fold" would promise a split that never renders. A
+  // horizontal crease takes the same rule on every device: Android knows the
+  // fold's angle, iOS reports none, and the person makes the same choice.
+  const showSplitToggle = splitAtFoldRenders({
+    window: { width, height },
+    safeArea: insets,
+    hinge,
+    screenReader,
+    keyboardHeight,
+  });
 
   const popoverCardStyle: ViewStyle = useMemo(() => {
     const cardPosition = (slot: MirrorRect, margin: number) => {

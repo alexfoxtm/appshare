@@ -369,19 +369,21 @@ it("moves the book capsule and card to the other side when the crease crosses th
   await harness.dispose();
 });
 
-it("reads splitAtFold only while the crease has no angle", async () => {
+it("reads splitAtFold for every horizontal crease, bent or angle-less", async () => {
   const harness = setup();
   await harness.render();
 
-  // A bent Android hinge always splits: the toggle cannot turn it off.
+  // Android reports its horizontal hinge bent; the toggle still decides the
+  // split, exactly as it does for the Duo's division with no angle.
   harness.deliver({ orientation: "horizontal", x: 0, y: 420, width: 800, height: 24 });
-  const bent = harness.layout();
-  expect(bent.posture).toBe("laptop");
+  expect(harness.layout().posture).toBe("laptop");
   await harness.toggleSplitAtFold(false);
-  expect(harness.layout()).toEqual(bent);
+  expect(harness.layout().posture).toBe("flat");
+  // A fresh report of the same bent hinge keeps the person's choice.
+  harness.deliver({ orientation: "horizontal", x: 0, y: 430, width: 800, height: 24 });
+  expect(harness.layout().posture).toBe("flat");
 
-  // Clear the bent hinge; a metrics division has no angle on iOS, so the
-  // toggle decides then.
+  // A metrics division has no angle on iOS: the toggle decides there too.
   harness.deliver({});
   await harness.setMetrics(
     metricsWith({

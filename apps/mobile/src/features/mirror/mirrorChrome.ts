@@ -529,8 +529,8 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
         else pictureRight = foldLeft;
       }
     }
-    // A horizontal crease is the laptop posture: the picture keeps to the upper pane. The
-    // stage passes that hinge only while the split is on or the crease is bent.
+    // A horizontal crease is the laptop posture: the picture keeps to the upper pane while
+    // the stage splits it (the split toggle is on).
     const hingeTop =
       hinge !== null &&
       hinge.orientation === "horizontal" &&
