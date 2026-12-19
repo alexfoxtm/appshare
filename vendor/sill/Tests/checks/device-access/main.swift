@@ -65,8 +65,9 @@ check(!panes.contains("device microphones in Audio"), "the Permissions footer na
 let microphone = source("Sources/StreamProtocol/MicrophonePolicy.swift")
 check(!microphone.contains("Turn on Use device microphones"), "the device's microphone row names no removed switch")
 let galaxy = source("../sill-android/app/src/main/kotlin/sill/android/MainActivity.kt")
-check(!galaxy.contains("turn on Use device microphones") && !galaxy.contains("check Use device microphones"),
-      "the Galaxy viewer names no removed switch")
+check(!galaxy.contains("Use device microphones"), "the Galaxy viewer names no removed switch")
+let shareExtension = source("iOSClient/ShareExtension/ShareViewController.swift")
+check(!shareExtension.contains("allow this device to send files"), "the share extension names no removed file switch")
 
 if failures == 0 {
     print("device-access: pairing is the only permission; every feature for a paired device, none otherwise.")
