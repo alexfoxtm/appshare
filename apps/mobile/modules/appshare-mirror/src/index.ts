@@ -726,6 +726,18 @@ export type AppShareMirrorViewHandle = {
    * command runs, so it can never apply a value a resize has outdated.
    */
   fill: (opts?: { animated?: boolean }) => Promise<Viewport>;
+  /**
+   * One sample from the Flex control surface's touchpad: surface-local dp,
+   * the surface's width dividing both axes. The native function takes `x`
+   * and `y` as separate doubles, never one point object.
+   */
+  trackpadEvent: (
+    phase: "begin" | "move" | "end" | "cancel",
+    time: number,
+    surfaceWidth: number,
+    x: number,
+    y: number,
+  ) => Promise<void>;
 };
 
 let nativeMirrorView: ComponentType<AppShareMirrorViewProps> | null | undefined;
@@ -786,6 +798,8 @@ function AppShareMirrorViewWithCommands(props: AppShareMirrorViewProps) {
       setZoom: (zoom, opts) => invokeView(innerRef, (view) => view.setZoom(zoom, opts)),
       zoomBy: (factor, opts) => invokeView(innerRef, (view) => view.zoomBy(factor, opts)),
       fill: (opts) => invokeView(innerRef, (view) => fillView(view, opts)),
+      trackpadEvent: (phase, time, surfaceWidth, x, y) =>
+        invokeView(innerRef, (view) => view.trackpadEvent(phase, time, surfaceWidth, x, y)),
     }),
     [ref],
   );
@@ -866,6 +880,8 @@ export function getAppShareMirrorViewCommands(
     setZoom: (zoom, opts) => call(() => view.setZoom(zoom, opts)),
     zoomBy: (factor, opts) => call(() => view.zoomBy(factor, opts)),
     fill: (opts) => call(() => fillView(view, opts)),
+    trackpadEvent: (phase, time, surfaceWidth, x, y) =>
+      call(() => view.trackpadEvent(phase, time, surfaceWidth, x, y)),
   };
 }
 
