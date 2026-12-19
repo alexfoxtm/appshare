@@ -89,7 +89,10 @@ const harness = vi.hoisted(() => ({
   nativeModule: null as unknown,
   /** Whether the reduce-motion ask waits for a settle; the pending promise is kept here. */
   holdMotionAsk: false,
-  pendingMotionAsk: null as { reject: (error: unknown) => void } | null,
+  pendingMotionAsk: null as {
+    resolve: (enabled: boolean) => void;
+    reject: (error: unknown) => void;
+  } | null,
   /** The section's reduceMotionChanged callback while it is mounted. */
   motionListeners: [] as Array<(enabled: boolean) => void>,
 }));
@@ -132,8 +135,8 @@ vi.mock("react-native", async () => {
       },
       isReduceMotionEnabled: () =>
         harness.holdMotionAsk
-          ? new Promise<boolean>((_resolve, reject) => {
-              harness.pendingMotionAsk = { reject };
+          ? new Promise<boolean>((resolve, reject) => {
+              harness.pendingMotionAsk = { resolve, reject };
             })
           : Promise.resolve(false),
       setAccessibilityFocus: harness.focus,
@@ -1475,6 +1478,23 @@ it("a reduceMotionChanged event still updates the section after a rejected motio
   // With reduce motion on, the row snaps back with no spring.
   harness.springs = 0;
   await swipeRow(-40);
+  expect(harness.springs).toBe(0);
+});
+
+it("a resolved motion ask turning reduce motion on snaps the row with no spring", async () => {
+  harness.rows = [studio];
+  harness.holdMotionAsk = true;
+  harness.translations = [];
+  using section = await setup({ layout: "list" });
+  await act(async () => {
+    harness.pendingMotionAsk!.resolve(true);
+    await Promise.resolve();
+  });
+  expect(section.text()).toContain("Saved Macs");
+  harness.springs = 0;
+  await swipeRow(-40);
+  // The resolved answer turns reduce motion on: the row opens without a spring.
+  expect(harness.translations.at(-1)).toBe(-80);
   expect(harness.springs).toBe(0);
 });
 
