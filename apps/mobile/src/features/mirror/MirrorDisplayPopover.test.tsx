@@ -5116,6 +5116,246 @@ duoOnly(
   },
 );
 
+const duoRailEdges = [
+  {
+    edge: "left",
+    insets: { top: 0, bottom: 34, left: 84, right: 0 },
+    guardLeft: "0px",
+    handleLeft: "8px",
+    handleRight: "",
+    symbol: "sidebar.left",
+  },
+  {
+    edge: "right",
+    insets: { top: 0, bottom: 34, left: 0, right: 84 },
+    guardLeft: "867px",
+    handleLeft: "",
+    handleRight: "8px",
+    symbol: "sidebar.right",
+  },
+] as const;
+
+duoOnly.each(duoRailEdges)(
+  "tucks the Duo $edge rail after 8 s with its matching tap guard and reveal handle",
+  async (rail) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    environment.screenReader = false;
+    const window = { width: 951, height: 669 };
+    try {
+      await using ui = await openPopover({
+        isPad: false,
+        openDisplay: false,
+        window,
+        insets: rail.insets,
+        metrics: {
+          ...window,
+          hasHinge: true,
+          horizontalSizeClass: "compact",
+          verticalBarEdge: rail.edge,
+          safeArea: rail.insets,
+          reservedRegions: [],
+        },
+      });
+      await showPicture(ui);
+      expect(ui.button("Open display options")).not.toBeNull();
+      await act(async () => vi.advanceTimersByTime(7_999));
+      expect(ui.button("Open display options")).not.toBeNull();
+      await act(async () => vi.advanceTimersByTime(1));
+      expect(ui.button("Open display options")).toBeNull();
+      expect(ui.button("More options")).toBeNull();
+      // The tap guard covers the rail's own column, whichever edge the
+      // system put the rail on.
+      const guard = ui.container.querySelector<HTMLElement>(
+        '[data-testid="mirror-rail-tap-guard"]',
+      );
+      expect(guard).not.toBeNull();
+      expect(guard!.style.left).toBe(rail.guardLeft);
+      expect(guard!.style.top).toBe("0px");
+      expect(guard!.style.width).toBe("84px");
+      await act(async () => guard!.click());
+      expect(ui.button("Open display options")).not.toBeNull();
+      expect(ui.container.querySelector('[data-testid="mirror-rail-tap-guard"]')).toBeNull();
+      // The reveal handle sits on the rail's edge with its matching glyph.
+      await act(async () => vi.advanceTimersByTime(8_000));
+      expect(ui.button("Open display options")).toBeNull();
+      const handle = ui.button("Show controls");
+      expect(handle).not.toBeNull();
+      expect(handle!.style.left).toBe(rail.handleLeft);
+      expect(handle!.style.right).toBe(rail.handleRight);
+      expect(handle!.style.top).toBe("8px");
+      expect(handle!.querySelector<HTMLElement>("[data-symbol]")?.dataset.symbol).toBe(rail.symbol);
+      await ui.press("Show controls");
+      expect(ui.button("Open display options")).not.toBeNull();
+      expect(ui.button("Show controls")).toBeNull();
+    } finally {
+      environment.screenReader = true;
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("places the reveal handle at the top bar's corner with a down chevron", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  try {
+    await using ui = await openPopover({
+      isPad: false,
+      openDisplay: false,
+      window: { width: 844, height: 390 },
+      insets: { top: 12, bottom: 21, left: 59, right: 59 },
+    });
+    await showPicture(ui);
+    await act(async () => vi.advanceTimersByTime(4_000));
+    expect(ui.button("Open display options")).toBeNull();
+    const handle = ui.button("Show controls");
+    expect(handle).not.toBeNull();
+    expect(handle!.style.left).toBe("67px");
+    expect(handle!.style.top).toBe("20px");
+    expect(handle!.querySelector<HTMLElement>("[data-symbol]")?.dataset.symbol).toBe(
+      "chevron.down",
+    );
+    expect(ui.container.querySelector('[data-testid="mirror-rail-tap-guard"]')).toBeNull();
+    await ui.press("Show controls");
+    expect(ui.button("Open display options")).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
+type OpenedMirror = Awaited<ReturnType<typeof openPopover>>;
+
+const duoRailHolds: ReadonlyArray<{
+  readonly name: string;
+  readonly screenReader: boolean;
+  readonly beforeOpen?: () => void;
+  readonly arrange?: (ui: OpenedMirror) => Promise<void>;
+  readonly release: ((ui: OpenedMirror) => Promise<void>) | null;
+}> = [
+  {
+    name: "the Display picker is open",
+    screenReader: false,
+    arrange: async (ui) => {
+      await ui.press("Open display options");
+      expect(ui.card()).not.toBeNull();
+    },
+    release: async (ui) => {
+      await ui.dismissPicker();
+    },
+  },
+  {
+    name: "the keyboard is visible",
+    screenReader: false,
+    beforeOpen: () => {
+      keyboard.visible = true;
+      keyboard.height = 300;
+    },
+    release: async (ui) => {
+      keyboard.visible = false;
+      keyboard.height = 0;
+      await ui.rerender();
+    },
+  },
+  {
+    name: "the screen reader is on",
+    screenReader: true,
+    release: null,
+  },
+  {
+    name: "the Disconnect confirmation is up",
+    screenReader: false,
+    arrange: async (ui) => {
+      await ui.press("Disconnect");
+      expect(captured.confirm).toHaveBeenCalled();
+    },
+    release: async () => {
+      await act(async () =>
+        (captured.confirm.mock.lastCall![0] as { onCancel: () => void }).onCancel(),
+      );
+    },
+  },
+];
+
+duoOnly.each(duoRailHolds)(
+  "holds the Duo rail while $name and starts a fresh 8 s wait after release",
+  async (hold) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    environment.screenReader = hold.screenReader;
+    hold.beforeOpen?.();
+    const window = { width: 951, height: 669 };
+    const insets = { top: 0, bottom: 34, left: 0, right: 84 };
+    try {
+      await using ui = await openPopover({
+        isPad: false,
+        openDisplay: false,
+        window,
+        insets,
+        metrics: {
+          ...window,
+          hasHinge: true,
+          horizontalSizeClass: "compact",
+          verticalBarEdge: "right",
+          safeArea: insets,
+          reservedRegions: [],
+        },
+      });
+      await showPicture(ui);
+      await hold.arrange?.(ui);
+      // A hold keeps the rail up well past the 8 s idle wait.
+      await act(async () => vi.advanceTimersByTime(20_000));
+      expect(ui.button("Open display options")).not.toBeNull();
+      expect(ui.button("More options")).not.toBeNull();
+      expect(ui.button("Show controls")).toBeNull();
+      if (hold.release === null) return;
+      await hold.release(ui);
+      // The release starts a full fresh wait, never the rest of a spent one.
+      await act(async () => vi.advanceTimersByTime(7_999));
+      expect(ui.button("Open display options")).not.toBeNull();
+      expect(ui.button("Show controls")).toBeNull();
+      await act(async () => vi.advanceTimersByTime(1));
+      expect(ui.button("Open display options")).toBeNull();
+      expect(ui.button("Show controls")).not.toBeNull();
+    } finally {
+      keyboard.visible = false;
+      keyboard.height = 0;
+      environment.screenReader = true;
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("keeps the controls on a fold page past the idle wait", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  try {
+    await using ui = await openPopover({
+      openDisplay: false,
+      window: { width: 673, height: 841 },
+      insets: { top: 32, bottom: 20, left: 0, right: 0 },
+      posture: {
+        orientation: "vertical",
+        bent: true,
+        rect: { x: 336, y: 0, width: 8, height: 841 },
+      },
+    });
+    await showPicture(ui);
+    expect(ui.button("Open display options")).not.toBeNull();
+    // A fold page is geometry, not a rail: even the shorter top-bar wait
+    // leaves its controls up so the crease is never handed to the picture.
+    await act(async () => vi.advanceTimersByTime(20_000));
+    expect(ui.button("Open display options")).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
 duoOnly("keeps the system bar from the first show, never a floating toolbar", async () => {
   const window = { width: 951, height: 669 };
   const insets = { top: 0, bottom: 34, left: 0, right: 84 };
