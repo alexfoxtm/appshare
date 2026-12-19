@@ -82,7 +82,7 @@ vi.mock("../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ scale: 1, smallIconSize: 16 }),
 }));
 
-import { TerminalAccessory } from "./TerminalAccessory";
+import { TerminalAccessory, type TerminalToolbarAction } from "./TerminalAccessory";
 import type { TerminalTheme } from "./terminalTheme";
 
 const paletteColor = "#ffffff";
@@ -321,24 +321,31 @@ test("keys other than the arrows never repeat", async () => {
   }
 });
 
-test("a latched modifier rides only the first repeat, never re-latched mid-hold", async () => {
+test("a hold keeps its latched modifier for every repeat and spends the latch once", async () => {
   vi.useFakeTimers();
-  const onPress = vi.fn();
+  // A stateful route: the latch starts armed, the first send spends it, and a
+  // hold's repeats carry the modifier captured when the hold started.
+  let latch: "ctrl" | "meta" | null = "ctrl";
+  const applied: Array<"ctrl" | "meta" | null> = [];
+  const onPress = vi.fn((action: TerminalToolbarAction) => {
+    if (action.kind !== "send") return;
+    applied.push(action.holdModifier !== undefined ? action.holdModifier : latch);
+    latch = null;
+  });
   const screen = setup();
   try {
     await screen.mount({ onPress, pendingModifier: "ctrl" });
     const left = screen.button("Arrow left key");
     await pressIn(left);
     await advance(400 + 83 * 2);
-    expect(onPress).toHaveBeenCalledTimes(3);
-    // The latch is one-shot: the route consumes it on the first send (see
-    // takeTerminalModifier), so the repeats are plain arrows and the
-    // accessory never re-arms the modifier on its own.
-    for (const [action] of onPress.mock.calls) {
-      expect(action).toMatchObject({ kind: "send", key: "left" });
-    }
+    // The whole hold stays Ctrl+arrow, not just its first repeat.
+    expect(applied).toEqual(["ctrl", "ctrl", "ctrl"]);
+    // The latch was spent exactly once: nothing later inherits it.
+    expect(latch).toBeNull();
     await release(left);
-    expect(onPress).toHaveBeenCalledTimes(3);
+    expect(applied).toHaveLength(3);
+    await act(async () => screen.button("Arrow right key").click());
+    expect(applied.at(-1)).toBeNull();
   } finally {
     await screen.dispose();
     vi.useRealTimers();

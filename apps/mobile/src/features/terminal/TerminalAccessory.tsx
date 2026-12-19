@@ -51,6 +51,8 @@ export type TerminalToolbarAction =
         | "dash";
       readonly label: string;
       readonly data: string;
+      /** A hold's repeat: the modifier the hold started with, kept for every repeat. */
+      readonly holdModifier?: PendingModifier | null;
     }
   | { readonly kind: "clear"; readonly key: "clear"; readonly label: string }
   | {
@@ -59,6 +61,14 @@ export type TerminalToolbarAction =
       readonly label: string;
       readonly modifier: PendingModifier;
     };
+
+/** A hold's repeat action: the send keeps the modifier captured at its start. */
+function heldRepeat(
+  action: TerminalToolbarAction,
+  modifier: PendingModifier | null,
+): TerminalToolbarAction {
+  return action.kind === "send" ? { ...action, holdModifier: modifier } : action;
+}
 
 export function useTerminalFontMenu(props: {
   readonly fontSize: number;
@@ -251,10 +261,14 @@ export function TerminalAccessory({
                     onPress(action);
                   }}
                   onPressIn={
-                    // A latched modifier is one-shot for a hold too: the route
-                    // consumes it on the first repeat, exactly as on one tap.
-                    // (The Mirror pins it because it applies modifiers itself.)
-                    repeatable ? () => hold.start(() => onPressRef.current(action)) : undefined
+                    // A hold pins the latch it started with: every repeat carries
+                    // it, while the route's one-shot latch is spent once.
+                    repeatable
+                      ? () => {
+                          const held = heldRepeat(action, pendingModifier);
+                          hold.start(() => onPressRef.current(held));
+                        }
+                      : undefined
                   }
                   onPressOut={repeatable ? hold.stop : undefined}
                   showChevron={false}
