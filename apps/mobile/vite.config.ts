@@ -59,6 +59,7 @@ const reactTests = [
   "src/features/settings/appshare-network/SettingsAppShareNetworkRouteScreen.railwidth.test.tsx",
   "src/features/settings/appearance/sections/ThemeAppearanceSection.test.tsx",
   "src/components/ui/Sheet.test.tsx",
+  "src/components/ui/useBarInset.test.tsx",
 ];
 
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;
