@@ -4951,16 +4951,9 @@ duoOnly(
       await ui.press("Show controls");
       expect(ui.button("More options")).not.toBeNull();
       expect(ui.button("Show controls")).toBeNull();
-      // A rail interaction restarts the wait: the More menu holds the rail for
-      // as long as it is open, and closing it gives another full 8 s.
+      // The system presents the More menu, so JS keeps its own 8 s wait: the
+      // rail tucks on time and the tap guard brings it back.
       await ui.press("More options");
-      expect(ui.menu()).not.toBeNull();
-      await act(async () => vi.advanceTimersByTime(20_000));
-      expect(ui.button("More options")).not.toBeNull();
-      await act(async () =>
-        ui.container.querySelector<HTMLElement>('[data-testid="mirror-menu-scrim"]')!.click(),
-      );
-      expect(ui.menu()).toBeNull();
       await act(async () => vi.advanceTimersByTime(7_999));
       expect(ui.button("More options")).not.toBeNull();
       await act(async () => vi.advanceTimersByTime(1));
