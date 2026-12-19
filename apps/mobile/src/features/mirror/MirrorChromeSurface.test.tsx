@@ -349,6 +349,9 @@ const roundSurface = isAndroid ? "bg-card" : `bg-[${MIRROR_CHROME_ROUND}]`;
 const helpSurface = isAndroid ? "bg-card" : `bg-[${MIRROR_CHROME_PANEL}]`;
 const keyRowSurface = isAndroid ? "bg-card" : `bg-[${MIRROR_CHROME_KEY_ROW}]`;
 const chromeBorder = isAndroid ? "border-border" : "border-white/[0.08]";
+const focusRing = isAndroid
+  ? "focus:border-2 focus:border-primary"
+  : "focus:border-2 focus:border-[#0A84FF]";
 const pillPress = isAndroid ? "active:bg-row-hover" : "active:bg-[#1F2024]";
 const avatarSurface = isAndroid ? "bg-card-alt" : "bg-[#282A2E]";
 const rowPress = isAndroid ? "active:bg-subtle-strong" : "active:bg-white/10";
@@ -436,6 +439,7 @@ test("the top bar pins one line of tonal round targets with the exact chrome tok
     expect(screen.cls(exit)).toContain("android:size-12");
     expect(screen.cls(exit)).toContain(destructiveFill);
     expect(screen.cls(exit)).toContain(destructivePress);
+    expect(screen.cls(exit)).toContain(focusRing);
     // Android's destructive surface is the Material error container (tonal,
     // never solid red); iOS keeps the rose overlay instead.
     if (isAndroid) expect(screen.cls(exit)).toContain("bg-danger");
@@ -475,6 +479,7 @@ test("the top bar pins one line of tonal round targets with the exact chrome tok
     const overflow = screen.button("More options");
     expect(screen.cls(overflow)).toContain("rounded-full");
     expect(screen.cls(overflow)).toContain(roundSurface);
+    expect(screen.cls(overflow)).toContain(focusRing);
     const overflowIcon = overflow.querySelector("[data-symbol]")!;
     expect(overflowIcon.getAttribute("data-size")).toBe(String(iconSize));
     expect(overflowIcon.getAttribute("data-tint")).toBe(bodyTint);
@@ -491,6 +496,7 @@ test("the top bar pins one line of tonal round targets with the exact chrome tok
       const pressed = screen.cls(screen.button(label));
       expect(pressed).toContain("active:rounded-2xl");
       expect(pressed).toContain("active:opacity-70");
+      expect(pressed).toContain(focusRing);
       expect(pressed).not.toContain("scale-");
     }
   } finally {
@@ -685,6 +691,42 @@ test("a disabled chrome button washes out with no press feedback", async () => {
     else expect(screen.cls(keyboard)).toContain(disabledWash);
     expect(screen.cls(keyboard)).not.toContain("active:");
     expect(keyboard.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(disabledTint);
+    expect(screen.cls(keyboard)).toContain(focusRing);
+
+    // The Display pill's disabled branch: iOS keeps the full pill and swaps its
+    // press tint for the wash, while the fixed body glyph tint stays readable.
+    await screen.mount(
+      <MirrorTopBar
+        {...actions}
+        displayDisabled
+        rect={{ x: 0, y: 28, width: 390, height: 56 }}
+        keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
+      />,
+    );
+    const display = screen.button("Open display options");
+    expect(display.getAttribute("aria-disabled")).toBe("true");
+    if (platform === "ios") {
+      expect(screen.cls(display)).not.toContain(pillPress);
+      expect(screen.cls(display)).not.toContain("active:");
+      expect(screen.cls(display)).toContain(disabledWash);
+      expect(
+        display.querySelector('[data-symbol="desktopcomputer"]')!.getAttribute("data-tint"),
+      ).toBe(bodyTint);
+      expect(display.querySelector('[data-symbol="chevron.down"]')!.getAttribute("data-tint")).toBe(
+        bodyTint,
+      );
+      expect(textNode(display, actions.displayName).getAttribute("data-class")).toContain(
+        titleText,
+      );
+    } else {
+      // Android draws the Display item as a RoundButton: no wash, muted glyph.
+      expect(screen.cls(display)).toContain(roundSurface);
+      expect(screen.cls(display)).not.toContain("opacity-[0.38]");
+      expect(screen.cls(display)).not.toContain("active:");
+      expect(
+        display.querySelector('[data-symbol="desktopcomputer"]')!.getAttribute("data-tint"),
+      ).toBe(disabledTint);
+    }
   } finally {
     await screen.dispose();
   }
@@ -859,6 +901,13 @@ test("the help popover is the compact anchored platter with five gesture rows", 
     expect(width).toBeLessThanOrEqual(272);
     expect(screen.cls(popover)).toContain("rounded-2xl");
     expect(screen.cls(popover)).toContain(helpSurface);
+    expect(screen.cls(popover)).toContain(chromeBorder);
+    // The explicit Close target uses the platter's row press tint, the shared
+    // 2 pt focus ring and the body glyph tint on its close icon.
+    const close = screen.button("Close help");
+    expect(screen.cls(close)).toContain(rowPress);
+    expect(screen.cls(close)).toContain(focusRing);
+    expect(close.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(bodyTint);
     expect(screen.container.textContent).toContain("Direct Touch gestures");
     // Fit is the supported reset the zoom switch offers; no double-tap
     // recognizer exists on the picture, so the sheet never promises one.
