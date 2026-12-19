@@ -215,12 +215,10 @@ export function duoRailCapsuleFloor(safeRight: number): number {
 }
 
 /**
- * The system status block - the Wi-Fi/status pill - in the owner's points. Its
- * height is the deepest of the top safe inset, the native bar's own top limit
- * and every active occlusion that meets the rail's band near the top; its
- * horizontal span is the reported pill when there is one, else the rail band.
- * One source for the rail's top offset and for the layout tests that hold the
- * rail clear of the pill: the rail never reconstructs the pill from a constant.
+ * The system status block - the Wi-Fi/status pill - in the owner's points:
+ * the deepest of the top safe inset, the native bar's top limit and every
+ * active occlusion meeting the rail's band, spanning the reported pill or the
+ * band. One source for the rail's top offset and its clearance tests.
  */
 export function duoStatusPillFrame(input: {
   readonly width: number;
@@ -746,5 +744,95 @@ export function resolveDuoRail(input: DuoRailInput): DuoRailLayout {
     footer,
     footerInScroll,
     fallback: resolved === null || !resolved.band,
+  };
+}
+
+/**
+ * The two native groups that share a Duo edge column: the screen's toolbar
+ * items and the home tab rail below them. The toolbar packs under the status
+ * pill - a trailing flexible spacer keeps it there - and the tab rail stays
+ * pinned above the safe floor, so the two never intersect.
+ */
+export interface DuoRailColumn {
+  /** The toolbar's targets, packed under the status pill. */
+  readonly toolbar: DuoRailRect;
+  /** The tab rail, pinned above the safe floor. */
+  readonly tabRail: DuoRailRect;
+  /** How many toolbar targets fit above the tab rail. */
+  readonly toolbarFit: number;
+  /** True when every requested toolbar target fits. */
+  readonly fits: boolean;
+}
+
+/**
+ * The edge column's two native groups in the owner's points. The toolbar
+ * packs under the status pill and grows down by whole targets at the
+ * system's pitch; the tab rail keeps the design column's gap and owns the
+ * foot above the safe floor.
+ */
+export function duoRailColumn(input: {
+  readonly owner: { readonly width: number; readonly height: number };
+  readonly safeArea: DuoRailInsets;
+  readonly rightBarInsets?: DuoRailInsets;
+  readonly reservedRegions?: ReadonlyArray<DuoRailRegion>;
+  readonly edge?: DuoRailEdge;
+  /** Toolbar targets requested above the tab rail. */
+  readonly toolbarCount: number;
+  /** Tab rail targets pinned at the foot. */
+  readonly tabCount: number;
+  readonly targetSize?: number;
+  /** Pitch between toolbar targets: the target plus the system's gap. */
+  readonly gap?: number;
+}): DuoRailColumn {
+  const ownerWidth = clampNonNegative(input.owner.width);
+  const ownerHeight = clampNonNegative(input.owner.height);
+  const safeArea = normalizeInsets(input.safeArea) ?? ZERO_INSETS;
+  const edge = input.edge ?? "right";
+  const target = clampNonNegative(input.targetSize ?? DUO_RAIL_BUTTON_SIZE);
+  const gap = clampNonNegative(input.gap ?? DUO_RAIL_GAP);
+  const toolbarCount = Math.max(0, Math.floor(input.toolbarCount));
+  const tabCount = Math.max(0, Math.floor(input.tabCount));
+  const width = Math.min(
+    ownerWidth,
+    duoRailWidth(edge === "left" ? safeArea.left : safeArea.right),
+  );
+  const x = edge === "left" ? 0 : ownerWidth - width;
+  // A group's span: whole targets and the gaps between them, never a sliver.
+  const span = (count: number, between: number) =>
+    count === 0 ? 0 : count * target + (count - 1) * between;
+  const leadingInset = edge === "left" ? safeArea.left : safeArea.right;
+  const top = Math.min(
+    ownerHeight,
+    // The status block's reported frame, or the first-hit floor under the
+    // capsule when its state is unknown - the same top the resolver uses.
+    Math.max(
+      duoStatusBottom({
+        width: ownerWidth,
+        height: ownerHeight,
+        safeArea,
+        rightBarInsets: input.rightBarInsets,
+        reservedRegions: input.reservedRegions,
+        edge,
+      }),
+      duoRailCapsuleFloor(leadingInset),
+    ) + gap,
+  );
+  // The tab rail is the design column's group: its own gap and one gap of
+  // padding around it.
+  const tabHeight = tabCount === 0 ? 0 : span(tabCount, DUO_RAIL_GAP) + DUO_RAIL_GAP * 2;
+  const tabRail: DuoRailRect = {
+    x,
+    y: Math.max(0, ownerHeight - safeArea.bottom - tabHeight),
+    width,
+    height: tabHeight,
+  };
+  const room = Math.max(0, tabRail.y - top);
+  const toolbarFit =
+    target <= 0 ? toolbarCount : Math.min(toolbarCount, Math.floor((room + gap) / (target + gap)));
+  return {
+    toolbar: { x, y: top, width, height: span(toolbarFit, gap) },
+    tabRail,
+    toolbarFit,
+    fits: toolbarFit >= toolbarCount,
   };
 }

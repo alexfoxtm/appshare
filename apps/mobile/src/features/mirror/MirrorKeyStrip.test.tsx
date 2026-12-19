@@ -141,6 +141,8 @@ vi.mock("../../components/ui/GlassSurface", () => ({
     className,
     fallbackClassName,
     style,
+    glassEffectStyle,
+    tintColor,
   }: {
     children: ReactNode;
     accessibilityRole?: string;
@@ -148,11 +150,15 @@ vi.mock("../../components/ui/GlassSurface", () => ({
     className?: string;
     fallbackClassName?: string;
     style?: React.CSSProperties;
+    glassEffectStyle?: string;
+    tintColor?: string | null;
   }) => (
     <div
       role={accessibilityRole}
       aria-label={accessibilityLabel}
       data-class={[fallbackClassName, className].filter(Boolean).join(" ")}
+      data-glass={glassEffectStyle}
+      data-tint={tintColor === null ? "none" : (tintColor ?? "theme")}
       style={style}
     >
       {children}
@@ -305,7 +311,7 @@ test("pins the hide action far-right outside the scroll content", async () => {
   }
 });
 
-test("draws at the given rect above the open IME", async () => {
+test("draws at the given rect above the open IME, on untinted native glass", async () => {
   const screen = setup();
   try {
     await screen.mount();
@@ -315,6 +321,11 @@ test("draws at the given rect above the open IME", async () => {
     expect(style?.width).toBe("712px");
     expect(style?.height).toBe("48px");
     expect(style?.position).toBe("absolute");
+    // The row's surface is the shared GlassSurface with the system's regular
+    // material and no app tint, so it reads as glass over the picture instead
+    // of a flat dark strip.
+    expect(screen.strip()?.getAttribute("data-glass")).toBe("regular");
+    expect(screen.strip()?.getAttribute("data-tint")).toBe("none");
   } finally {
     await screen.dispose();
   }
@@ -347,6 +358,7 @@ test("a narrow row keeps the toggle off the keys, pads the last key and fades th
     const stripWidth = 320;
     await screen.mount({
       rect: { x: 0, y: 700, width: stripWidth, height: 48 },
+      // Paste is the row's last key only when the screen offers a text path.
       onPasteText: () => {},
     });
     const scroll = screen.scroll()!;

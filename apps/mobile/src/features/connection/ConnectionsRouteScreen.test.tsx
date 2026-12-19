@@ -179,6 +179,25 @@ vi.mock("../../components/ui/Toolbar", () => ({
           onClick={props.onPress}
         />
       ),
+      Spacer: (props: { flexible?: boolean }) => (
+        <i data-spacer={props.flexible === true ? "flexible" : "fixed"} />
+      ),
+      Menu: ({
+        accessibilityLabel,
+        children,
+      }: {
+        accessibilityLabel?: string;
+        children?: ReactNode;
+      }) => (
+        <div data-rail-menu={accessibilityLabel} role="menu">
+          {children}
+        </div>
+      ),
+      MenuAction: ({ children, onPress }: { children?: ReactNode; onPress?: () => void }) => (
+        <button role="menuitem" onClick={onPress}>
+          {children}
+        </button>
+      ),
     },
   ),
 }));
@@ -444,10 +463,20 @@ test("on the Duo the system bar and the system tab bar own every control", async
     // The title and the items are the system navigation bar's; nothing draws its own header.
     expect(env.screenOptions).toMatchObject({ headerShown: true, title: "Devices" });
     expect(ui.container.querySelector('[role="header"]')).toBeNull();
-    const items = [...ui.container.querySelectorAll('[data-testid="system-bar"] button')].map(
-      (button) => button.getAttribute("aria-label"),
+    const bar = ui.container.querySelector<HTMLElement>('[data-testid="system-bar"]')!;
+    // Three primary actions, then the flexible spacer that keeps them packed
+    // above the tab rail.
+    const items = [...bar.querySelectorAll("button[aria-label]")].map((button) =>
+      button.getAttribute("aria-label"),
     );
-    expect(items).toEqual(["Search", "Add Mac", "Show list view", "AppShare Network", "Settings"]);
+    expect(items).toEqual(["Search", "Add Mac", "Show list view"]);
+    expect([...bar.children].at(-1)?.getAttribute("data-spacer")).toBe("flexible");
+    // The rest are rows of one native menu, never more buttons in the column.
+    const menu = bar.querySelector<HTMLElement>('[data-rail-menu="More options"]')!;
+    expect([...menu.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+      "AppShare Network",
+      "Settings",
+    ]);
     // The tabs are the system tab bar with the list inside it, never the custom bar.
     expect(ui.container.querySelector('[data-system-tabs="devices"] main')).not.toBeNull();
     expect(ui.container.querySelector("[data-tabbar]")).toBeNull();

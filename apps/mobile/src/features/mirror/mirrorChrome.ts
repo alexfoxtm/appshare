@@ -544,13 +544,20 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     // Fitting the picture into the keyboard-reduced slot is what squeezed a
     // 16:9 stream to ~75% width with black side bands.
     const pictureBottom = Math.min(h - bottom, hingeTop ?? Number.POSITIVE_INFINITY);
-    // The key row spans the keyboard's width. The rail floats over its end, so
-    // the row's content keeps a trailing pad the width of the rail instead of
-    // stopping short of it.
+    // The key row shares the edge column with the floating rail: it spans the
+    // keyboard's width only up to the rail's band, so the rail's controls never
+    // sit on its end (the leading edge in book posture, the trailing in flat).
+    const keyRowLeft = verticalBarEdge === "left" ? left : 0;
+    const keyRowRight = verticalBarEdge === "left" ? w : right;
     if (keyboard > 0) {
       const stripY = h - Math.max(keyboard, bottom) - keyStripHeight;
       if (stripY >= top) {
-        keysStrip = { x: 0, y: stripY, width: w, height: keyStripHeight };
+        keysStrip = {
+          x: keyRowLeft,
+          y: stripY,
+          width: Math.max(0, keyRowRight - keyRowLeft),
+          height: keyStripHeight,
+        };
       }
     } else if (input.keysOpen === true) {
       const stripY = h - Math.max(bottom, 8) - keyStripHeight;
@@ -1233,10 +1240,9 @@ export type MirrorKeyRowClearance = {
 };
 
 /**
- * The key row's content clearance around the floating rail. The rail's side is
- * the one it actually draws on - the trailing edge in flat posture, the leading
- * edge in book - so the first (or last) key can always be scrolled out from
- * under it. The row itself stays as wide as the keyboard.
+ * The key row's content clearance around a floating rail the row still runs
+ * under (a relocated panel on the fallback edge), so its first or last key can
+ * scroll out. On the Duo's vertical bar the row ends at the rail: zero.
  */
 export function mirrorKeyRowClearance(input: {
   readonly strip: MirrorRect | null;

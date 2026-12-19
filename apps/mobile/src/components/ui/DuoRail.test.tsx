@@ -71,11 +71,15 @@ vi.mock("./Toolbar", () => {
   const Root = (props: { readonly placement?: string; readonly children?: ReactNode }) => (
     <div data-toolbar={props.placement}>{props.children}</div>
   );
+  const Spacer = (props: { readonly flexible?: boolean; readonly width?: number }) => (
+    <div data-spacer={props.flexible === true ? "flexible" : String(props.width ?? 0)} />
+  );
   return {
     Toolbar: Object.assign(Root, {
       Button,
       Menu: Object.assign(Menu, { Action: MenuAction }),
       MenuAction,
+      Spacer,
     }),
   };
 });
@@ -254,5 +258,36 @@ test("selected actions carry their prominent style and tint through", async () =
     expect(button.dataset.tint).toBe("#0A84FF");
   } finally {
     await view.dispose();
+  }
+});
+
+test("a rail above the tab rail packs its items and yields the foot to the tabs", async () => {
+  const actions = [
+    { icon: "magnifyingglass", label: "Search", onPress: () => {}, visibilityPriority: "high" },
+    { icon: "plus", label: "Add Mac", onPress: () => {}, visibilityPriority: "high" },
+    { icon: "square.grid.2x2", label: "Show list view", onPress: () => {} },
+    { icon: "point.3.connected.trianglepath.dotted", label: "AppShare Network", onPress: () => {} },
+    { icon: "person.crop.circle", label: "Settings", onPress: () => {} },
+  ] as const;
+  for (const reserve of [false, true]) {
+    const view = await render(<DuoRail actions={[...actions]} reserveTrailingSpace={reserve} />);
+    try {
+      const toolbar = view.container.querySelector<HTMLElement>("[data-toolbar]")!;
+      const children = [...toolbar.children] as HTMLElement[];
+      // Every action keeps its native slot and order.
+      expect(
+        [...toolbar.querySelectorAll("button")].map((button) => button.getAttribute("aria-label")),
+      ).toEqual(actions.map((action) => action.label));
+      if (reserve) {
+        // A flexible spacer closes the group: UIKit packs the items under the
+        // status area instead of spreading them into the tab rail.
+        expect(children.at(-1)?.getAttribute("data-spacer")).toBe("flexible");
+        expect(children.filter((child) => child.dataset.spacer !== undefined)).toHaveLength(1);
+      } else {
+        expect(toolbar.querySelector("[data-spacer]")).toBeNull();
+      }
+    } finally {
+      await view.dispose();
+    }
   }
 });

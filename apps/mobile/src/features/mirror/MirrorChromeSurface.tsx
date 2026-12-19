@@ -58,8 +58,6 @@ const android = Platform.OS === "android";
 
 /** The tonal circle both grammars rest on: `#222326` on iOS, surfaceContainer on Android. */
 const CHROME_BAR = android ? "bg-card" : "bg-[#222326]";
-/** The anchored menu and help platters. */
-const CHROME_MENU = android ? "bg-card" : "bg-[#1C1C1E]";
 const CHROME_HELP = android ? "bg-card" : "bg-[#1C1D20]";
 /** The key accessory strip behind the command keys. */
 const CHROME_KEY_ROW = android ? "bg-card" : "bg-[#141517]";
@@ -84,9 +82,6 @@ const CHROME_FOCUS = `focus:border-2 ${android ? "focus:border-primary" : "focus
 const DESTRUCTIVE_ICON_TINT = android ? "accent-danger-foreground" : "accent-[#FF6961]";
 /** The destructive target's tonal fill; Android uses the error container itself. */
 const DESTRUCTIVE_FILL = android ? "bg-danger" : "bg-[#FF6961]/[0.16] active:bg-[#FF6961]/[0.28]";
-/** The selected menu row's tonal fill and the lifted action's fill. */
-const SELECTED_ROW_FILL = android ? "bg-secondary" : "bg-[#232B3D]";
-const FILLED_ROW_FILL = android ? "bg-card-alt" : "bg-[#2C2C2E]";
 
 /**
  * A decorative chrome glyph: never its own TalkBack stop. The owning
@@ -113,9 +108,6 @@ const DISABLED_ICON_TINT = android ? "accent-foreground-muted" : "accent-[#8E8E9
  */
 const DISABLED_WASH = android ? "" : "opacity-[0.38]";
 const DISABLED_TEXT = android ? "text-foreground-muted" : "";
-/** A checked row's own pair on its tonal fill, matching the segmented control. */
-const SELECTED_ROW_TEXT = android ? "text-secondary-foreground" : CHROME_TITLE_TEXT;
-const SELECTED_ROW_TINT = android ? "accent-secondary-foreground" : CHROME_TITLE_TINT;
 
 /** Neon spec §3.1: bar edge inset — 12 dp Android, 16 pt iPad. */
 const BAR_INSET = Platform.OS === "ios" ? "px-4" : "px-3";
@@ -799,6 +791,9 @@ export function MirrorKeyStrip(props: {
       accessibilityLabel={gt`Key row`}
       chrome="none"
       glassEffectStyle="regular"
+      // The system's own material, untinted: the rail beside it is native
+      // glass too, so the row reads as glass over the picture, not a dark bar.
+      tintColor={null}
       fallbackClassName={CHROME_KEY_ROW}
       style={{
         position: "absolute",
