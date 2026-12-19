@@ -71,7 +71,9 @@ vi.mock("expo", () => ({
 vi.mock("react-native", () => ({
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  TextInput: () => null,
+  TextInput: (props: { accessibilityLabel?: string; placeholder?: string }) => (
+    <input aria-label={props.accessibilityLabel} placeholder={props.placeholder} />
+  ),
   Pressable: ({
     children,
     accessibilityLabel,
@@ -283,4 +285,18 @@ it("names the fallback's Ctrl-C control as a button and dims it when it cannot s
     '[role="button"][aria-label="Interrupt"]',
   );
   expect(stoppedInterrupt?.getAttribute("aria-disabled")).toBe("true");
+});
+
+it("names the fallback terminal input and keeps its placeholder", async () => {
+  vi.resetModules();
+  const { TerminalSurface: FallbackTerminalSurface } = await import("./NativeTerminalSurface");
+  await using harness = setup(null, { nativeView: false });
+  await harness.render(
+    EMPTY_TERMINAL_BUFFER_STATE,
+    "environment:thread:term-1",
+    {},
+    FallbackTerminalSurface,
+  );
+  const field = harness.container.querySelector('input[aria-label="Terminal input"]');
+  expect(field?.getAttribute("placeholder")).toBe("type and press return");
 });

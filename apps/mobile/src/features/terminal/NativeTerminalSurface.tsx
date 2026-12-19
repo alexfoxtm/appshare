@@ -172,6 +172,7 @@ const FallbackTerminalSurface = memo(function FallbackTerminalSurface({
           autoCorrect={false}
           blurOnSubmit={false}
           editable={props.isRunning && !props.readOnly}
+          accessibilityLabel={gt`Terminal input`}
           placeholder={gt`type and press return`}
           placeholderTextColor={theme.mutedForeground}
           returnKeyType="send"
