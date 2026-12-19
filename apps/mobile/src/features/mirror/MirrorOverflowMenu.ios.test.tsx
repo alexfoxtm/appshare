@@ -16,6 +16,7 @@ const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
 // platter pairs on iOS.
 const pickedFill = isAndroid ? "bg-secondary" : "bg-white/[0.16]";
 const pickedLabel = isAndroid ? "text-secondary-foreground" : "text-white";
+const offLabel = isAndroid ? "text-foreground" : "text-[#BFC1C7]";
 const bodyText = isAndroid ? "text-foreground-muted" : "text-[#BFC1C7]";
 const bodyTint = isAndroid ? "accent-foreground-muted" : "accent-[#BFC1C7]";
 const titleText = isAndroid ? "text-foreground" : "text-[#F5F5F5]";
@@ -353,7 +354,7 @@ it("switches Input and Frame rate in one tap and ignores a tap on the current pi
       [...ui.choice("Frame rate")!.segment("Auto").querySelectorAll("span")]
         .find((span) => span.textContent === "Auto")!
         .getAttribute("data-class"),
-    ).toContain(bodyText);
+    ).toContain(offLabel);
     await act(async () => ui.choice("Input")!.segment("Direct Touch").click());
     expect(onInput).toHaveBeenCalledExactlyOnceWith("directTouch");
     await act(async () => ui.choice("Frame rate")!.segment("60 fps").click());

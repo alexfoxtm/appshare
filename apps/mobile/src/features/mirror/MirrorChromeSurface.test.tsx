@@ -351,6 +351,7 @@ const selectedRowTint = isAndroid ? "accent-secondary-foreground" : titleTint;
 const rowPress = isAndroid ? "active:bg-subtle-strong" : "active:bg-white/10";
 const choiceFill = isAndroid ? "bg-secondary" : "bg-white/[0.16]";
 const choiceLabel = isAndroid ? "text-secondary-foreground" : "text-white";
+const choiceOffLabel = isAndroid ? "text-foreground" : bodyText;
 const disabledWash = isAndroid ? "" : "opacity-[0.38]";
 
 /** The text node under a class-bearing AppText mock, by its full copy. */
@@ -1161,7 +1162,7 @@ test("menu rows read title and value, hint at submenus, and keep text uncapped",
     const unpicked = segments.find((segment) => segment.getAttribute("aria-checked") === "false")!;
     expect(screen.cls(picked)).toContain(choiceFill);
     expect(textNode(picked, "Auto").getAttribute("data-class")).toContain(choiceLabel);
-    expect(textNode(unpicked, "60 fps").getAttribute("data-class")).toContain(bodyText);
+    expect(textNode(unpicked, "60 fps").getAttribute("data-class")).toContain(choiceOffLabel);
     expect(textNode(screen.container, "Frame rate").getAttribute("data-class")).toContain(
       titleText,
     );
@@ -1217,6 +1218,16 @@ test("a disabled choice dims the control but keeps its reason readable", async (
     } else {
       expect(effectiveOpacity(textNode(screen.container, "Frame rate"))).toBeCloseTo(0.38);
     }
+    // An unavailable control never paints its selected segment as active.
+    if (isAndroid) {
+      const picked = [...group.querySelectorAll('button[role="radio"]')].find(
+        (segment) => segment.getAttribute("aria-checked") === "true",
+      )!;
+      expect(screen.cls(picked)).not.toContain("bg-secondary");
+      expect(textNode(picked, "Auto").getAttribute("data-class")).toContain(
+        "text-foreground-muted",
+      );
+    }
     for (const segment of group.querySelectorAll('button[role="radio"]')) {
       expect((segment as HTMLButtonElement).disabled).toBe(true);
       expect(segment.getAttribute("aria-disabled")).toBe("true");
@@ -1228,7 +1239,7 @@ test("a disabled choice dims the control but keeps its reason readable", async (
   }
 });
 
-test("a single disabled choice keeps its own wash while the row stays active", async () => {
+test("a single disabled choice keeps its own dimmed label while the row stays active", async () => {
   const screen = setup();
   try {
     await screen.mount(
@@ -1259,6 +1270,15 @@ test("a single disabled choice keeps its own wash while the row stays active", a
       expect(effectiveOpacity(segment("Fill screen"))).toBeCloseTo(0.38);
     }
     expect(screen.cls(segment("Fit screen"))).not.toContain("opacity-[0.38]");
+    if (isAndroid) {
+      // A disabled segment is visibly dimmer than an enabled unselected one.
+      expect(textNode(segment("Fill screen"), "Fill screen").getAttribute("data-class")).toContain(
+        "text-foreground-muted",
+      );
+      expect(textNode(segment("Fit screen"), "Fit screen").getAttribute("data-class")).toContain(
+        "text-secondary-foreground",
+      );
+    }
   } finally {
     await screen.dispose();
   }

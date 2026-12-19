@@ -14,7 +14,9 @@ const TRACK = android ? "bg-subtle" : "bg-white/[0.06]";
 const SELECTED = android ? "bg-secondary" : "bg-white/[0.16]";
 const SEGMENT_PRESS = android ? "active:bg-subtle-strong" : "active:bg-white/10";
 const LABEL_ON = android ? "text-secondary-foreground" : "text-white";
-const LABEL_OFF = android ? "text-foreground-muted" : "text-[#BFC1C7]";
+/** An enabled unselected segment reads at full foreground; disabled drops to muted. */
+const LABEL_OFF = android ? "text-foreground" : "text-[#BFC1C7]";
+const LABEL_DISABLED = android ? "text-foreground-muted" : "text-[#BFC1C7]";
 /** See MirrorChromeSurface: the 0.38 wash cannot hold 3:1, so Android uses the muted label. */
 const DISABLED_WASH = android ? "" : "opacity-[0.38]";
 
@@ -56,14 +58,17 @@ export function MirrorSegmentedControl(
                   : columns === 2
                     ? "basis-[45%] grow"
                     : "basis-[30%] grow",
-              on ? SELECTED : off ? "" : SEGMENT_PRESS,
+              // A disabled segment is never painted as the selected one: an
+              // unavailable Input row must not still look active.
+              on && !off ? SELECTED : off ? "" : SEGMENT_PRESS,
               off && props.disabled !== true ? DISABLED_WASH : "",
             ].join(" ")}
           >
             <AppText
-              className={["text-center text-[13px] font-t3-medium", on ? LABEL_ON : LABEL_OFF].join(
-                " ",
-              )}
+              className={[
+                "text-center text-[13px] font-t3-medium",
+                off ? LABEL_DISABLED : on ? LABEL_ON : LABEL_OFF,
+              ].join(" ")}
             >
               {label}
             </AppText>
