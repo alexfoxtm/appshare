@@ -13,6 +13,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 import type { HostSettings } from "../../../modules/appshare-mirror/src/index.ts";
 import type { DuoRailMenuAction } from "../../components/ui/DuoRail";
+import { FormattingLocaleContext } from "../../i18n/formattingLocale";
 
 const menuCapture = vi.hoisted(() => ({
   props: null as null | {
@@ -93,13 +94,20 @@ function setup() {
   const renderNode = async (node: ReactNode) => {
     await act(async () => root.render(node));
   };
-  const render = async (props: MirrorMenuProps) => {
+  const render = async (props: MirrorMenuProps, locale?: string) => {
     let captured: DuoRailMenuAction[] = [];
     function Probe() {
       captured = useMirrorMenuActions(props);
       return null;
     }
-    await renderNode(<Probe />);
+    const probe = <Probe />;
+    await renderNode(
+      locale === undefined ? (
+        probe
+      ) : (
+        <FormattingLocaleContext value={locale}>{probe}</FormattingLocaleContext>
+      ),
+    );
     return {
       actions: captured,
       find(key: string): DuoRailMenuAction | undefined {
@@ -456,6 +464,88 @@ it("keeps Fit, Fill, Match and Reset in Scaling, with the crop sentence", async 
     expect(onSelect).toHaveBeenCalledExactlyOnceWith("fit");
     expect(onMatch).toHaveBeenCalledOnce();
     expect(onReset).toHaveBeenCalledOnce();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+const zoomNotes: ReadonlyArray<{
+  readonly name: string;
+  readonly scaling: Partial<MirrorMenuProps["scaling"]>;
+  readonly description: string | undefined;
+  readonly note?: string;
+}> = [
+  {
+    name: "a settled zoom above fit",
+    scaling: { mode: "fit", scale: 1.5, enabled: true },
+    description: "1.5×",
+    note: "1.5×",
+  },
+  {
+    name: "the 1.05 threshold is included",
+    scaling: { mode: "fit", scale: 1.05, enabled: true },
+    description: "1.05×",
+    note: "1.05×",
+  },
+  {
+    name: "a zoom below 1.05 reads as fit",
+    scaling: { mode: "fit", scale: 1.04, enabled: true },
+    description: undefined,
+  },
+  {
+    name: "fit at 1 reads no level",
+    scaling: { mode: "fit", scale: 1, enabled: true },
+    description: undefined,
+  },
+  {
+    name: "fill without a crop shows the level",
+    scaling: { mode: "fill", scale: 1.25, enabled: true },
+    description: "1.25×",
+    note: "1.25×",
+  },
+  {
+    name: "a disabled zoom reads unavailable, even over a crop sentence",
+    scaling: {
+      mode: "fill",
+      scale: 1.5,
+      enabled: false,
+      crop: { scale: 1.5, edges: ["left"], dragPans: false },
+    },
+    description: "Unavailable",
+    note: "Unavailable",
+  },
+];
+
+it.each(zoomNotes)(
+  "$name: the Scaling row and its note read the zoom level",
+  async ({ scaling, description, note }) => {
+    const ui = setup();
+    try {
+      const menu = await ui.render(fullProps({ scaling: { ...fullProps().scaling, ...scaling } }));
+      const row = menu.find("scaling")!;
+      expect(row.description).toBe(description);
+      const noteRow = row.actions!.find((item) => item.key === "scaling:note");
+      if (note === undefined) {
+        expect(noteRow).toBeUndefined();
+      } else {
+        expect(noteRow?.label).toBe(note);
+        expect(noteRow?.disabled).toBe(true);
+      }
+    } finally {
+      await ui.dispose();
+    }
+  },
+);
+
+it("formats the zoom note in the formatting locale", async () => {
+  const ui = setup();
+  try {
+    const menu = await ui.render(
+      fullProps({ scaling: { ...fullProps().scaling, scale: 1.5 } }),
+      "de-DE",
+    );
+    expect(menu.find("scaling")?.description).toBe("1,5×");
+    expect(menu.find("scaling:note")?.label).toBe("1,5×");
   } finally {
     await ui.dispose();
   }

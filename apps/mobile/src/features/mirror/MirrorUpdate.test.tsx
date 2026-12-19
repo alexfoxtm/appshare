@@ -438,3 +438,238 @@ test("switching control text remounts the notice as a fresh banner before its ne
     vi.useRealTimers();
   }
 });
+
+// Layout pins for the legacy notice band (#334): inset, compact threshold,
+// line budget, clamps and padding. The notice owns the whole band; no zoom
+// badge reserves a corner of it.
+
+const LAYOUT_PICTURE = { x: 10, y: 100, width: 400, height: 500 } as const;
+const LAYOUT_PADDING = { top: 0, right: 0, bottom: 0, left: 0 } as const;
+const LAYOUT_UPDATE = { text: "Working", slow: false, kind: "action" as const };
+
+function setupLayout() {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  return {
+    async render(props: Parameters<typeof MirrorUpdate>[0]) {
+      await act(async () => root.render(<MirrorUpdate {...props} />));
+      const outer = container.querySelector<HTMLElement>("[data-testid]")!;
+      const inner = outer.firstElementChild as HTMLElement;
+      const text = container.querySelector<HTMLElement>("span")!;
+      return { outer, inner, text };
+    },
+    async dispose() {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+const layoutCases: ReadonlyArray<{
+  readonly name: string;
+  readonly picture?: typeof LAYOUT_PICTURE;
+  readonly padding?: Partial<typeof LAYOUT_PADDING>;
+  readonly bottom?: number;
+  readonly fontScale?: number;
+  readonly hidden?: boolean;
+  readonly update?: Update;
+  readonly testId: "mirror-notice" | "mirror-slow-link";
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+  readonly opacity: number;
+  readonly compact: boolean;
+  readonly lines: number;
+  readonly adjusts: boolean;
+}> = [
+  {
+    name: "a roomy band keeps the 12 pt inset and clamps its copy at four lines",
+    testId: "mirror-notice",
+    left: 22,
+    top: 112,
+    width: 376,
+    height: 476,
+    opacity: 1,
+    compact: false,
+    lines: 4,
+    adjusts: false,
+  },
+  {
+    name: "an exact 64 pt band keeps the inset",
+    picture: { ...LAYOUT_PICTURE, height: 64 },
+    testId: "mirror-notice",
+    left: 22,
+    top: 112,
+    width: 376,
+    height: 40,
+    opacity: 1,
+    compact: false,
+    lines: 1,
+    adjusts: false,
+  },
+  {
+    name: "a 63 pt band drops the inset",
+    picture: { ...LAYOUT_PICTURE, height: 63 },
+    testId: "mirror-notice",
+    left: 22,
+    top: 100,
+    width: 376,
+    height: 63,
+    opacity: 1,
+    compact: false,
+    lines: 2,
+    adjusts: false,
+  },
+  {
+    name: "a compact band drops its vertical padding and keeps one line",
+    picture: { ...LAYOUT_PICTURE, height: 30 },
+    testId: "mirror-notice",
+    left: 22,
+    top: 100,
+    width: 376,
+    height: 30,
+    opacity: 1,
+    compact: true,
+    lines: 1,
+    adjusts: false,
+  },
+  {
+    name: "a band shorter than one line shrinks its text to fit",
+    picture: { ...LAYOUT_PICTURE, height: 20 },
+    testId: "mirror-notice",
+    left: 22,
+    top: 100,
+    width: 376,
+    height: 20,
+    opacity: 1,
+    compact: true,
+    lines: 1,
+    adjusts: true,
+  },
+  {
+    name: "a larger font scale makes the band compact sooner",
+    picture: { ...LAYOUT_PICTURE, height: 50 },
+    fontScale: 2,
+    testId: "mirror-notice",
+    left: 22,
+    top: 100,
+    width: 376,
+    height: 50,
+    opacity: 1,
+    compact: true,
+    lines: 1,
+    adjusts: false,
+  },
+  {
+    name: "clamps the bottom to the stage height",
+    bottom: 250,
+    testId: "mirror-notice",
+    left: 22,
+    top: 112,
+    width: 376,
+    height: 126,
+    opacity: 1,
+    compact: false,
+    lines: 4,
+    adjusts: false,
+  },
+  {
+    name: "clamps the bottom to the panel padding",
+    padding: { bottom: 450 },
+    testId: "mirror-notice",
+    left: 22,
+    top: 100,
+    width: 376,
+    height: 50,
+    opacity: 1,
+    compact: false,
+    lines: 1,
+    adjusts: false,
+  },
+  {
+    name: "applies top and side padding",
+    padding: { top: 30, left: 5, right: 5 },
+    testId: "mirror-notice",
+    left: 27,
+    top: 142,
+    width: 366,
+    height: 446,
+    opacity: 1,
+    compact: false,
+    lines: 4,
+    adjusts: false,
+  },
+  {
+    name: "clamps a narrow band's width at zero",
+    picture: { ...LAYOUT_PICTURE, width: 20 },
+    testId: "mirror-notice",
+    left: 22,
+    top: 112,
+    width: 0,
+    height: 476,
+    opacity: 1,
+    compact: false,
+    lines: 4,
+    adjusts: false,
+  },
+  {
+    name: "hides without unmounting the notice",
+    hidden: true,
+    testId: "mirror-notice",
+    left: 22,
+    top: 112,
+    width: 376,
+    height: 476,
+    opacity: 0,
+    compact: false,
+    lines: 4,
+    adjusts: false,
+  },
+  {
+    name: "marks the slow-link notice",
+    update: { text: "Slow connection. The picture may lag.", slow: true, kind: "slow" },
+    testId: "mirror-slow-link",
+    left: 22,
+    top: 112,
+    width: 376,
+    height: 476,
+    opacity: 1,
+    compact: false,
+    lines: 4,
+    adjusts: false,
+  },
+];
+
+test.each(layoutCases)("legacy notice layout: $name", async (row) => {
+  const ui = setupLayout();
+  try {
+    const update = row.update ?? LAYOUT_UPDATE;
+    const { outer, inner, text } = await ui.render({
+      update,
+      hidden: row.hidden ?? false,
+      picture: row.picture ?? LAYOUT_PICTURE,
+      padding: { ...LAYOUT_PADDING, ...row.padding },
+      bottom: row.bottom ?? 700,
+      fontScale: row.fontScale ?? 1,
+    });
+    expect(outer.getAttribute("data-testid")).toBe(row.testId);
+    expect(outer.dataset.pointerEvents).toBe("none");
+    expect(Number.parseFloat(outer.style.left)).toBe(row.left);
+    expect(Number.parseFloat(outer.style.top)).toBe(row.top);
+    expect(Number.parseFloat(outer.style.width)).toBe(row.width);
+    expect(Number.parseFloat(outer.style.height)).toBe(row.height);
+    expect(Number.parseFloat(outer.style.opacity)).toBe(row.opacity);
+    expect(outer.getAttribute("aria-hidden")).toBe(row.hidden === true ? "true" : null);
+    expect(outer.dataset.important).toBe(row.hidden === true ? "no-hide-descendants" : "auto");
+    expect(inner.dataset.class).toContain(row.compact ? "py-0" : "py-2");
+    expect(text.textContent).toBe(update.text);
+    expect(Number(text.getAttribute("data-number-of-lines"))).toBe(row.lines);
+    expect(text.getAttribute("data-adjusts-font-size-to-fit") === "true").toBe(row.adjusts);
+  } finally {
+    await ui.dispose();
+  }
+});
