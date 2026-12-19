@@ -534,10 +534,7 @@ function sentenceFor(
     case "sending": {
       if (!sending) return { sentence: m(msg`Sending…`), detail: null };
       const index = items.findIndex((item) => item.id === sending.id) + 1;
-      const percent =
-        sending.bytes !== null && sending.bytes > 0
-          ? Math.min(100, Math.max(0, Math.round((sending.sentBytes / sending.bytes) * 100)))
-          : null;
+      const percent = sentPercent(sending.sentBytes, sending.bytes);
       return {
         sentence:
           percent === null
@@ -685,8 +682,19 @@ function sizeLabel(bytes: number): string {
     return m(msg`${{ size: kb }} KB`);
   }
   const mb = bytes / 1_000_000;
-  const size = mb >= 10 ? Math.round(mb) : Math.round(mb * 10) / 10;
-  return m(msg`${{ size }} MB`);
+  const shownMb = mb >= 10 ? Math.round(mb) : Math.round(mb * 10) / 10;
+  if (shownMb < 1_000) {
+    return m(msg`${{ size: shownMb }} MB`);
+  }
+  const gb = bytes / 1_000_000_000;
+  const size = gb >= 10 ? Math.round(gb) : Math.round(gb * 10) / 10;
+  return m(msg`${{ size }} GB`);
+}
+
+/** Whole percent sent, rounded down: 100 shows only once every byte is acknowledged. */
+export function sentPercent(sentBytes: number, bytes: number | null): number | null {
+  if (bytes === null || bytes <= 0) return null;
+  return Math.min(100, Math.max(0, Math.floor((sentBytes / bytes) * 100)));
 }
 
 function timeLeftLabel(model: SendFilesModel, nowMs: number): string | null {
