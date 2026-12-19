@@ -8,7 +8,7 @@
 import { createElement, useImperativeHandle, useMemo, useRef } from "react";
 import type { ComponentType, Ref, RefObject } from "react";
 import type { NativeSyntheticEvent, ViewProps } from "react-native";
-import { Platform, requireNativeView, requireOptionalNativeModule } from "expo";
+import { requireNativeView, requireOptionalNativeModule } from "expo";
 
 import type {
   ConnectionState,
@@ -284,7 +284,8 @@ export type AppShareMirrorModule = {
   getSlowLink?: () => Promise<boolean>;
   /**
    * Whether this device can freeze the picture for text selection: iOS with
-   * VisionKit's analyzer. Absent on other platforms and older native builds.
+   * VisionKit's analyzer, or Android with ML Kit's recognizer. Absent on
+   * older native builds.
    */
   isTextSelectionSupported?: () => boolean;
   /**
@@ -673,15 +674,14 @@ export function isMirrorTextSenderAvailable(): boolean {
 }
 
 /**
- * Whether Select text can be offered: iOS, with the native still and
- * VisionKit's analyzer both present. False on Android and older native
- * builds, so the menu row is not drawn at all.
+ * Whether Select text can be offered: the native still and its text
+ * recognizer are both present (VisionKit on iOS, ML Kit on Android). Older
+ * native builds lack the methods, so the menu row is not drawn at all.
  */
 export function isMirrorTextSelectionAvailable(): boolean {
   try {
     const native = optionalNativeModule();
     return (
-      Platform.OS === "ios" &&
       typeof native?.beginTextSelection === "function" &&
       native.isTextSelectionSupported?.() === true
     );

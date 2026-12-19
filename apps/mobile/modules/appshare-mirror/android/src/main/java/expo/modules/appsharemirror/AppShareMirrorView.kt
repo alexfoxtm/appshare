@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
@@ -27,6 +28,7 @@ import android.view.MotionEvent
 import android.view.PointerIcon
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -57,6 +59,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private val onTakeControl by EventDispatcher()
   private val onDropFiles by EventDispatcher()
   private val onNotice by EventDispatcher()
+  private val onTextSelectionChange by EventDispatcher()
 
   var startAt: String = "fit"
     set(value) {
@@ -263,6 +266,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   /** The shape [cursorIcon] was built from, so a repeat is not decoded again. */
   private var cursorShape: MirrorCursorShape? = null
   private var installedCursorShape: ((MirrorCursorShape?) -> Unit)? = null
+  /** The Select text still over the picture, and the recognition behind it. */
+  private var textSelectionView: MirrorTextSelectionView? = null
+  private var textSelection: MirrorTextSelection? = null
 
   // Touchpad mode (relative pointer): the pure interpreter owns the cursor
   // and the button bookkeeping; this view owns the hold timer and the lease.
@@ -394,6 +400,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   fun detach() {
+    endTextSelection()
     pendingFrame = null
     parent?.requestDisallowInterceptTouchEvent(false)
     readiness.clear()
@@ -545,6 +552,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
+    liveView = WeakReference(this)
     // The Mac's picture is on this view from the next frame: the app switcher
     // must not keep a copy of it (Android 13+ hides only the Recents picture).
     protectRecents()
@@ -573,6 +581,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   override fun onDetachedFromWindow() {
+    if (liveView?.get() === this) liveView = null
+    endTextSelection()
     pictureMount?.let { session.pictureBinding?.unmount(it) }
     pictureMount = null
     // A retained picture is not presented until a new mount delivers it.
@@ -611,7 +621,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     // the next chance to take the Recents-preview share.
     if (hasWindowFocus) protectRecents()
     // A held frame is the old picture: leaving the front never keeps it.
-    if (!hasWindowFocus) session.pictureBinding?.releaseHeldPicture()
+    if (!hasWindowFocus) {
+      endTextSelection()
+      session.pictureBinding?.releaseHeldPicture()
+    }
     val presentation = controlPresentation() ?: return
     if (!hasWindowFocus) {
       session.focusLost(presentation)
@@ -683,6 +696,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   /** Clears the shown state the session reads; republishing is deferred. */
   private fun markPictureHidden(reason: ControlStopReason) {
+    // No picture is presented any more: the still cannot outlive it.
+    endTextSelection()
     cancelLiftAsk()
     val presentation = controlPresentation() ?: return
     presentation.visible = false
@@ -855,6 +870,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   private fun clearPicture() {
+    // The share is over: the frozen frame and its text go before anything else.
+    endTextSelection()
     // The release goes first: a stop or disconnect with a finger down sends
     // one leftUp at the cached point before the view clears.
     releasePointer(null, null, tap = false)
@@ -1405,6 +1422,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   // MARK: - Touches
 
   override fun onTouchEvent(event: MotionEvent): Boolean {
+    // The Select text still owns the picture: nothing of it reaches the Mac.
+    if (textSelectionView != null) return true
     val mouse = event.isHardwarePointer()
     if (event.actionMasked != MotionEvent.ACTION_CANCEL) {
       if (mouse && trackpadActive) return true
@@ -2360,6 +2379,78 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     }
   }
 
+  // MARK: - Select text
+
+  /**
+   * Freezes the picture for Select text: the exact frame on screen becomes a
+   * still with the recognized text selectable over it. Refused while a touch
+   * stroke is live - the still owns the surface, and no half-sent gesture may
+   * cross it - and whenever no picture is presented.
+   */
+  fun beginTextSelection(): Boolean {
+    if (textSelectionView != null) return false
+    if (!isAttachedToWindow || !isShown || !pictureShown) return false
+    if (picture == null) return false
+    if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) return false
+    val controller = surfaceController ?: return false
+    val frame = controller.capturePicture() ?: return false
+    // The keyboard is a Mac input path: it is retired before the still takes
+    // the keys, never after.
+    hideKeyboard()
+    feedback.clear()
+    val selection = MirrorTextSelection(
+      recognizer = MlKitTextRecognizer(),
+      onText = { result -> textSelectionView?.install(result) },
+    )
+    if (!selection.begin(frame)) return false
+    val still = MirrorTextSelectionView(context)
+    still.onEnd = { endTextSelection() }
+    addView(
+      still,
+      ViewGroup.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.MATCH_PARENT,
+      ),
+    )
+    if (!still.show(frame, pictureTransform())) {
+      removeView(still)
+      selection.end()
+      return false
+    }
+    textSelection = selection
+    textSelectionView = still
+    onTextSelectionChange(mapOf("selecting" to true))
+    return true
+  }
+
+  /**
+   * Ends the Select text still at once and tells JavaScript. The one exit for
+   * every drop event: Done, Back, a lost picture, a hidden view, backgrounding
+   * or detaching.
+   */
+  fun endTextSelection() {
+    val selection = textSelection ?: return
+    textSelection = null
+    selection.end()
+    val still = textSelectionView ?: return
+    textSelectionView = null
+    still.end()
+    removeView(still)
+    onTextSelectionChange(mapOf("selecting" to false))
+    requestFocus()
+  }
+
+  /** The matrix the picture is drawn with, copied for the still's frozen frame. */
+  private fun pictureTransform(): Matrix {
+    val matrix = Matrix()
+    val transform = MirrorSurfaceTransform()
+    transform.compute(pane, picture, zoom, panX, panY, density)
+    if (!transform.valid) return matrix
+    matrix.setScale(transform.scaleX, transform.scaleY, transform.centerX, transform.centerY)
+    matrix.postTranslate(transform.translateX, transform.translateY)
+    return matrix
+  }
+
   /** The editor's captured lease is the live authority on the showing mount. */
   internal fun isEditorGeneration(generation: Long): Boolean = editorGeneration == generation
 
@@ -2505,12 +2596,26 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   /**
+   * While the Select text still is up, Back is its one key: it ends the still
+   * and the Mac hears nothing. The selectable text keeps every other key.
+   */
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    if (textSelectionView != null && event.keyCode == KeyEvent.KEYCODE_BACK) {
+      if (event.action == KeyEvent.ACTION_UP) endTextSelection()
+      return true
+    }
+    return super.dispatchKeyEvent(event)
+  }
+
+  /**
    * A hardware key under a live lease: special keys, then Mac shortcut chords,
    * then plain typing. The IME has already had its turn (this is the post-IME
    * stage), so a key that arrives here was not committed by it and is never
    * sent twice. Keys with no text and no chord stay with the system.
    */
   override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+    // The still has the keys: an unhandled one is consumed, never sent.
+    if (textSelectionView != null) return true
     val lease = currentLease()
     if (lease != null) {
       if (handleControlKey(event, lease)) return true
@@ -2550,6 +2655,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+    if (textSelectionView != null) return true
     val special = hidUsage(keyCode)
     if (special != null) {
       val held = heldKeys[special]
@@ -2676,6 +2782,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   private fun hardwareSample(event: MotionEvent, wheel: Boolean = false, secondary: Boolean = false): Boolean {
+    // The still owns the picture: no pointer, wheel or button reaches the Mac.
+    if (textSelectionView != null) return false
     hardware.cancel()
     val picture = picture ?: return false
     val lease = currentLease() ?: return false
@@ -2710,10 +2818,21 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     return events.isNotEmpty() || hardware.hasHover
   }
 
-  private companion object {
-    const val TAG = "AppShareMirror"
+  internal companion object {
+    private const val TAG = "AppShareMirror"
 
     /** Said when the IME refuses a show: the wanted state is already cleared. */
-    const val KEYBOARD_UNAVAILABLE = "The keyboard didn’t open. Try again."
+    private const val KEYBOARD_UNAVAILABLE = "The keyboard didn’t open. Try again."
+
+    /** The one attached Mirror view, like iOS's liveViewHost. */
+    private var liveView: WeakReference<AppShareMirrorView>? = null
+
+    /** Select text for the module function: the attached view answers. */
+    internal fun beginLiveTextSelection(): Boolean = liveView?.get()?.beginTextSelection() == true
+
+    /** Ends a still left up when the app leaves the foreground. */
+    internal fun endLiveTextSelection() {
+      liveView?.get()?.endTextSelection()
+    }
   }
 }
