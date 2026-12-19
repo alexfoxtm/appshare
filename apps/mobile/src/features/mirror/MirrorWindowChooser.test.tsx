@@ -675,6 +675,47 @@ it("keeps the Mac key row off the chooser's local search field", async () => {
   expect(keyStrip()).not.toBeNull();
 });
 
+it("drops the search claim when the chooser closes without a blur", async () => {
+  harness.keyboardHeight = 336;
+  await using ui = await renderStage();
+  const keyStrip = () => ui.container.querySelector('[data-key-strip="true"]');
+  await act(async () => ui.field()!.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
+  expect(keyStrip()).toBeNull();
+  // The chooser unmounts with its field focused, so no focusout reaches the stage.
+  current = session({ pendingWindow: null, pendingOffer: undefined });
+  await ui.rerender();
+  expect(ui.field()).toBeNull();
+  expect(keyStrip()).not.toBeNull();
+});
+
+it("keeps the search claim while a restart keeps the chooser open", async () => {
+  harness.keyboardHeight = 336;
+  await using ui = await renderStage();
+  const keyStrip = () => ui.container.querySelector('[data-key-strip="true"]');
+  await act(async () => ui.field()!.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
+  expect(keyStrip()).toBeNull();
+  // The request ended while the chooser stays mounted for its restart: the
+  // claim is not dropped until the chooser itself closes.
+  current = session({
+    pendingWindow: null,
+    pendingOffer: undefined,
+    restarting: true,
+    windowRestart: { phase: "running" },
+    sources: {
+      screen: { offered: true, canControl: false, displays: [] },
+      window: { offered: false },
+    },
+  });
+  await ui.rerender();
+  expect(ui.text()).toContain("Loading windows…");
+  expect(ui.field()).toBeNull();
+  expect(keyStrip()).toBeNull();
+  // The restart clears, the chooser closes, and the Mac key row returns.
+  current = session({ pendingWindow: null, pendingOffer: undefined });
+  await ui.rerender();
+  expect(keyStrip()).not.toBeNull();
+});
+
 it("stacks the row and keeps the filters at 3.12× text", async () => {
   harness.fontScale = 3.12;
   await using ui = await renderStage();
