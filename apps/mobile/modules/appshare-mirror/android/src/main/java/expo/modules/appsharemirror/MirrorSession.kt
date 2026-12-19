@@ -3403,6 +3403,30 @@ class MirrorSession internal constructor(
   }
 
   /**
+   * Send one committed string (a clipboard paste) for this exact owner, focus
+   * and revision. The guards are the key row's, and the text is paced by
+   * [MirrorTextPacer] like the keyboard's committed text, so a long paste can
+   * never take the whole control queue. This never asks the Mac for control.
+   */
+  internal suspend fun sendControlTextRoute(
+    owner: String, focus: MirrorModuleLifetime.RouteFocus, text: String, revision: String,
+  ) {
+    val events = MirrorCommittedText.events(text)
+    if (events.isEmpty()) return
+    val lease = shareMutex.withLock {
+      requireRouteShareLocked(RouteShare(owner, focus))
+      requireSelectedHomeLocked()
+      requireControlRevisionLocked(revision)
+      requireControlFocusLocked(focus)
+      val lease = publishedLease ?: throw error("notOffered")
+      if (!leaseCurrentLocked(lease)) throw error("notOffered")
+      if (controlKeyLease?.invoke() !== lease) throw error("notOffered")
+      lease
+    }
+    sendCommittedText(events, lease)
+  }
+
+  /**
    * Select the input mode for this exact owner, focus and revision. The same
    * guards as the keyboard apply, and a mode change never touches the lease or
    * asks the Mac for anything. Touchpad resolves to Direct Touch unless an
