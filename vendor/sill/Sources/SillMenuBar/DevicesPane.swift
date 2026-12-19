@@ -249,7 +249,7 @@ struct DevicesPane: View {
             if localDesktopMode {
                 Footnote("In Full Desktop Mode, paired devices on your local network can see and control the whole Mac. Return to Window Sharing to leave this mode. Remove a device here to revoke access.")
             } else if AppModel.isAppShare {
-                Footnote("A paired device can control a display or an app window and open Terminal when enabled. This works on your local network and over AppShare Network. Stop sharing from the menu bar or remove a device here to revoke access.")
+                Footnote("A paired device can control a display or an app window and open Terminal. This works on your local network and over AppShare Network. Stop sharing from the menu bar or remove a device here to revoke access.")
             } else {
                 Footnote("A paired device can see and control this Mac on your network, nearby, and from afar while Remote Access is on. If one is lost, remove it here.")
             }

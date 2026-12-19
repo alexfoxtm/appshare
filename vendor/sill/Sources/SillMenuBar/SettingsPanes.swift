@@ -858,7 +858,7 @@ struct PermissionsPane: View {
                     Text("Optional features")
                 }
             } footer: {
-                Footnote("Viewing needs none of these. Set up clipboard sharing in Sharing and device microphones in Audio. Choose app audio when sharing.")
+                Footnote("Viewing needs none of these. Set up clipboard sharing in Sharing. Choose app audio when sharing.")
             }
         }
         // A permission granted in System Settings arrives silently: the row and the step change

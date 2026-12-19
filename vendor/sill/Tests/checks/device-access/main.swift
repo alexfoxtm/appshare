@@ -55,6 +55,19 @@ check(!readers.contains("grant == true"), "the phone's microphone decision no lo
 check(readers.contains("guard paired else { return .notPaired } return .arm"),
       "pairing alone arms the phone's microphone")
 
+// No copy sends a person to a switch that no longer exists.
+let pairingWindow = source("Sources/SillMenuBar/PairDeviceWindow.swift")
+check(!pairingWindow.contains("Terminal when enabled"), "pairing copy promises Terminal without a switch")
+check(!devices.contains("Terminal when enabled"), "the Devices pane promises Terminal without a switch")
+let shareWindow = source("Sources/SillMenuBar/ScopedShareWindow.swift")
+check(!shareWindow.contains("Use device microphones in Settings"), "Share One Window's mic help names no removed switch")
+check(!panes.contains("device microphones in Audio"), "the Permissions footer names no removed switch")
+let microphone = source("Sources/StreamProtocol/MicrophonePolicy.swift")
+check(!microphone.contains("Turn on Use device microphones"), "the device's microphone row names no removed switch")
+let galaxy = source("../sill-android/app/src/main/kotlin/sill/android/MainActivity.kt")
+check(!galaxy.contains("turn on Use device microphones") && !galaxy.contains("check Use device microphones"),
+      "the Galaxy viewer names no removed switch")
+
 if failures == 0 {
     print("device-access: pairing is the only permission; every feature for a paired device, none otherwise.")
 } else {

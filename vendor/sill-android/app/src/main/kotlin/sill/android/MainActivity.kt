@@ -5168,11 +5168,11 @@ class MainActivity : Activity() {
         val shown = when {
             list?.scopedWindow == true && grant == null -> {
                 val detail = when (list.scopedMicSetup) {
-                    ScopedMicrophoneSetup.OFF -> "On the Mac, open AppShare Settings → General and turn on Use device microphones."
+                    ScopedMicrophoneSetup.OFF -> "On the Mac, check AppShare Microphone in AppShare Settings, then try again."
                     ScopedMicrophoneSetup.DRIVER_UNAVAILABLE -> "On the Mac, open AppShare Settings → General to check the AppShare Microphone driver."
                     ScopedMicrophoneSetup.RESELECT -> if (chooseAgain) "The Mac microphone driver is ready. Choose this window again to use it."
                         else "On the Mac, reopen Share Window and enable the device microphone."
-                    null -> "On the Mac, check Use device microphones in AppShare Settings, then share this window again with its microphone enabled."
+                    null -> "On the Mac, check AppShare Microphone in AppShare Settings, then share this window again with its microphone enabled."
                 }
                 panel.copy(title = "Device microphone", detail = detail,
                     consent = false, enabled = false)

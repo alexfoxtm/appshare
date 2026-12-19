@@ -435,7 +435,7 @@ private struct ScopedShareLayout<Source: View, Recipient: View>: View {
                     Toggle("Exchange plain text with this Mac’s clipboard", isOn: $grants.clipboard)
                     Toggle("Use the device’s mic as AppShare Microphone", isOn: $grants.microphone)
                         .disabled(!canUseMicrophone)
-                        .help("Requires AppShare Microphone and Use device microphones in Settings.")
+                        .help("Requires AppShare Microphone.")
                     if grants.microphone && canUseMicrophone {
                         Toggle("Also make it the Mac’s default input while sharing", isOn: $grants.defaultInput)
                             .disabled(!canRouteDefaultInput)
