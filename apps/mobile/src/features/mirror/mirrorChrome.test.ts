@@ -329,8 +329,9 @@ describe("reserved bands and picture slot", () => {
     expect(chrome.content.y).toBe(34);
     expect(chrome.content.y + chrome.content.height).toBe(669 - 34);
     expect(chrome.content.y + chrome.content.height / 2).toBe(669 / 2);
-    // The bar's own lane still starts at the true safe top.
-    expect(chrome.sideBarItems?.y).toBe(0);
+    // The bar's lane starts under the status capsule even before UIKit reports
+    // it: on the inner display the 84 pt band carries the photographed floor.
+    expect(chrome.sideBarItems?.y).toBe(224);
   });
 
   test("Duo upright with a vertical crease: the strip until the system reports its bar", () => {

@@ -16,6 +16,7 @@ vi.mock("./Toolbar", () => {
     readonly tintColor?: string;
     readonly variant?: string;
     readonly visibilityPriority?: string;
+    readonly axisBehavior?: string;
     readonly separateBackground?: boolean;
     readonly children?: ReactNode;
   }) => (
@@ -25,6 +26,7 @@ vi.mock("./Toolbar", () => {
       data-variant={props.variant}
       data-tint={props.tintColor}
       data-priority={props.visibilityPriority}
+      data-axis={props.axisBehavior}
       data-separate={String(props.separateBackground)}
       disabled={props.disabled}
       onClick={props.onPress}
@@ -37,6 +39,7 @@ vi.mock("./Toolbar", () => {
     readonly title?: string;
     readonly icon?: unknown;
     readonly inline?: boolean;
+    readonly axisBehavior?: string;
     readonly separateBackground?: boolean;
     readonly children?: ReactNode;
   }) => (
@@ -45,6 +48,7 @@ vi.mock("./Toolbar", () => {
       data-title={props.title}
       data-icon={String(props.icon)}
       data-inline={String(props.inline)}
+      data-axis={props.axisBehavior}
       data-separate={String(props.separateBackground)}
     >
       {props.children}
@@ -85,6 +89,27 @@ vi.mock("./Toolbar", () => {
 });
 
 import { DuoRail } from "./DuoRail";
+import { DUO_RAIL_BUTTON_SIZE, DUO_RAIL_GAP } from "../../lib/duoRail";
+
+type Frame = {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+};
+
+const intersects = (a: Frame, b: Frame): boolean =>
+  a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+/** The column the vertical bar draws: one target per item, one gap between. */
+function columnFrames(count: number, start = 0): Frame[] {
+  return Array.from({ length: count }, (_, index) => ({
+    x: 0,
+    y: start + index * (DUO_RAIL_BUTTON_SIZE + DUO_RAIL_GAP),
+    width: DUO_RAIL_BUTTON_SIZE,
+    height: DUO_RAIL_BUTTON_SIZE,
+  }));
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -289,5 +314,38 @@ test("a rail above the tab rail packs its items and yields the foot to the tabs"
     } finally {
       await view.dispose();
     }
+  }
+});
+
+test("every vertical rail item takes the vertical axis, and the column frames never intersect", async () => {
+  const view = await render(
+    <DuoRail
+      close={{ icon: "xmark", label: "Disconnect", onPress: () => {} }}
+      actions={[
+        { icon: "desktopcomputer", label: "Display", onPress: () => {} },
+        { icon: "iphone", label: "Match this device", onPress: () => {} },
+        { icon: "hand.point.up.left", label: "Switch to Trackpad", onPress: () => {} },
+      ]}
+      keyboard={{ icon: "keyboard", label: "Keyboard", onPress: () => {} }}
+      more={{ icon: "ellipsis", label: "More options", onPress: () => {} }}
+    />,
+  );
+  try {
+    const toolbar = view.container.querySelector<HTMLElement>("[data-toolbar]")!;
+    const items = [...toolbar.children] as HTMLElement[];
+    expect(items).toHaveLength(6);
+    // Both bars exist on the Duo: without the vertical ask UIKit may keep an
+    // item in the horizontal bar, where the group has no frame per button.
+    expect(items.map((item) => item.dataset.axis)).toEqual(Array(6).fill("verticalPreferred"));
+    const frames = columnFrames(items.length);
+    for (let a = 0; a < frames.length; a += 1) {
+      for (let b = a + 1; b < frames.length; b += 1) {
+        expect(intersects(frames[a]!, frames[b]!), `${a} overlaps ${b}`).toBe(false);
+      }
+    }
+    // One gap apart, never one shared frame.
+    expect(frames[1]!.y - frames[0]!.y).toBe(DUO_RAIL_BUTTON_SIZE + DUO_RAIL_GAP);
+  } finally {
+    await view.dispose();
   }
 });

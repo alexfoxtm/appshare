@@ -9,6 +9,7 @@ struct MirrorTrackpadProbe {
     gating()
     hardwarePointer()
     seedsAndPersists()
+    mouseModeTap()
     travelAndAcceleration()
     clamps()
     dragBalance()
@@ -26,7 +27,7 @@ struct MirrorTrackpadProbe {
 
   private static func pointerActions(_ events: [MirrorTrackpadEvent]) -> [String] {
     events.compactMap {
-      guard case let .pointer(action, _) = $0 else { return nil }
+      guard case let .pointer(action, _, _) = $0 else { return nil }
       return action
     }
   }
@@ -90,15 +91,37 @@ struct MirrorTrackpadProbe {
   private static func seedsAndPersists() {
     var trackpad = MirrorTrackpadInterpreter()
     let picture = MirrorGeometry.Size(width: 100, height: 100)
-    _ = trackpad.begin(raw: fraction(0.5, 0.5), picture: picture, time: 0)
+    let begin = trackpad.begin(raw: fraction(0.5, 0.5), picture: picture, time: 0)
+    // The first touch seeds the cursor and tells the Mac where it is.
+    precondition(pointerActions(begin) == ["move"])
+    guard case let .pointer(_, moved, _) = begin.first else { fatalError("no move") }
+    precondition(moved == fraction(0.5, 0.5))
     let tap = trackpad.end(raw: fraction(0.5, 0.5), picture: picture, time: 0.1)
     precondition(pointerActions(tap) == ["leftDown", "leftUp"])
-    guard case let .pointer(_, at) = tap.first else { fatalError("no tap") }
-    precondition(at == fraction(0.5, 0.5))
+    guard case let .pointer("leftUp", at, isTap) = tap.last else { fatalError("no tap") }
+    precondition(at == fraction(0.5, 0.5) && isTap)
     _ = trackpad.begin(raw: fraction(0.1, 0.1), picture: picture, time: 2)
     let second = trackpad.end(raw: fraction(0.1, 0.1), picture: picture, time: 2.1)
-    guard case let .pointer(_, kept) = second.first else { fatalError("no tap") }
+    guard case let .pointer(_, kept, _) = second.first else { fatalError("no tap") }
     precondition(kept == fraction(0.5, 0.5))
+  }
+
+  /// A mouse-mode tap is a click, never a swallowed gesture: the seed move
+  /// carries the cursor, then the paired down/up marks its release as the tap.
+  private static func mouseModeTap() {
+    let picture = MirrorGeometry.Size(width: 100, height: 100)
+    var trackpad = MirrorTrackpadInterpreter()
+    let begin = trackpad.begin(raw: fraction(0.25, 0.75), picture: picture, time: 0)
+    precondition(pointerActions(begin) == ["move"])
+    let tap = trackpad.end(raw: fraction(0.25, 0.75), picture: picture, time: 0.1)
+    precondition(pointerActions(tap) == ["leftDown", "leftUp"])
+    guard case let .pointer("leftUp", at, isTap) = tap.last else { fatalError("no tap release") }
+    precondition(at == fraction(0.25, 0.75) && isTap)
+    // A stroke that really moved is still no tap: only the release flag changed.
+    _ = trackpad.begin(raw: fraction(0.3, 0.5), picture: picture, time: 1)
+    _ = trackpad.move(raw: fraction(0.4, 0.5), picture: picture, time: 1.1)
+    precondition(pointerActions(trackpad.end(raw: fraction(0.4, 0.5), picture: picture, time: 1.2))
+      .isEmpty)
   }
 
   private static func travelAndAcceleration() {

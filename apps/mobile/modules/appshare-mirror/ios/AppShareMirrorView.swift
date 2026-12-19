@@ -2142,18 +2142,13 @@ final class AppShareMirrorView: ExpoView {
 
   private func sendTrackpad(_ events: [MirrorTrackpadEvent]) {
     guard let lease = trackpadLease else { return }
-    // Only a stationary tap produces a paired down/up in one batch.
-    let tap = events.count == 2 && events.first.map {
-      if case .pointer("leftDown", _) = $0 { return true }
-      return false
-    } == true
     for event in events {
       switch event {
-      case let .pointer(action, fraction):
+      case let .pointer(action, fraction, tap):
         showAim(fraction)
         notePointerPress(action)
         lease.send(MirrorInput.pointer(action: action, x: fraction.x, y: fraction.y),
-          tapRelease: tap && action == "leftUp")
+          tapRelease: tap)
       case let .scroll(x, y, dx, dy):
         lease.send(MirrorInput.scroll(x: x, y: y, dx: dx, dy: dy))
       }

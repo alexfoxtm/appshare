@@ -5188,7 +5188,6 @@ it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async (
   const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
   const activeFill = isAndroid ? "bg-primary" : "bg-[#0A84FF]";
   const roundSurface = isAndroid ? "bg-card" : "bg-[#222326]";
-  const menuSurface = isAndroid ? "bg-card" : "bg-[#1C1C1E]";
   const keyRowSurface = isAndroid ? "bg-card" : "bg-[#141517]";
   try {
     await using ui = await openPopover({ openDisplay: false });
@@ -5400,12 +5399,16 @@ duoOnly(
       expect(ui.button("More options")).not.toBeNull();
       expect(ui.button("Open display options")).not.toBeNull();
       expect(ui.container.querySelector('[data-testid="mirror-rail-tap-guard"]')).toBeNull();
-      // The handle stands at the rail's edge and one press brings it back too.
+      // The handle stands on the rail's edge, under the status capsule, and
+      // one press brings it back too.
       await act(async () => vi.advanceTimersByTime(8_000));
       expect(ui.button("More options")).toBeNull();
       const handle = ui.button("Show controls");
       expect(handle).not.toBeNull();
-      expect(handle!.style.right).toBe("8px");
+      expect(handle!.style.left).toBe("775px");
+      expect(handle!.style.top).toBe("232px");
+      expect(handle!.style.width).toBe("168px");
+      expect(handle!.style.height).toBe("44px");
       await ui.press("Show controls");
       expect(ui.button("More options")).not.toBeNull();
       expect(ui.button("Show controls")).toBeNull();
@@ -5430,14 +5433,16 @@ const duoRailEdges = [
     guardLeft: "0px",
     handleLeft: "8px",
     handleRight: "",
+    handleTop: "232px",
     symbol: "sidebar.left",
   },
   {
     edge: "right",
     insets: { top: 0, bottom: 34, left: 0, right: 84 },
     guardLeft: "867px",
-    handleLeft: "",
-    handleRight: "8px",
+    handleLeft: "775px",
+    handleRight: "",
+    handleTop: "232px",
     symbol: "sidebar.right",
   },
 ] as const;
@@ -5490,7 +5495,10 @@ duoOnly.each(duoRailEdges)(
       expect(handle).not.toBeNull();
       expect(handle!.style.left).toBe(rail.handleLeft);
       expect(handle!.style.right).toBe(rail.handleRight);
-      expect(handle!.style.top).toBe("8px");
+      // Under the status capsule, in the rail's fixed reveal frame.
+      expect(handle!.style.top).toBe(rail.handleTop);
+      expect(handle!.style.width).toBe("168px");
+      expect(handle!.style.height).toBe("44px");
       expect(handle!.querySelector<HTMLElement>("[data-symbol]")?.dataset.symbol).toBe(rail.symbol);
       await ui.press("Show controls");
       expect(ui.button("Open display options")).not.toBeNull();

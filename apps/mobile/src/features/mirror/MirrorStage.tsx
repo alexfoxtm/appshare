@@ -108,11 +108,14 @@ import {
   deriveChooserSlot,
   deriveMatchRequestRect,
   deriveMirrorChrome,
+  deriveShowControlsFrame,
   foldBarAuditLine,
   matchRequestSize,
   mirrorCompactWindow,
   mirrorKeyRowClearance,
   restingChromeInput,
+  SHOW_CONTROLS_MARGIN,
+  SHOW_CONTROLS_SIZE,
   windowIsSmallerThanScreen,
   type MirrorChromeInput,
 } from "./mirrorChrome.ts";
@@ -1010,6 +1013,21 @@ export function MirrorStage(props: {
           width: barLane.width,
           height: BAR_SLOT,
         };
+  // The reveal handle replaced the rail, so it reads the rail's reserved lane,
+  // not the tucked plan: it begins under the status pill and hugs the same edge.
+  const showControlsRect: MirrorRect = reservedChrome.vertical
+    ? deriveShowControlsFrame({
+        window: { width, height },
+        rail: reservedChrome.sideBar,
+        edge: railSide,
+        top: (reservedChrome.sideBarItems?.y ?? insets.top) + SHOW_CONTROLS_MARGIN,
+      })
+    : {
+        x: insets.left + SHOW_CONTROLS_MARGIN,
+        y: insets.top + SHOW_CONTROLS_MARGIN,
+        width: SHOW_CONTROLS_SIZE.width,
+        height: SHOW_CONTROLS_SIZE.height,
+      };
   // The top bar draws its trailing round targets at the platform's round
   // size, with the bar's own gap and edge inset. The anchors read that same
   // geometry instead of guessing from the bar's right edge: index 0 is More,
@@ -2451,41 +2469,53 @@ export function MirrorStage(props: {
               onPress={interact}
               style={{
                 position: "absolute",
-                // The handle appears where the controls left: the top bar's
-                // corner, or the Duo rail's own edge below the status pill.
-                ...(reservedChrome.vertical
-                  ? railSide === "left"
-                    ? { left: 8, top: (reservedChrome.sideBarItems?.y ?? insets.top) + 8 }
-                    : { right: 8, top: (reservedChrome.sideBarItems?.y ?? insets.top) + 8 }
-                  : { left: insets.left + 8, top: insets.top + 8 }),
+                left: showControlsRect.x,
+                top: showControlsRect.y,
+                width: showControlsRect.width,
+                height: showControlsRect.height,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                paddingHorizontal: 16,
+                borderRadius: 22,
               }}
-              className="min-h-[44px] min-w-[44px] items-center justify-center active:opacity-70 focus:border-2 focus:border-[#0A84FF]"
+              className="active:opacity-70 focus:border-2 focus:border-[#0A84FF]"
             >
-              {/* Native glass, not a bare glyph: the way back is one clear
-                  labelled button in the rail's own material. */}
+              {/* Native glass is the frame's fill, not its parent: the label is
+                  drawn by the button itself, so it can never be clipped to a
+                  lone glyph by a glass view that took no size. */}
               <GlassSurface
                 chrome="none"
                 tintColor="rgba(20, 21, 23, 0.68)"
                 fallbackColor="rgba(20, 21, 23, 0.76)"
-                style={{ borderRadius: 22 }}
+                style={{
+                  position: "absolute",
+                  left: 0,
+                  right: 0,
+                  top: 0,
+                  bottom: 0,
+                  borderRadius: 22,
+                }}
               >
-                <View className="min-h-[44px] flex-row items-center gap-2 px-4">
-                  <SymbolView
-                    name={
-                      reservedChrome.vertical
-                        ? railSide === "left"
-                          ? "sidebar.left"
-                          : "sidebar.right"
-                        : "chevron.down"
-                    }
-                    size={16}
-                    tintColorClassName="accent-[#F5F5F5]"
-                  />
-                  <AppText className="text-[15px] font-t3-medium text-[#F5F5F5]">
-                    {gt`Show controls`}
-                  </AppText>
-                </View>
+                {null}
               </GlassSurface>
+              <SymbolView
+                name={
+                  reservedChrome.vertical
+                    ? railSide === "left"
+                      ? "sidebar.left"
+                      : "sidebar.right"
+                    : "chevron.down"
+                }
+                size={16}
+                tintColorClassName="accent-[#F5F5F5]"
+              />
+              <AppText
+                numberOfLines={1}
+                className="shrink text-[15px] font-t3-medium text-[#F5F5F5]"
+              >
+                {gt`Show controls`}
+              </AppText>
             </Pressable>
           ) : null}
 
