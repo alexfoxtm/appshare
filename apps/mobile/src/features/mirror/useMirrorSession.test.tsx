@@ -3284,6 +3284,88 @@ it("resumes a remembered window after a manual opening, not only a window intent
   await harness.dispose();
 });
 
+it("remembers the chosen window only once the Mac accepts the pick", async () => {
+  const harness = setup();
+  const { api } = harness;
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "old", app: "Mail", title: "Inbox" });
+  await harness.render();
+  await resolveSnapshot({ api });
+  api.live.connection = connectedA;
+  await act(async () => api.emit("onSourcesChanged", windowPickerSources));
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "macWindow" });
+  });
+  await act(async () => api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer)));
+  expect(memory.recallWindow(MAC_A)).toMatchObject({ choiceId: "old", app: "Mail" });
+
+  // A rejected choose leaves the earlier remembered window untouched.
+  api.shareChoices.push({ error: { code: "notOffered" } });
+  await act(async () => {
+    await harness.latest().chooseWindow("w1");
+  });
+  expect(memory.recallWindow(MAC_A)).toMatchObject({ choiceId: "old", app: "Mail" });
+
+  // An accepted choose replaces it with the window that was picked.
+  api.shareChoices.push({});
+  await act(async () => {
+    await harness.latest().chooseWindow("w1");
+  });
+  expect(memory.recallWindow(MAC_A)).toMatchObject({
+    choiceId: "w1",
+    app: "Notes",
+    title: "Note",
+  });
+  memory.forgetWindow(MAC_A);
+  await harness.dispose();
+});
+
+it("updates the remembered window to the fresh offer row it reattaches", async () => {
+  const harness = setup({ resume: true });
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "old", app: "Safari", title: "Apple" });
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
+
+  await act(async () => {
+    harness.api.emit(
+      "onSourcesChanged",
+      windowOfferSources({
+        ...readyWindowOffer,
+        choices: [{ id: "fresh", app: "Safari", title: "Apple", kind: "window" }],
+      }),
+    );
+    await Promise.resolve();
+  });
+  expect(harness.api.choiceCalls).toEqual([{ offerId: "offer-1", choiceId: "fresh" }]);
+  expect(memory.recallWindow(MAC_A)).toMatchObject({
+    choiceId: "fresh",
+    app: "Safari",
+    title: "Apple",
+  });
+  memory.forgetWindow(MAC_A);
+  await harness.dispose();
+});
+
+it("forgets the remembered window when the person cancels the chooser", async () => {
+  const harness = setup();
+  await harness.ready();
+  const memory = await import("./mirrorWindowMemory");
+  memory.rememberWindow(MAC_A, { id: "w1", app: "Notes", title: "Note" });
+  await harness.render();
+  expect(memory.recallWindow(MAC_A)).not.toBeNull();
+
+  await act(async () => {
+    harness.latest().cancelWindow();
+  });
+  expect(memory.recallWindow(MAC_A)).toBeNull();
+  await harness.dispose();
+});
+
 it("leaves a manual return with no remembered window as a fresh opening", async () => {
   const harness = setup({ resume: true, manualResume: true });
   await harness.ready();

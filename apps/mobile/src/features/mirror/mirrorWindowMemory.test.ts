@@ -25,6 +25,43 @@ it("refuses an empty Mac or choice instead of remembering nothing useful", () =>
   expect(recallWindow("mac-a")).toBeNull();
 });
 
+it("keeps the earlier window when a later remember is refused", () => {
+  const kept = rememberWindow("mac-a", choice("w1", "Safari", "Apple"))!;
+  expect(rememberWindow("mac-a", choice(" ", "Notes", "Todo"))).toBeNull();
+  expect(rememberWindow("", choice("w2", "Notes", "Todo"))).toBeNull();
+  expect(recallWindow("mac-a")).toBe(kept);
+});
+
+it.each([
+  {
+    name: "padded app and title are trimmed on both sides",
+    remembered: choice("w1", " Safari ", " Apple "),
+    offered: choice("w2", " Safari ", " Apple "),
+    stored: { app: "Safari", title: "Apple" },
+    expected: "found",
+  },
+  {
+    name: "an empty title falls back to the app name",
+    remembered: choice("w1", "Safari", ""),
+    offered: choice("w2", "Safari", ""),
+    stored: { app: "Safari", title: "" },
+    expected: "found",
+  },
+  {
+    name: "an empty title never matches a titled window of the same app",
+    remembered: choice("w1", "Safari", ""),
+    offered: choice("w2", "Safari", "Apple"),
+    stored: { app: "Safari", title: "" },
+    expected: "missing",
+  },
+])("matches by $name", ({ remembered, offered, stored, expected }) => {
+  const storedWindow = rememberWindow("mac-a", remembered)!;
+  expect(storedWindow).toMatchObject(stored);
+  expect(matchWindow(storedWindow, [offered])).toEqual(
+    expected === "found" ? { kind: "found", choice: offered } : { kind: expected },
+  );
+});
+
 it("matches by app and title, not by an id repeated under another name", () => {
   const remembered = rememberWindow("mac-a", choice("w2", "Safari", "Apple"))!;
   expect(
