@@ -9,6 +9,7 @@ const reactTests = [
   "src/launch.test.tsx",
   "src/components/ui/EmptyState.test.tsx",
   "src/components/ui/ListSection.test.tsx",
+  "src/components/ui/OverlayPortal.test.tsx",
   "src/components/ui/SliderRow.test.tsx",
   "src/components/ui/SliderRow.pin.test.tsx",
   "src/features/mirror/MirrorChromeSurface.test.tsx",
