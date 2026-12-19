@@ -2111,6 +2111,13 @@ export function MirrorStage(props: {
       });
   };
 
+  const menuScreenShare =
+    preferencesReady &&
+    (session.share?.phase === "starting" || session.share?.phase === "sharing") &&
+    session.share.target === "screen";
+  const menuWindowShareActive =
+    session.share?.phase === "sharing" && session.share.target === "window";
+
   const mirrorMenu = useMirrorMenuActions({
     onOpenWindow:
       panelReachable &&
@@ -2156,30 +2163,22 @@ export function MirrorStage(props: {
         }
       },
       remembered: props.rememberedQuality,
-      screenShare:
-        preferencesReady &&
-        (session.share?.phase === "starting" || session.share?.phase === "sharing") &&
-        session.share.target === "screen",
-      frameRateField:
-        (preferencesReady &&
-          (session.share?.phase === "starting" || session.share?.phase === "sharing") &&
-          session.share.target === "screen") ||
-        !preferencesReady,
+      screenShare: menuScreenShare,
+      // The device cap belongs to screen shares; a window share hides it, so
+      // the Mac's own frame-rate field must stay on Quality.
+      frameRateField: preferencesReady ? menuScreenShare || menuWindowShareActive : true,
     },
     gatherOnMatch:
       preferencesReady && session.sources.screen.offered
         ? { value: mirrorGatherOnMatch, onChange: setMirrorGatherOnMatch }
         : null,
-    resolution:
-      preferencesReady &&
-      (session.share?.phase === "starting" || session.share?.phase === "sharing") &&
-      session.share.target === "screen"
-        ? { value: mirrorMaxStreamLongEdge, onChange: setMirrorMaxStreamLongEdge }
-        : undefined,
+    resolution: menuScreenShare
+      ? { value: mirrorMaxStreamLongEdge, onChange: setMirrorMaxStreamLongEdge }
+      : undefined,
     frameRate: preferencesReady
       ? {
           value: mirrorFrameRate,
-          disabled: session.share?.phase === "sharing" && session.share.target === "window",
+          disabled: menuWindowShareActive,
           onChange: setMirrorFrameRate,
         }
       : null,

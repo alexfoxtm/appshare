@@ -104,6 +104,7 @@ function convertMenuAction(
         typeof element.props.description === "string" ? element.props.description : undefined,
       icon: iconFromProp(element.props.icon),
       inline: Boolean(element.props.inline),
+      destructive: Boolean(element.props.destructive),
       items: collectMenuItems(element.props.children, register),
     };
   }
@@ -308,6 +309,7 @@ function NativeHeaderToolbarMenu(_props: {
   readonly axisBehavior?: NativeStackHeaderAxisBehavior;
   readonly children?: ReactNode;
   readonly description?: string;
+  readonly destructive?: boolean;
   readonly disabled?: boolean;
   readonly icon?: string;
   readonly identifier?: string;

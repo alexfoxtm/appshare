@@ -26,21 +26,36 @@ export interface DuoRailButton {
 }
 
 /** One row of a rail menu: an action, or a submenu when it has rows. */
-export interface DuoRailMenuAction {
+interface DuoRailMenuRow {
   readonly key: string;
   readonly label: string;
   readonly icon?: MenuActionProps["icon"];
   /** Secondary text: a submenu's current value or an action's explanation. */
   readonly description?: string;
+}
+
+/** A leaf row: the system can check, disable or mark it destructive. */
+export interface DuoRailMenuActionRow extends DuoRailMenuRow {
   readonly disabled?: boolean;
   /** A checkmark for the current choice or an enabled toggle. */
   readonly checked?: boolean;
   readonly destructive?: boolean;
-  /** The submenu's rows are drawn inline with this menu instead of after a push. */
-  readonly inline?: boolean;
   readonly onPress?: () => void;
-  readonly actions?: ReadonlyArray<DuoRailMenuAction>;
+  readonly actions?: undefined;
 }
+
+/** A submenu: it carries rows, never a leaf's state. */
+export interface DuoRailMenuSubmenu extends DuoRailMenuRow {
+  readonly destructive?: boolean;
+  /** Its rows are drawn inline with this menu instead of after a push. */
+  readonly inline?: boolean;
+  readonly actions: ReadonlyArray<DuoRailMenuAction>;
+  readonly disabled?: never;
+  readonly checked?: never;
+  readonly onPress?: never;
+}
+
+export type DuoRailMenuAction = DuoRailMenuActionRow | DuoRailMenuSubmenu;
 
 /** A rail control that opens the system menu instead of acting directly. */
 export interface DuoRailMenu {
@@ -65,7 +80,7 @@ function renderMenuAction(action: DuoRailMenuAction) {
         description={action.description}
         icon={action.icon}
         inline={action.inline}
-        disabled={action.disabled}
+        destructive={action.destructive}
       >
         {action.actions.map(renderMenuAction)}
       </Toolbar.Menu>

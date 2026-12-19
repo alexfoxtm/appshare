@@ -257,6 +257,64 @@ it("nests Quality: Auto, presets, Mac fields and their notes", async () => {
   }
 });
 
+it("keeps the Mac frame-rate field when a window share hides the device cap", async () => {
+  const ui = setup();
+  const quality = {
+    settings,
+    busy: false,
+    disabled: false,
+    note: null,
+    onChange: vi.fn(),
+    fields: true,
+    changeField: vi.fn(),
+  };
+  try {
+    const windowShare = await ui.render(
+      fullProps({
+        frameRate: { value: 30, disabled: true, onChange: vi.fn() },
+        quality: { ...quality, frameRateField: true },
+      }),
+    );
+    // The device cap is gone on a window share, but the Mac's own field stays.
+    expect(windowShare.find("frame-rate")).toBeUndefined();
+    expect(windowShare.find("quality:maxFPS")).toBeDefined();
+
+    const screenShare = await ui.render(
+      fullProps({
+        frameRate: { value: 30, disabled: false, onChange: vi.fn() },
+        quality: { ...quality, frameRateField: false },
+      }),
+    );
+    expect(screenShare.find("quality:maxFPS")).toBeUndefined();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("keeps the reason beside a Mac value that is not offered", async () => {
+  const ui = setup();
+  try {
+    const menu = await ui.render(
+      fullProps({
+        quality: {
+          settings: { ...settings, maxFPS: 45 },
+          busy: false,
+          disabled: false,
+          note: null,
+          onChange: vi.fn(),
+          fields: true,
+          changeField: vi.fn(),
+        },
+      }),
+    );
+    const row = menu.find("quality:maxFPS:current");
+    expect(row?.label).toContain("45 fps, not offered");
+    expect(row?.description).toContain("not one of its choices");
+  } finally {
+    await ui.dispose();
+  }
+});
+
 it("drops the Quality entry point when the Mac cannot set it", async () => {
   const ui = setup();
   try {

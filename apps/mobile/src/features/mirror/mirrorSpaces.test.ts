@@ -1,13 +1,8 @@
 /**
- * Off-device fixture for the Mirror Spaces model: current, expired and
- * absent offers, malformed host data, the ownership-bound tap snapshot, the
- * admission-versus-switch split, the pane-width shortcut check and the
- * narrow/wide strip.
- *
- * Keyboard and safe-area behaviour is the incumbent popover's and sheet's
- * (the popover clamps above the keyboard-aware capsule anchor and pads by
- * the safe-area bottom); the Spaces row adds no inset of its own, so only
- * its horizontal narrow/wide metrics are this file's to check.
+ * Off-device fixture for the Mirror Spaces model: offers, malformed host
+ * data, the ownership-bound tap snapshot, admission versus a switch, and the
+ * pane-width shortcut check. Keyboard and safe-area behaviour belongs to the
+ * incumbent popover and sheet, not this model.
  */
 
 import { describe, expect, test } from "vite-plus/test";
@@ -24,8 +19,6 @@ import {
   requestSpace,
   showsStaleNote,
   spaceNumber,
-  spacesMenuModel,
-  spacesRowLayout,
   spacesShortcutFits,
   validSpaces,
 } from "./mirrorSpaces.ts";
@@ -159,49 +152,6 @@ describe("canOfferSpaces", () => {
   });
 });
 
-describe("spacesMenuModel", () => {
-  const base = {
-    spaces: offer(),
-    canSelect: true,
-    ownership: OWNERSHIP,
-    receiver: true,
-  };
-
-  test("shows the Mac's offer with no width input at all", () => {
-    expect(spacesMenuModel(base)).toEqual({ current: 2, count: 3 });
-    // The capsule shortcut can be width-starved; the menu row never is.
-    expect(
-      capsuleSpacesModel({
-        ...base,
-        availableWidth: 200,
-        labels: true,
-        fontScale: 1,
-        zoomSwitch: true,
-      }),
-    ).toBeNull();
-  });
-
-  test("hides without a receiver, ownership or a valid marked offer", () => {
-    expect(spacesMenuModel({ ...base, receiver: false })).toBeNull();
-    expect(spacesMenuModel({ ...base, ownership: undefined })).toBeNull();
-    expect(spacesMenuModel({ ...base, ownership: "" })).toBeNull();
-    expect(spacesMenuModel({ ...base, spaces: undefined })).toBeNull();
-    expect(spacesMenuModel({ ...base, spaces: offer({ consentSwitch: undefined }) })).toBeNull();
-  });
-
-  test("keeps the row during a switch, when canSelect is false, only for a listed space", () => {
-    // The Mac's pending list keeps the desktops and the mark stays visible.
-    expect(spacesMenuModel({ ...base, canSelect: false, switching: "3" })).toEqual({
-      current: 2,
-      count: 3,
-    });
-    // canSelect false with no switch gets no row: nothing could act.
-    expect(spacesMenuModel({ ...base, canSelect: false })).toBeNull();
-    // A mark for a space the offer no longer lists has no chip to mark.
-    expect(spacesMenuModel({ ...base, canSelect: false, switching: "9" })).toBeNull();
-  });
-});
-
 describe("captureSpace", () => {
   test("captures the displayed offer, desktop and opaque ownership", () => {
     const captured = captureSpace(offer(), "3", OWNERSHIP);
@@ -256,38 +206,6 @@ describe("spaceNumber", () => {
   test("is null for an id outside the offer", () => {
     expect(spaceNumber(offer(), "9")).toBeNull();
     expect(spaceNumber(undefined, "1")).toBeNull();
-  });
-});
-
-describe("spacesRowLayout", () => {
-  test("narrow phone widths scroll instead of clipping or widening", () => {
-    const layout = spacesRowLayout({ availableWidth: 288, count: 8 });
-    expect(layout.scrolls).toBe(true);
-    expect(layout.contentWidth).toBe(8 * 44 + 7 * 8 + 2 * 8);
-  });
-
-  test("a wide tablet fits the strip", () => {
-    expect(spacesRowLayout({ availableWidth: 1024, count: 8 }).scrolls).toBe(false);
-  });
-
-  test("the full 32-desktop bound scrolls at any phone width", () => {
-    expect(spacesRowLayout({ availableWidth: 351, count: MIRROR_SPACES_MAX }).scrolls).toBe(true);
-  });
-
-  test("degenerate widths clamp", () => {
-    expect(spacesRowLayout({ availableWidth: Number.NaN, count: 2 })).toEqual({
-      contentWidth: 112,
-      scrolls: true,
-    });
-    expect(spacesRowLayout({ availableWidth: 288, count: 0 })).toEqual({
-      contentWidth: 0,
-      scrolls: false,
-    });
-  });
-
-  test("Android's scaled chip width feeds the scroll decision", () => {
-    expect(spacesRowLayout({ availableWidth: 335, count: 6, chipWidth: 48 }).scrolls).toBe(true);
-    expect(spacesRowLayout({ availableWidth: 344, count: 6, chipWidth: 48 }).scrolls).toBe(false);
   });
 });
 

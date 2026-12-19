@@ -610,6 +610,7 @@ function qualityRows(
                 {
                   key: `quality:${field}:current`,
                   label: gt`${currentName}, not offered`,
+                  description: currentReason,
                   disabled: true,
                 },
               ]

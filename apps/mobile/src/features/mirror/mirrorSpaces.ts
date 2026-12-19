@@ -9,12 +9,6 @@ import type { Spaces } from "../../../modules/appshare-mirror/src/index.ts";
 /** Mirrors `ViewerMirrorState.Spaces.maxCount` on the host. */
 export const MIRROR_SPACES_MAX = 32;
 
-/** One row's chip: the iOS 44 pt minimum; Android passes its scaled target in. */
-export const MIRROR_SPACE_CHIP_MIN_WIDTH = 44;
-export const MIRROR_SPACE_CHIP_GAP = 8;
-/** Horizontal content padding of the strip. */
-export const MIRROR_SPACES_ROW_PADDING = 8;
-
 /** JS consumer bound of the opaque ownership identity, not a native contract. */
 export const MIRROR_SPACE_OWNERSHIP_MAX = 128;
 
@@ -169,32 +163,9 @@ export function spaceNumber(spaces: Spaces | null | undefined, space: string): n
   return index < 0 ? null : index + 1;
 }
 
-/** Strip metrics: narrow widths scroll, wide fit; padding included, no insets. */
-export function spacesRowLayout(input: {
-  readonly availableWidth: number;
-  readonly count: number;
-  /** Android passes its scaled 48+ target; iOS keeps the 44 pt default. */
-  readonly chipWidth?: number;
-}): { readonly contentWidth: number; readonly scrolls: boolean } {
-  const count = Math.max(0, Math.min(MIRROR_SPACES_MAX, Math.trunc(input.count)));
-  const chipWidth =
-    input.chipWidth !== undefined && Number.isFinite(input.chipWidth) && input.chipWidth > 0
-      ? input.chipWidth
-      : MIRROR_SPACE_CHIP_MIN_WIDTH;
-  const contentWidth =
-    count === 0
-      ? 0
-      : count * chipWidth + (count - 1) * MIRROR_SPACE_CHIP_GAP + 2 * MIRROR_SPACES_ROW_PADDING;
-  const width = Number.isFinite(input.availableWidth) ? Math.max(0, input.availableWidth) : 0;
-  return { contentWidth, scrolls: contentWidth > width };
-}
-
 /**
- * Conservative minimum widths of the capsule's parts at the default type
- * scale, in layout units. Used by `spacesShortcutFits` (may Spaces join
- * the row?): one width model, so the shortcut proof and the rendered row
- * cannot disagree. Disconnect is counted at its full word; the Display name
- * is budgeted at its cap.
+ * The capsule's part widths at the default type scale: one model shared by
+ * the shortcut proof and the rendered row, so they cannot disagree.
  */
 export const CAPSULE_SIDE_PADDING = 24;
 export const CAPSULE_GAP = 8;
@@ -238,28 +209,6 @@ export function spacesShortcutFits(input: {
     (controls - 1) * CAPSULE_GAP;
   const width = Number.isFinite(input.availableWidth) ? input.availableWidth : 0;
   return width >= required;
-}
-
-/**
- * The Display menu's Spaces row eligibility: the offer itself, at every
- * width. Ownership proves a live whole-display attachment and the receiver a
- * bound handoff; a running switch keeps the row so its mark stays visible
- * while `canSelect` is false. The row scrolls inside the popover, so it adds
- * no width demand to any other row.
- */
-export function spacesMenuModel(input: {
-  readonly spaces: Spaces | undefined;
-  readonly canSelect: boolean | undefined;
-  readonly ownership: string | undefined;
-  readonly receiver: boolean;
-  readonly switching?: string;
-}): { readonly current: number; readonly count: number } | null {
-  if (!input.receiver || !isSpaceOwnership(input.ownership)) return null;
-  const offer = validSpaces(input.spaces);
-  if (offer === null) return null;
-  const switching = input.switching !== undefined && offer.ids.includes(input.switching);
-  if (!canOfferSpaces(offer, input.canSelect) && !switching) return null;
-  return { current: offer.ids.indexOf(offer.current) + 1, count: offer.ids.length };
 }
 
 /**
