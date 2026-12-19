@@ -292,26 +292,18 @@ private struct SharingPane: View {
                              allow: { model.permissions.allowClipboard() })
             if AppModel.isAppShare {
                 Section {
-                    Toggle("Allow Terminal on paired devices", isOn: Binding(
-                        get: { settings.allowMacTerminal }, set: { model.setMacTerminalAllowed($0) }))
-                        .disabled(model.terminalSettingPending || model.localDesktopMode)
-                    if let problem = model.terminalSettingProblem { Warning(problem) }
                     if let hint = model.coordinator?.status.snapshot.terminalAccessHint {
                         HStack(alignment: .firstTextBaseline) {
                             Warning(hint.settingsWarning)
                             Button("Open Settings…") { model.permissions.openPrivacyPane(hint.step) }
                         }
                     }
-                    if model.terminalCleanupUnconfirmed {
-                        Button("Try Again") { model.setMacTerminalAllowed(false) }
-                            .disabled(model.terminalSettingPending || model.localDesktopMode)
-                    }
                 } header: {
                     Text("Terminal")
                 } footer: {
                     Footnote(model.localDesktopMode
                         ? "Unavailable in Full Desktop Mode. Return to Window Sharing to use Terminal."
-                        : "Paired devices can run shell commands as your Mac user while this Mac is unlocked. Turning this off closes their terminals.")
+                        : "Every paired device can run shell commands as your Mac user while this Mac is unlocked.")
                 }
                 if let remote = model.remote {
                     ReceivedFilesSection(remote: remote, volumes: model.permissions.removableVolumes)
@@ -343,29 +335,26 @@ private struct AudioPane: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Use device microphones", isOn: $settings.config.deviceMicrophone)
-                if settings.config.deviceMicrophone {
-                    switch micSetup {
-                    case .status(.ready):
-                        Footnote("AppShare Microphone is ready.")
-                    case .status(.driverNotLoaded):
-                        Warning("Install the AppShare Microphone driver, then restart the Mac.")
-                    case .status(.driverUnavailable):
-                        Warning("AppShare can’t use the loaded microphone driver. Install the driver that matches this AppShare build, then restart the Mac.")
-                    case .checking:
-                        Footnote("Checking AppShare Microphone…")
-                    case .notResponding:
-                        Footnote("The sound system isn’t responding. AppShare will try again when it answers.")
-                    }
+                switch micSetup {
+                case .status(.ready):
+                    Footnote("AppShare Microphone is ready.")
+                case .status(.driverNotLoaded):
+                    Warning("Install the AppShare Microphone driver, then restart the Mac.")
+                case .status(.driverUnavailable):
+                    Warning("AppShare can’t use the loaded microphone driver. Install the driver that matches this AppShare build, then restart the Mac.")
+                case .checking:
+                    Footnote("Checking AppShare Microphone…")
+                case .notResponding:
+                    Footnote("The sound system isn’t responding. AppShare will try again when it answers.")
                 }
-                if settings.config.deviceMicrophone && AppModel.isAppShare {
+                if AppModel.isAppShare {
                     Toggle("Make AppShare Microphone the Mac’s default input while sharing", isOn: $settings.pickerDefaultInput)
                         .padding(.leading, AppShareAppearance.checkboxTextInset)
                 }
             } header: {
                 Text("Microphone")
             } footer: {
-                Footnote("Choose AppShare Microphone in the shared app. Applies to windows chosen on a paired device. Apps using the Mac’s default input switch too. Active calls keep their input. AppShare restores the previous input when sharing ends.")
+                Footnote("A paired device may use its microphone as AppShare Microphone; pairing is the only permission. Choose AppShare Microphone in the shared app. Apps using the Mac’s default input switch too. Active calls keep their input. AppShare restores the previous input when sharing ends.")
             }
             Section {
                 Toggle("Send audio (beta)", isOn: $settings.config.sendAudio)
@@ -381,7 +370,7 @@ private struct AudioPane: View {
         // Core Audio stays off the main actor: the driver is asked on the microphone queue and this
         // pane shows its answer, "checking" while it has none, or that the sound system isn't
         // responding after a bounded wait.
-        .task(id: settings.config.deviceMicrophone) { await readMicSetup() }
+        .task { await readMicSetup() }
         // The driver can be installed while the pane is open: re-read when the app comes back.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await readMicSetup() }
@@ -389,7 +378,6 @@ private struct AudioPane: View {
     }
 
     private func readMicSetup() async {
-        guard settings.config.deviceMicrophone else { micSetup = .checking; return }
         guard let coordinator = model.coordinator else { micSetup = .checking; return }
         micSetup = .checking
         if let status = await coordinator.microphoneSetupStatus() {
@@ -870,7 +858,7 @@ struct PermissionsPane: View {
                     Text("Optional features")
                 }
             } footer: {
-                Footnote("Viewing needs none of these. Set up clipboard sharing in Sharing and device microphones in Audio. Choose app audio when sharing.")
+                Footnote("Viewing needs none of these. Set up clipboard sharing in Sharing. Choose app audio when sharing.")
             }
         }
         // A permission granted in System Settings arrives silently: the row and the step change

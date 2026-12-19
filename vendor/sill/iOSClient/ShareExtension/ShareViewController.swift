@@ -530,7 +530,7 @@ final class ShareViewController: UIViewController {
                     self.extensionContext?.completeRequest(returningItems: nil)
                 }
             case .rejected:
-                self.fail(message: "Connect AppShare to your paired Mac. In AppShare Settings on the Mac, open Devices and allow this device to send files. Update older Macs first.")
+                self.fail(message: "Connect AppShare to your paired Mac. A paired device may send files with no further Mac setting. Update older Macs first.")
             case .unreachable:
                 self.fail(message: "Open AppShare first (or keep AppShare in Split View or Picture in Picture), then share again.")
             }

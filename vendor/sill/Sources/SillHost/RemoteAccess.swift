@@ -103,28 +103,9 @@ package final class RemoteAccess {
         return HostFileStore.validate(fileFolder)
     }
 
-    package func allowFiles(_ allowed: Bool, device: PairedDeviceSummary) -> String? {
-        guard let store, let index = paired.firstIndex(where: {
-            $0.fingerprint == device.id && Date(timeIntervalSince1970: $0.pairedAt) == device.pairedAt
-        }) else { return "The pairing changed. Select the current device." }
-        if allowed, fileFolder.map({ HostFileStore.validate($0) }) != true {
-            return "Choose a writable destination in Received Files first."
-        }
-        guard let saved = try? store.readPaired(), saved == paired else {
-            return "AppShare couldn’t save this permission."
-        }
-        var next = paired
-        next[index].allowFileReceive = allowed
-        do { try store.savePaired(next, createIfMissing: false) } catch { return "AppShare couldn’t save this permission." }
-        paired = next
-        onFilesChanged?(next[index].fingerprintData, true)
-        publish()
-        return nil
-    }
-
-    /// Allow for a phone's microphone, the same way as `allowFiles`: the stored list must still be
-    /// this one, the whole list is saved first, and only then does this Mac's list change. Nil when
-    /// saved; otherwise why not, and nothing changed. The device stays paired.
+    /// Allow for a phone's microphone: the stored list must still be this one, the whole list is
+    /// saved first, and only then does this Mac's list change. Nil when saved; otherwise why not,
+    /// and nothing changed. The device stays paired.
     package func allowMicrophone(fingerprint: String) -> String? {
         guard let store else { return "The paired devices store is unavailable." }
         guard let saved = try? store.readPaired(), saved == paired else {
@@ -296,7 +277,8 @@ package final class RemoteAccess {
             launchRequirePairing = value.requirePairing
             self.store = store
             do { fileFolder = try store.loadFileFolder() ?? HostFileStore.defaultPath } catch { fileFolder = nil }
-            if paired.contains(where: { $0.allowFileReceive == true }), let fileFolder { HostFileStore.sweep(fileFolder) }
+            // Every paired device may send files now (#488), so any pairing keeps the folder swept.
+            if !paired.isEmpty, let fileFolder { HostFileStore.sweep(fileFolder) }
         case .failure(let error):
             identity = nil
             identityProblem = String(describing: error)
@@ -1569,11 +1551,9 @@ package final class RemoteAccess {
         let summaries = paired.sorted { $0.pairedAt < $1.pairedAt }.map { d -> PairedDeviceSummary in
             let prefix = d.fingerprintData.map(RemoteIdentity.shortName) ?? "?"
             let seen = lastSeen[prefix]
-            var summary = PairedDeviceSummary(id: d.fingerprint, keyPrefix: prefix,
+            return PairedDeviceSummary(id: d.fingerprint, keyPrefix: prefix,
                                        name: d.displayName, model: d.model, pairedAt: Date(timeIntervalSince1970: d.pairedAt),
                                        method: d.method, lastSeen: seen?.at, lastRoute: seen?.route)
-            summary.fileReceiveAllowed = d.allowFileReceive == true
-            return summary
         }
         let input = reach.map(Reachability.input)
         // A comparison waiting for the Mac's person stays in front of any window opened meanwhile.

@@ -30,11 +30,10 @@ struct SettingsPane: View {
                 }
                 Section("Clipboard") { Toggle("Share clipboard with devices", isOn: .constant(true)) }
                 Section("Microphone") {
-                    Toggle("Use device microphones", isOn: .constant(true))
                     Text("AppShare Microphone is ready.").font(.caption).foregroundStyle(.secondary)
-                    Toggle("Use as the shared app’s default input", isOn: .constant(true))
+                    Toggle("Make AppShare Microphone the Mac’s default input while sharing", isOn: .constant(true))
                 }
-                Section("Terminal") { Toggle("Allow Terminal on paired devices", isOn: .constant(false)) }
+                Section("Terminal") { Text("Every paired device can run shell commands as your Mac user while this Mac is unlocked.") }
                 Section("A long section, to make the pane want more than the fixed height") {
                     ForEach(0..<12, id: \.self) { row in
                         Toggle("Row \(row)", isOn: .constant(row.isMultiple(of: 2)))

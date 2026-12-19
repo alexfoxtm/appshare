@@ -562,7 +562,6 @@ package final class StreamCoordinator {
             self?.terminalSessionFinished(connection, attachment: attachment)
         })
     private let macTerminalEpoch = OSAllocatedUnfairLock(initialState: UInt64(0))
-    package private(set) var allowsMacTerminal = false
     private var scopedMicSetupHellos: [ObjectIdentifier: NWConnection] = [:]
     /// AppShare: connections whose hello said `scopedScroll` 1 (ScopedScroll): their scrolls are continuous.
     private var scopedSiblingFollowHellos: Set<ObjectIdentifier> = []
@@ -2229,7 +2228,7 @@ package final class StreamCoordinator {
                     let resume = hello.macTerminalResume == MacTerminal.resumeGeneration
                     self.macTerminalHellos[id] = (connection, resume,
                         resume && hello.macTerminalPersistence == MacTerminal.persistenceGeneration)
-                    if self.allowsMacTerminal { self.publishPicker(id) }
+                    self.publishPicker(id)
                 }
             }
             if hello.fileSend == UploadWire.generation {
@@ -7556,12 +7555,16 @@ package final class StreamCoordinator {
         let id = ObjectIdentifier(connection)
         let link = fileLinks[id]
         let route = link?.route ?? routes[id]
+        let device = route?.fingerprint.flatMap { remote?.pairedDevice(for: $0) }
         guard !synthetic, !shuttingDown, server.uploadAdmissionOpen,
               !revoked.contains(id), (link?.connection ?? connections[id]) === connection, connection.state == .ready,
               fileSendHellos[id]?.connection === connection, route?.encrypted == true,
-              let key = route?.fingerprint, link != nil || macTerminalPairings[id]?.fingerprint == key,
-              let device = remote?.pairedDevice(for: key), device.pairedAt == (link?.pairedAt ?? macTerminalPairings[id]?.pairedAt),
-              device.allowFileReceive == true, let folder = remote?.fileFolder else { return nil }
+              link != nil || macTerminalPairings[id]?.fingerprint == route?.fingerprint,
+              // Pairing is the only permission (#488): Send Files follows the trust list, never a
+              // second switch. The pairing's generation must still be the one connected.
+              DeviceAccess.allows(.fileReceive, paired: device != nil),
+              let device, device.pairedAt == (link?.pairedAt ?? macTerminalPairings[id]?.pairedAt),
+              let folder = remote?.fileFolder else { return nil }
         return folder
     }
 
@@ -7944,8 +7947,8 @@ extension StreamCoordinator {
     package var fileTransferRecipients: [ScopedRecipientChoice] {
         guard !shuttingDown, lockReading == .unlocked else { return [] }
         return connections.compactMap { id, connection in
-            guard !revoked.contains(id), sessionPaired(id), connection.state == .ready,
-                  fileReceiveHellos[id] === connection,
+            guard !revoked.contains(id), DeviceAccess.allows(.fileSend, paired: sessionPaired(id)),
+                  connection.state == .ready, fileReceiveHellos[id] === connection,
                   let route = routes[id], route.encrypted, let fingerprint = route.fingerprint else { return nil }
             let name = route.pairedName ?? "Paired device"
             let address = String(describing: connection.endpoint)
@@ -11039,18 +11042,11 @@ extension StreamCoordinator {
         keeper.clear(acceptDurableIntent: acceptDurableIntent, completed: completed)
     }
 
-    package func setMacTerminalAllowed(_ enabled: Bool, completed: @escaping @MainActor (Bool) -> Void = { _ in }) {
-        allowsMacTerminal = enabled && scopedWindowMode
-        if !allowsMacTerminal { retireTerminalRequests() }
-        if allowsMacTerminal { completed(true) }
-        else { endMacTerminals(reason: .unavailable, completed: completed) }
-        republishPickers()
-    }
-
-    package func prepareMacTerminals(enabled: Bool) async {
-        allowsMacTerminal = enabled && scopedWindowMode
+    /// Terminal follows the mode, not a switch (#488): one-window AppShare offers it to every
+    /// paired device, and full-desktop mode never does. The keeper is reconciled at launch.
+    package func prepareMacTerminals() async {
         await macTerminal.reconcileKeeper(host: remote?.identity?.fingerprint,
-                                          pairings: remote?.pairedAtByFingerprint ?? [:], enabled: allowsMacTerminal)
+                                          pairings: remote?.pairedAtByFingerprint ?? [:], enabled: scopedWindowMode)
     }
 
     private func endMacTerminals(reason: MacTerminal.EndReason, completed: @escaping @MainActor (Bool) -> Void) {
@@ -11076,10 +11072,12 @@ extension StreamCoordinator {
     }
 
     private func offersMacTerminal(to id: ObjectIdentifier, _ connection: NWConnection) -> Bool {
-        allowsMacTerminal && scopedWindowMode && !synthetic && !shuttingDown
+        scopedWindowMode && !synthetic && !shuttingDown
             && remote?.identity != nil
             && lockGate.established && lockReading == .unlocked && !revoked.contains(id)
-            && sessionPaired(id) && routes[id]?.encrypted == true && currentMacTerminalPairing(for: id) != nil
+            // Pairing is the only permission (#488): no separate Terminal switch.
+            && DeviceAccess.allows(.terminal, paired: sessionPaired(id))
+            && routes[id]?.encrypted == true && currentMacTerminalPairing(for: id) != nil
             && connections[id] === connection && macTerminalHellos[id]?.connection === connection && connection.state == .ready
     }
 
@@ -20494,6 +20492,12 @@ extension StreamCoordinator {
         let id = mirror.recipient
         if mic { mirrorAudio?.micRequest = ask.request; mirrorAudio?.mic = .denied }
         else { mirrorAudio?.soundRequest = ask.request; mirrorAudio?.sound = .denied }
+        // Pairing is the only permission (#488): a paired device's ask is approved without a
+        // question at the Mac. The prompt stays for a connection the trust list does not know.
+        if sessionPaired(id) {
+            approveMirrorAudio(ask, mirror: mirror, mic: mic, current: current)
+            return
+        }
         guard !localPromptShowing, !shuttingDown, let name = routes[id]?.pairedName else {
             publishPicker(id)
             return
@@ -20510,27 +20514,42 @@ extension StreamCoordinator {
             }
             guard self.mirrorAudio?.scope == ask.scope,
                   (mic ? self.mirrorAudio?.micRequest : self.mirrorAudio?.soundRequest) == ask.request else { return }
-            if mic { self.mirrorAudio?.mic = .denied } else { self.mirrorAudio?.sound = .denied }
-            guard allow, current(), self.localPrompts == [.mirrorAudio], !self.shuttingDown,
-                  self.viewerModeOwner == id, self.scopedCaptureStillAllowed() else { return }
-            if mic {
-                guard let connection = self.connections[id] else { return }
-                let armed = self.phoneMicrophoneArm(connection, mirrorRequest: ask.request)
-                if MirrorMicrophoneApproval.apply(armed: armed, request: ask.request, to: self.publication,
-                                                  generation: mirror.generation, epoch: mirror.epoch) != nil {
-                    self.micStates[id] = MicrophoneState(state: MicrophoneState.idle, codecs: MicrophoneCodec.hostTakes)
-                    self.mirrorAudio?.mic = .on
-                } else {
-                    self.micStates[id] = nil
-                }
-            } else if self.publication.setMirrorAudio(mic: false, request: ask.request, generation: mirror.generation,
-                                                       epoch: mirror.epoch) {
-                self.mirrorAudio?.sound = .on
+            guard allow else {
+                if mic { self.mirrorAudio?.mic = .denied } else { self.mirrorAudio?.sound = .denied }
+                return
             }
+            guard self.localPrompts == [.mirrorAudio] else { return }
+            self.approveMirrorAudio(ask, mirror: mirror, mic: mic, current: current)
         }
         mirrorAudioPrompt = prompt
         gatheredDesktop?.monitor.approvalWindow = prompt.window
         prompt.show()
+    }
+
+    /// Takes an approved Mirror audio ask for this exact capture: arms the phone's microphone or
+    /// subscribes the Mac's sound. The answer is a person's Allow, or pairing itself for a paired
+    /// device (#488); both run the same checks.
+    private func approveMirrorAudio(_ ask: MirrorAudioRequest, mirror: MirrorCapture, mic: Bool,
+                                    current: @escaping () -> Bool) {
+        let id = mirror.recipient
+        guard mirrorAudio?.scope == ask.scope,
+              (mic ? mirrorAudio?.micRequest : mirrorAudio?.soundRequest) == ask.request else { return }
+        if mic { mirrorAudio?.mic = .denied } else { mirrorAudio?.sound = .denied }
+        guard current(), !shuttingDown, viewerModeOwner == id, scopedCaptureStillAllowed() else { return }
+        if mic {
+            guard let connection = connections[id] else { return }
+            let armed = phoneMicrophoneArm(connection, mirrorRequest: ask.request)
+            if MirrorMicrophoneApproval.apply(armed: armed, request: ask.request, to: publication,
+                                              generation: mirror.generation, epoch: mirror.epoch) != nil {
+                micStates[id] = MicrophoneState(state: MicrophoneState.idle, codecs: MicrophoneCodec.hostTakes)
+                mirrorAudio?.mic = .on
+            } else {
+                micStates[id] = nil
+            }
+        } else if publication.setMirrorAudio(mic: false, request: ask.request, generation: mirror.generation,
+                                             epoch: mirror.epoch) {
+            mirrorAudio?.sound = .on
+        }
     }
 
     /// The phone's session mic button came on. While it is on every app may hear the phone, and the
@@ -20542,8 +20561,7 @@ extension StreamCoordinator {
     package func phoneMicrophoneArm(_ connection: NWConnection, mirrorRequest: String? = nil) -> Bool {
         let session = ObjectIdentifier(connection)
         let mirror = mirrorCapture
-        let grant = routes[session]?.fingerprint.flatMap { remote?.pairedDevice(for: $0)?.microphoneGrant }
-        switch PhoneMicrophoneTrust.decide(paired: sessionPaired(session), grant: grant) {
+        switch PhoneMicrophoneTrust.decide(paired: sessionPaired(session)) {
         case .arm:
             break
         case .needsTrust:

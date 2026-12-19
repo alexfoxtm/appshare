@@ -677,7 +677,7 @@ public enum MicrophonePolicy {
             "\(mac) is using \(other)’s microphone. Turn this on to use this \(device)’s instead."
         }
         public static func macOff(mac: String) -> String {
-            "Turn on Use device microphones in AppShare’s settings on \(mac) to use this."
+            "\(mac) isn’t taking a microphone right now."
         }
         public static func notReady(mac: String) -> String {
             "Set up AppShare Microphone in AppShare’s settings on \(mac) to use this."
@@ -711,7 +711,7 @@ public enum MicrophonePolicy {
         public static let whyOffConsole = "another user is on the screen"
         public static func why(_ r: Host.Refusal) -> String {
             switch r {
-            case .off: return "Use device microphones is off"
+            case .off: return "this Mac isn’t taking a microphone"
             case .notReady: return "AppShare Microphone isn’t set up"
             case .unpaired: return "it isn’t paired with this Mac"
             case .refused: return "it sent more than this Mac takes"

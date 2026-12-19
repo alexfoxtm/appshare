@@ -18,16 +18,19 @@ enum MicrophoneGrant {
         case granted
     }
 
-    /// The grant for a pairing's stored key pin (PairedDevice.fingerprint).
+    /// The grant for a pairing's stored key pin (PairedDevice.fingerprint). Pairing is the
+    /// permission (#488): a device on the trust list is granted, with no second question. The
+    /// stored per-device grant is no longer consulted; the one prompt is kept for a future ask
+    /// that pairing does not answer.
     static func trust(of fingerprint: String, in devices: [PairedDevice]) -> Trust {
-        guard let device = devices.first(where: { $0.fingerprint == fingerprint }) else { return .notPaired }
-        return device.microphoneGrant == true ? .granted : .needsTrust
+        guard devices.contains(where: { $0.fingerprint == fingerprint }) else { return .notPaired }
+        return .granted
     }
 
     /// The same, for a live session's key (ClientRoute.fingerprint).
     static func trust(of fingerprint: Data, in devices: [PairedDevice]) -> Trust {
-        guard let device = devices.first(where: { $0.fingerprintData == fingerprint }) else { return .notPaired }
-        return device.microphoneGrant == true ? .granted : .needsTrust
+        guard devices.contains(where: { $0.fingerprintData == fingerprint }) else { return .notPaired }
+        return .granted
     }
 
     /// Allow: saves the grant in the pairing store first. Nil when saved; otherwise why not, and

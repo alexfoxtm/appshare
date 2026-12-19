@@ -493,8 +493,8 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   share's opt-in, temporary default-input route: journal first, never over a live call, yields to the person's
   choice, restored at every exit and at launch; pure), both checked by `Tests/checks/mic-route`. Only a test host makes a
   receiver in this part: the CLI never says `microphone`, and Sill.app gets its receiver with Sill Microphone.
-  `HostConfig.deviceMicrophone` (Use iPhone and iPad microphones, the Mac's alone, off in `standard` and `app`;
-  Sill.app's key `deviceMicrophone`) is its switch.
+  `HostConfig.deviceMicrophone` (Use iPhone and iPad microphones, the Mac's alone; off in `standard`, and
+  AppShare's Settings always construct it on, since pairing is the only permission, #488) is its switch.
   A sleeping display (issue #134): `DisplayWake` (which of a device's messages
   are a person at it, so the host declares user activity on the Mac for it, as
   a key press would: a session's connect every time, kinds 7, 8, 15, 25 and 28

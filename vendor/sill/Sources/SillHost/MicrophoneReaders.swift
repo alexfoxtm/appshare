@@ -101,9 +101,11 @@ enum PhoneMicrophoneTrust {
         case notPaired
     }
 
-    static func decide(paired: Bool, grant: Bool?) -> Decision {
+    /// Pairing decides (#488): a paired device arms, and nothing else does. The stored
+    /// per-device grant no longer takes part.
+    static func decide(paired: Bool) -> Decision {
         guard paired else { return .notPaired }
-        return grant == true ? .arm : .needsTrust
+        return .arm
     }
 }
 

@@ -387,7 +387,7 @@ struct PairDeviceView: View {
                     Warning(Self.wrongCodeLine(wrongFrom: wrongFrom, triesLeft: triesLeft))
                 }
                 if !localDesktopMode {
-                    Text("Pair only devices you trust. A paired device can control this Mac and use Terminal when enabled.")
+                    Text("Pair only devices you trust. A paired device can control this Mac and use Terminal.")
                         .font(.callout)
                         .foregroundStyle(AppShareAppearance.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -408,7 +408,7 @@ struct PairDeviceView: View {
                 }
                 ComparisonDigits(code: code)
                     .frame(maxWidth: .infinity)
-                Text("A trusted device can control this Mac and use Terminal when enabled. If the digits differ, choose Don’t Trust.")
+                Text("A trusted device can control this Mac and use Terminal. If the digits differ, choose Don’t Trust.")
                     .font(.callout)
                     .foregroundStyle(AppShareAppearance.secondary)
                     .fixedSize(horizontal: false, vertical: true)
