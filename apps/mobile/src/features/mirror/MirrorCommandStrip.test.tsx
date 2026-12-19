@@ -200,6 +200,18 @@ test("a key press shrinks over 140 ms and leaves at once under reduced motion", 
     expect(pressMotion.timings).toEqual([{ toValue: 0.96, duration: 140 }]);
     await release(command);
     expect(pressMotion.timings[1]).toEqual({ toValue: 1, duration: 140 });
+    // A held key's auto-repeat is more onPress, never another onPressIn: the
+    // press timing is not restarted per repeat.
+    const repeat = screen.button("Arrow left key");
+    pressMotion.timings.length = 0;
+    await pressIn(repeat);
+    expect(pressMotion.timings).toHaveLength(1);
+    act(() => {
+      repeat.click();
+      repeat.click();
+      repeat.click();
+    });
+    expect(pressMotion.timings).toHaveLength(1);
   } finally {
     await screen.dispose();
   }

@@ -149,6 +149,8 @@ export type MirrorChromeActions = {
   readonly helpVisible: boolean;
   /** The ⋯ rows, already resolved by the stage. */
   readonly menu?: ReadonlyArray<DuoRailMenuAction>;
+  /** The native ⋯ menu left: the stage arms its post-dismiss pointer guard. */
+  readonly onMenuDismiss?: () => void;
   /** The anchored surfaces those items open, so each one reports expanded. */
   readonly displayOpen?: boolean;
   readonly helpOpen?: boolean;
@@ -473,7 +475,13 @@ export function MirrorTopBar(
           expanded={props.helpOpen === true}
         />
       ) : null}
-      <MirrorMenu actions={props.menu ?? []} onOpenChange={setMoreOpen}>
+      <MirrorMenu
+        actions={props.menu ?? []}
+        onOpenChange={(open) => {
+          setMoreOpen(open);
+          if (!open) props.onMenuDismiss?.();
+        }}
+      >
         <RoundButton
           buttonRef={props.overflowButtonRef}
           label={gt`More options`}

@@ -143,6 +143,7 @@ import {
   type MicrophoneState,
 } from "./MicrophoneControl.ts";
 import { useMirrorMenuActions } from "./MirrorOverflowMenu";
+import type { DuoRailMenuAction } from "../../components/ui/DuoRail";
 import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
 import { mirrorKeysShown } from "./mirrorKeys.ts";
 import type { MirrorSpaceAdmission, MirrorSpaceRequest } from "./mirrorSpaces.ts";
@@ -586,8 +587,7 @@ export function MirrorStage(props: {
     openingRef.current = retire(current);
     pendingFocusRef.current = null;
     setPicker(null);
-    holdPicturePointer();
-  }, [holdPicturePointer]);
+  }, []);
 
   // One token per opening: the session's own retireRouteFocus bumps the
   // generation on the same events, so the opening must retire with it rather
@@ -2193,8 +2193,7 @@ export function MirrorStage(props: {
     openingRef.current = retired;
     pendingFocusRef.current = null;
     setPicker(null);
-    holdPicturePointer();
-  }, [unreachableOpening, holdPicturePointer]);
+  }, [unreachableOpening]);
   const toggleDisplay = makeToggle(() => openingRef.current, held);
   // Same condition as the opening guard, except that an open card can always be
   // closed from the button that opened it.
@@ -2392,6 +2391,28 @@ export function MirrorStage(props: {
     help: helpButtonVisible ? null : () => openHelp("more"),
     windowShare: windowShareLive,
   });
+  // Every menu row that acts arms the pointer guard too: the native menu goes
+  // away on the same tap, and the Duo rail's Toolbar.Menu has no close callback
+  // the stage can observe. An outside tap is the system menu's own responder on
+  // both bars, so it never reaches the picture; the top bar's close is guarded
+  // through onOpenChange below.
+  const guardedMenu: ReadonlyArray<DuoRailMenuAction> = mirrorMenu.map(
+    function guardMenuRow(action): DuoRailMenuAction {
+      if (action.actions !== undefined) {
+        return { ...action, actions: action.actions.map(guardMenuRow) };
+      }
+      const onPress = action.onPress;
+      return onPress === undefined
+        ? action
+        : {
+            ...action,
+            onPress: () => {
+              holdPicturePointer();
+              onPress();
+            },
+          };
+    },
+  );
 
   return (
     <View
@@ -2407,7 +2428,7 @@ export function MirrorStage(props: {
           displayDisabled={displayDisabled}
           onOpenDisplay={onOpenDisplay}
           onDisconnect={disconnectFromExit}
-          menu={mirrorMenu}
+          menu={guardedMenu}
           keyboard={railKeyboard}
           inputMode={inputModeControl ?? null}
           match={matchOffered ? { onPress: matchDevice } : null}
@@ -2467,7 +2488,8 @@ export function MirrorStage(props: {
                     onOpenDisplay={onOpenDisplay}
                     onDisconnect={disconnectFromExit}
                     onHelp={() => openHelp("help")}
-                    menu={mirrorMenu}
+                    menu={guardedMenu}
+                    onMenuDismiss={holdPicturePointer}
                     helpVisible={helpButtonVisible}
                     helpOpen={helpOpen}
                     keyboard={railChrome.keyboardInTopBar ? railKeyboard : null}
@@ -2874,7 +2896,9 @@ export function MirrorStage(props: {
             onExit={props.onClose}
           />
         )}
-        {pictureGuarded ? (
+        {pictureGuarded && mountPicture && MirrorView ? (
+          // Only over a live picture: the inactive panel's own buttons must
+          // never be swallowed by a guard armed as the picture retires.
           // The dismissed overlay's tap has already ended; this catches any
           // second touch or delayed up that would otherwise click the Mac.
           <View

@@ -199,8 +199,10 @@ export function MirrorCommandStrip(props: {
   readonly contentInset?: { readonly left: number; readonly right: number };
 }) {
   const gt = useGT();
-  // One subscription for the row: the platform preference, read once.
-  const reduceMotion = useReduceMotion() === true;
+  // One subscription for the row. An unknown preference counts as reduced
+  // motion, the same rule `zoomAnimated` applies: never animate before the
+  // platform has answered.
+  const reduceMotion = useReduceMotion() !== false;
   // The row's viewport, content and offset decide which edge still hides keys:
   // a one-row strip has no room for a second row, so the fade is its cue.
   const scrollMetricsRef = useRef({
