@@ -128,14 +128,18 @@ import {
   type MirrorMicrophoneControl,
 } from "./MirrorChromeSurface";
 import {
+  MICROPHONE_ANSWER_TIMEOUT_MS,
   MICROPHONE_ARM,
-  MICROPHONE_DISARM,
   MICROPHONE_IDLE,
   microphoneAnswered,
-  microphoneCommand,
+  microphoneExpired,
+  microphonePending,
+  microphonePress,
+  microphoneRefused,
   microphoneSent,
   microphoneSession,
   type MicrophoneCommand,
+  type MicrophoneNotice,
   type MicrophoneState,
 } from "./MicrophoneControl.ts";
 import { MirrorOverflowMenu, type MirrorMenuPage } from "./MirrorOverflowMenu";
@@ -149,6 +153,7 @@ import {
 } from "./mirrorSpaces.ts";
 import {
   describeCloseGuidance,
+  describeMicrophoneNotice,
   disconnectConfirmation,
   describeCloseReason,
   describeShareEndReason,
@@ -264,12 +269,15 @@ function foldMicrophone(
         "microphone.armed",
       );
     case "pending":
-      return next.phase === "on"
-        ? microphoneSent(next, MICROPHONE_DISARM)
-        : microphoneSent(next, MICROPHONE_ARM);
+      return microphonePending(next);
     case "denied":
-      return microphoneAnswered(microphoneSent(next, MICROPHONE_ARM), "microphone.denied");
+      return microphoneRefused(next);
     case "off":
+      // While an arm awaits its first answer, an off is the publication from
+      // before the tap, not a stop - also after the local wait expired, so a
+      // late denial can still name the trust question. Once the Mac named a
+      // state, off is its answer and the button goes idle.
+      if (next.phase === "arming" && next.waiting !== "mac") return next;
       return microphoneAnswered(
         next,
         notice === "replaced" ? "microphone.replaced" : "microphone.stopped",
@@ -288,14 +296,18 @@ function buildMicrophoneControl(input: {
   readonly inSession: boolean;
   readonly mic: MicAudioState;
   readonly notice: MicNotice | null;
-  readonly onCommand: (command: MicrophoneCommand) => void;
+  readonly onCommand: (command: MicrophoneCommand, sent: MicrophoneState) => void;
 }): MirrorMicrophoneControl {
   const state = foldMicrophone(input.previous, input.inSession, input.mic, input.notice);
+  // One press per closure: the second tap of a double tap reads the first
+  // tap's in-flight state instead of the last publication.
+  let current = state;
   return {
     state,
     onPress: () => {
-      const command = microphoneCommand(state);
-      if (command !== null) input.onCommand(command);
+      const press = microphonePress(current);
+      current = press.state;
+      if (press.command !== null) input.onCommand(press.command, press.state);
     },
   };
 }
@@ -748,21 +760,59 @@ export function MirrorStage(props: {
   const capsuleSlotFree = showChrome;
   /** The last publication's answer: a stop is a change from on, not fresh idle. */
   const microphoneState = useRef<MicrophoneState>(MICROPHONE_IDLE);
+  // A tap is a local fact before the Mac's next publication: this re-render
+  // records it as pending and starts its timeout.
+  const [, refreshMicrophone] = useReducer((tick: number) => tick + 1, 0);
+  /** The timeout's one act: free the button and draw the result. */
+  const expireMicrophone = useCallback(() => {
+    microphoneState.current = microphoneExpired(microphoneState.current);
+    refreshMicrophone();
+  }, []);
   const sessionMicrophone = buildMicrophoneControl({
     // oxlint-disable-next-line react/refs -- the previous publication is the fold's input; nothing else keeps that history
     previous: microphoneState.current,
     inSession: microphoneOffered && mountPicture,
     mic: micAudio?.mic ?? "unavailable",
     notice: readMicNotice(micAudio),
-    onCommand: (command) => {
+    onCommand: (command, sent) => {
+      microphoneState.current = sent;
+      refreshMicrophone();
       void session.setMirrorAudio(command, command === MICROPHONE_ARM).then((message) => {
-        if (message !== null) setNotice(message);
+        if (message === null) return;
+        // The mic's own fallback names the refusal; the generic bridge line
+        // ("This Mac is not offering that.") would replace it with less.
+        if (microphoneState.current.notice !== null) return;
+        setNotice(message);
       });
     },
   });
   // oxlint-disable-next-line react/refs -- records this publication for the next fold
   microphoneState.current = sessionMicrophone.state;
   const microphone = microphoneOffered ? sessionMicrophone : null;
+  const microphonePhase = sessionMicrophone.state.phase;
+  const microphoneWaiting = sessionMicrophone.state.waiting;
+  // An unanswered command frees the button after a short wait. Once the Mac
+  // names a state for it, its permission or trust sheet may stay open, so the
+  // Mac owns the wait from then on; an expired wait is not timed again.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the timeout is a timer for the in-flight wire command
+  useEffect(() => {
+    if (microphonePhase !== "arming" && microphonePhase !== "disarming") return;
+    if (microphoneWaiting !== null) return;
+    const timer = setTimeout(expireMicrophone, MICROPHONE_ANSWER_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [microphonePhase, microphoneWaiting, expireMicrophone]);
+  const microphoneNotice = sessionMicrophone.state.notice;
+  const shownMicrophoneNotice = useRef<MicrophoneNotice>(null);
+  // The Mac's fallback notice reaches the stage's visible notice line; a held
+  // notice is drawn once, and a cleared one may speak again later.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the Mac's published notice is an external source for the notice line
+  useEffect(() => {
+    if (microphoneNotice === shownMicrophoneNotice.current) return;
+    shownMicrophoneNotice.current = microphoneNotice;
+    if (microphoneNotice === null) return;
+    // oxlint-disable-next-line react/set-state-in-effect -- the notice line must follow the Mac's publication
+    setNotice(describeMicrophoneNotice(microphoneNotice));
+  }, [microphoneNotice]);
   // The Keyboard switch folds into the rail. It draws whenever the slot is
   // free and is disabled - never removed - while no live grant can act.
   // Hiding is local, so a drawn IME stays dismissible after the grant ends.

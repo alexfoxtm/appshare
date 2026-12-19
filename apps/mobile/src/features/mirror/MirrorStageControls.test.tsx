@@ -579,7 +579,8 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   expect(ui.button("Microphone")).not.toBeNull();
   expect(harness.announce).toHaveBeenCalledOnce();
   expect(harness.announce).toHaveBeenCalledWith("Phone microphone stopped");
-  expect(ui.text()).not.toContain("Phone microphone stopped");
+  // The same sentence is now drawn, not only spoken.
+  expect(ui.text()).toContain("Phone microphone stopped");
 
   // The same off publication again is not a second stop.
   await ui.rerender();
@@ -623,6 +624,7 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   await ui.rerender();
   expect(harness.announce).toHaveBeenCalledTimes(2);
   expect(harness.announce).toHaveBeenLastCalledWith("Another phone took the microphone");
+  expect(ui.text()).toContain("Another phone took the microphone");
 
   // The button's on command is the arm string, not the older mic feature.
   await ui.press("Microphone");
@@ -643,6 +645,138 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   };
   await ui.rerender();
   expect(ui.button("Microphone")).toBeNull();
+});
+
+it("sends one arm for a double tap before the Mac answers", async () => {
+  harness.width = 320;
+  const setMirrorAudio = vi.fn(async () => null);
+  const micSources = {
+    screen: {
+      ...sources.screen,
+      mirrorAudio: { revision: "audio-1", sound: "off" as const, mic: "off" as const },
+    },
+    window: { offered: false },
+  };
+  current = session({
+    share: {
+      phase: "sharing",
+      target: "screen",
+      displayId: "a",
+      picture: { width: 100, height: 100 },
+    },
+    sources: micSources,
+    sourcePublication: micSources,
+    setMirrorAudio,
+  });
+  await using ui = await renderStage();
+
+  // The first tap records arming before the Mac publishes it, so the second
+  // tap of a fast double tap finds the button pending and sends nothing.
+  await ui.press("Microphone");
+  await ui.press("Microphone");
+  expect(setMirrorAudio).toHaveBeenCalledOnce();
+  expect(setMirrorAudio).toHaveBeenCalledWith("microphone.arm", true);
+});
+
+it("names a phone denial and a trust refusal in the notice line", async () => {
+  harness.width = 320;
+  const share = {
+    phase: "sharing" as const,
+    target: "screen" as const,
+    displayId: "a",
+    picture: { width: 100, height: 100 },
+  };
+  const micSources = {
+    screen: {
+      ...sources.screen,
+      mirrorAudio: { revision: "audio-1", sound: "off" as const, mic: "denied" as const },
+    },
+    window: { offered: false },
+  };
+  current = session({
+    share,
+    sources: micSources,
+    sourcePublication: micSources,
+    // The Mac's refusal also fails the command with its generic bridge line.
+    setMirrorAudio: async () => "This Mac is not offering that.",
+  });
+  await using ui = await renderStage();
+
+  // A refused state nobody asked for is the phone's own denial.
+  expect(ui.text()).toContain("Microphone access was denied");
+
+  // An arm answered with denied is the Mac's one-time trust question, and
+  // the generic bridge line never replaces the specific one.
+  await ui.press("Microphone");
+  expect(ui.text()).toContain("Allow microphone access on the Mac");
+  expect(ui.text()).not.toContain("This Mac is not offering that.");
+});
+
+it("keeps the mic pending while the Mac answers, and frees it when it never does", async () => {
+  vi.useFakeTimers();
+  try {
+    harness.width = 320;
+    // The keyboard holds the chrome up, so the long waits below never tuck
+    // the button away before the timeout under test.
+    harness.keyboardHeight = 200;
+    const setMirrorAudio = vi.fn(async () => null);
+    const share = {
+      phase: "sharing" as const,
+      target: "screen" as const,
+      displayId: "a",
+      picture: { width: 100, height: 100 },
+    };
+    const micSources = (mic: "off" | "pending" | "denied") => ({
+      screen: {
+        ...sources.screen,
+        mirrorAudio: { revision: "audio-1", sound: "off" as const, mic },
+      },
+      window: { offered: false },
+    });
+    current = session({
+      share,
+      sources: micSources("off"),
+      sourcePublication: micSources("off"),
+      setMirrorAudio,
+    });
+    await using ui = await renderStage();
+
+    // No answer: the short wait frees the button.
+    await ui.press("Microphone");
+    expect(ui.button("Microphone")?.disabled).toBe(true);
+    // Past the local wait, still inside the chrome's idle window.
+    await ui.advance(3_100);
+    expect(ui.button("Microphone")?.disabled).toBe(false);
+
+    // A denial that arrives after the wait still belongs to the arm: it is
+    // the Mac's trust question, not a plain denial.
+    const denied = micSources("denied");
+    current = session({ share, sources: denied, sourcePublication: denied, setMirrorAudio });
+    await ui.rerender();
+    expect(ui.text()).toContain("Allow microphone access on the Mac");
+
+    // The Mac takes the next ask: its sheet may stay open, so the button
+    // stays pending past the local timeout instead of looking idle.
+    await ui.press("Microphone");
+    const pending = micSources("pending");
+    current = session({
+      share,
+      sources: pending,
+      sourcePublication: pending,
+      setMirrorAudio,
+    });
+    await ui.rerender();
+    await ui.advance(10_000);
+    expect(ui.button("Microphone")?.disabled).toBe(true);
+
+    // A plain off after pending is the Mac's answer: the button goes idle.
+    const off = micSources("off");
+    current = session({ share, sources: off, sourcePublication: off, setMirrorAudio });
+    await ui.rerender();
+    expect(ui.button("Microphone")?.disabled).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("confirms before leaving a live Mirror session to send files", async () => {
