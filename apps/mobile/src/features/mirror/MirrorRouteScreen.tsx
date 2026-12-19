@@ -70,12 +70,7 @@ export function MirrorRouteScreen(props: {
   /** That background outlived the posture grace: it is a leave. */
   const [backgroundSettled, setBackgroundSettled] = useState(false);
   const leavingSettled = leaving && backgroundSettled;
-  const presence = mirrorPresence(
-    appState,
-    isFocused,
-    Platform.OS,
-    leaving && !backgroundSettled,
-  );
+  const presence = mirrorPresence(appState, isFocused, Platform.OS, leaving && !backgroundSettled);
   // An iOS inactive is an interruption, not a blur: the press stays. A
   // background inside the grace is the same interruption: a posture change
   // hands the scene over and can report it for a moment.
