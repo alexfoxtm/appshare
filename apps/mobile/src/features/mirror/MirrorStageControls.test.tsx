@@ -568,6 +568,40 @@ it("keeps the Duo rail up for 8 s after it opens, even on a reported hinge", asy
   }
 });
 
+it("holds the bar while a window request is pending and starts a fresh wait when it clears", async () => {
+  vi.useFakeTimers();
+  try {
+    const share = {
+      phase: "sharing" as const,
+      target: "screen" as const,
+      displayId: "a",
+      picture: { width: 900, height: 600 },
+    };
+    current = session({
+      pendingWindow: { macId: "mac-1", owner: "attempt-a" },
+      share,
+    });
+    await using ui = await renderStage();
+    expect(ui.button("Open display options")).not.toBeNull();
+    // A pending window request holds the chrome past the 4 s wait.
+    await ui.advance(20_000);
+    expect(ui.button("Open display options")).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+
+    // Clearing the request releases the hold and starts a full fresh wait.
+    current = session({ pendingWindow: null, share });
+    await ui.rerender();
+    await ui.advance(3_999);
+    expect(ui.button("Open display options")).not.toBeNull();
+    expect(ui.button("Show controls")).toBeNull();
+    await ui.advance(1);
+    expect(ui.button("Open display options")).toBeNull();
+    expect(ui.button("Show controls")).not.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("stages a stalled window start, offers Try again, and a late picture removes both", async () => {
   vi.useFakeTimers();
   try {

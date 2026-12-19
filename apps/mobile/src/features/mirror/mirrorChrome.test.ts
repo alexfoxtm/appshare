@@ -1662,6 +1662,125 @@ test("a tucked chrome reserves nothing: the picture takes the whole window", () 
   expect(chrome.content).toEqual({ x: 0, y: 0, width: window.width, height: window.height });
 });
 
+test.each([
+  {
+    name: "iPad landscape with an IME, key row, window chrome and microphone",
+    device: "ipad",
+    input: base({
+      platform: "ios",
+      iphone: false,
+      window: { width: 1366, height: 1024 },
+      safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+      keyboardReservedHeight: 300,
+      keysOpen: true,
+      windowed: true,
+      microphone: true,
+      tucked: true,
+    }),
+  },
+  {
+    name: "iPhone portrait with the software keyboard",
+    device: "iphone",
+    input: base({
+      platform: "ios",
+      iphone: true,
+      window: { width: 390, height: 844 },
+      safeArea: { top: 59, bottom: 34, left: 0, right: 0 },
+      keyboardReservedHeight: 336,
+      tucked: true,
+    }),
+  },
+  {
+    name: "Duo with a left system bar",
+    device: "duo",
+    input: base({
+      platform: "ios",
+      duo: true,
+      window: { width: 951, height: 669 },
+      safeArea: { top: 0, bottom: 34, left: 84, right: 0 },
+      metrics: {
+        width: 951,
+        height: 669,
+        safeArea: { top: 0, bottom: 34, left: 84, right: 0 },
+        hasHinge: true,
+        horizontalSizeClass: "regular",
+        verticalBarEdge: "left",
+        reservedRegions: [],
+      },
+      tucked: true,
+    }),
+  },
+  {
+    name: "Galaxy Flex fold",
+    device: "galaxy",
+    input: base({ hinge: horizontalHinge(420, 712), tucked: true }),
+  },
+  {
+    name: "Galaxy book fold",
+    device: "galaxy",
+    input: base({ hinge: verticalHinge(356, 844), tucked: true }),
+  },
+  {
+    name: "negative window bounds",
+    device: "galaxy",
+    input: base({ window: { width: -100, height: -50 }, tucked: true }),
+  },
+  {
+    name: "zero window bounds",
+    device: "galaxy",
+    input: base({ window: { width: 0, height: 0 }, tucked: true }),
+  },
+] as const)("a tucked $name chrome drops every band, rail and fold", ({ device, input }) => {
+  const width = Math.max(0, input.window.width);
+  const height = Math.max(0, input.window.height);
+  expect(deriveMirrorChrome(input)).toEqual({
+    device,
+    vertical: false,
+    topBar: null,
+    bottomBand: { x: 0, y: height, width: 0, height: 0 },
+    keyboardButton: null,
+    keyboardInTopBar: false,
+    topBarHelp: false,
+    topBarInput: false,
+    clipboardButton: null,
+    keysStrip: null,
+    sideBar: null,
+    sideBarItems: null,
+    content: { x: 0, y: 0, width, height },
+    topBarScoped: false,
+    fold: null,
+  });
+});
+
+test("tucked: false leaves every grammar identical to an absent flag", () => {
+  const inputs = [
+    base({
+      platform: "ios",
+      window: { width: 1366, height: 1024 },
+      safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+    }),
+    base({
+      platform: "ios",
+      duo: true,
+      window: { width: 951, height: 669 },
+      safeArea: { top: 0, bottom: 34, left: 84, right: 0 },
+      metrics: {
+        width: 951,
+        height: 669,
+        safeArea: { top: 0, bottom: 34, left: 84, right: 0 },
+        hasHinge: true,
+        horizontalSizeClass: "regular",
+        verticalBarEdge: "left",
+        reservedRegions: [],
+      },
+    }),
+    base({ hinge: verticalHinge(356, 844) }),
+  ];
+  for (const input of inputs) {
+    expect(deriveMirrorChrome({ ...input, tucked: false })).toEqual(deriveMirrorChrome(input));
+  }
+});
+
 test("the Galaxy corner band follows the Android height class", () => {
   const at = (height: number) =>
     deriveMirrorChrome(
