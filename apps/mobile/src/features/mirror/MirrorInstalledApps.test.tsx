@@ -56,7 +56,18 @@ vi.mock("../layout/MirrorRegion", () => ({
   MirrorRegion: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
 
+vi.mock("react-native-gesture-handler", () => ({
+  GestureDetector: ({ children }: { children?: ReactNode }) => children,
+}));
+
+vi.mock("../../lib/useHoverGesture", () => ({
+  useHoverGesture: () => ({ hovered: false, hoverGesture: {} }),
+}));
+
 vi.mock("react-native", () => ({
+  Platform: {
+    OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
+  },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Pressable: ({
     children,
@@ -110,6 +121,7 @@ function setup() {
             fontScale={1}
             rowWidth={300}
             hidden={false}
+            onOpened={() => {}}
             {...overrides}
           />,
         );

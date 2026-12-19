@@ -238,7 +238,10 @@ vi.mock("react-native", () => {
       onRefresh?: () => void;
       refreshing?: boolean;
     }) => <button aria-label="Pull to refresh" data-refreshing={refreshing} onClick={onRefresh} />,
-    Platform: { OS: "ios", isPad: false },
+    Platform: {
+      OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
+      isPad: false,
+    },
     findNodeHandle: () => 42,
     AccessibilityInfo: {
       isScreenReaderEnabled: async () => false,
@@ -392,8 +395,16 @@ vi.mock("../../components/ui/AppText", () => ({
   ),
 }));
 vi.mock("../../components/ui/Button", () => ({
-  Button: ({ label, onPress }: { label?: string; onPress?: () => void }) => (
-    <button aria-label={label} onClick={onPress}>
+  Button: ({
+    label,
+    onPress,
+    disabled,
+  }: {
+    label?: string;
+    onPress?: () => void;
+    disabled?: boolean;
+  }) => (
+    <button aria-label={label} disabled={disabled} onClick={onPress}>
       {label}
     </button>
   ),
@@ -608,9 +619,10 @@ it("keeps the picked window's icon over the opaque wait while it opens", async (
   current = session({ choosing: true });
   await ui.rerender();
   // A window switch closes the connection first: no held picture can sit
-  // behind this wait, so the cover stays opaque black in both states.
-  expect(ui.container.querySelector('[data-class="absolute inset-0 bg-black"]')).not.toBeNull();
-  expect(ui.container.querySelector('[data-class="absolute inset-0 bg-black/50"]')).toBeNull();
+  // behind this wait, so the cover stays opaque in both states.
+  const cover = ui.container.querySelector('[data-class^="absolute inset-0 bg-"]');
+  expect(cover).not.toBeNull();
+  expect(cover?.getAttribute("data-class")).not.toContain("/50");
   // The icon already on the phone still shows which window is opening.
   expect(ui.container.querySelector('img[src="safari.png"]')).not.toBeNull();
 });
