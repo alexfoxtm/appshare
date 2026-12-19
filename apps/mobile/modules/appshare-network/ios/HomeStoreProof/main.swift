@@ -11,9 +11,9 @@ import Foundation
 //   swiftc -o /tmp/home-store-proof \
 //     $I/RemoteIdentity.swift $I/PairedMacs.swift $I/DeviceIdentity.swift \
 //     $I/AppShareNetworkPolicy.swift $I/EmbeddedPairLink.swift $I/PairingWire.swift \
-//     $I/PairingProof.swift $I/HomePathStatus.swift $I/NetworkEngine.swift \
+//     $I/PairingProof.swift $I/PairingPAKE.swift $I/HomePathStatus.swift $I/NetworkEngine.swift \
 //     $I/SessionDialer.swift $I/NetworkPairing.swift $I/LANDiscoverySeam.swift \
-//     $I/LANBrowseSeam.swift $I/LANBrowseAdapter.swift $I/LANKeepalive.swift \
+//     $I/LANRoute.swift $I/LANBrowseSeam.swift $I/LANBrowseAdapter.swift $I/LANKeepalive.swift \
 //     $I/LANAuthenticatedSession.swift $I/LANPairLink.swift $I/HomeMirrorRoute.swift \
 //     $I/LANPairing.swift $I/HomePairingStore.swift $I/HomeStoreProof/main.swift \
 //   && /tmp/home-store-proof

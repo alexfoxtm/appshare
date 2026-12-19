@@ -316,7 +316,7 @@ final class LANBrowseSource: @unchecked Sendable {
     private func publishChoices() {
         guard let enrollment, !closed else { return }
         let choices = rows.values.compactMap(\.accepted).filter {
-            $0.interface.type == .wifi && $0.isCurrent && Base64URL.decode($0.hit.tag)?.count == 12
+            LANRoute.isPairingInterface($0.interface.type) && $0.isCurrent && Base64URL.decode($0.hit.tag)?.count == 12
         }.sorted { $0.hit.serviceName < $1.hit.serviceName }
         let labels = choices.map { HomePolicy.clean($0.hit.serviceName).lowercased() }
         if Set(labels).count != labels.count { enrollment([], "ambiguous") }
@@ -351,10 +351,10 @@ final class LANBrowseSource: @unchecked Sendable {
                 guard let self, gen == generation else { return }
                 ingest(results: results, changes: changes)
             }
-            let monitor = enrollment == nil ? NWPathMonitor() : NWPathMonitor(requiredInterfaceType: .wifi)
+            let monitor = enrollment == nil ? NWPathMonitor() : LANRoute.makePairingMonitor()
             monitor.pathUpdateHandler = { [weak self] path in
                 guard let self, gen == generation else { return }
-                if enrollment != nil && path.status != .satisfied {
+                if enrollment != nil && !LANRoute.isPairingPath(path) {
                     for key in Array(rows.keys) { lose(key) }
                     enrollment?([], "no-wifi")
                     return
@@ -430,7 +430,7 @@ final class LANBrowseSource: @unchecked Sendable {
         })
 
         for (key, row) in observed {
-            if enrollment != nil && row.interface.type != .wifi { continue }
+            if enrollment != nil && !LANRoute.isPairingInterface(row.interface.type) { continue }
             if let old = rows[key] {
                 if !changed.contains(key), old.row.interface == row.interface,
                    old.row.serviceType == row.serviceType, old.row.domain == row.domain { continue }
@@ -518,7 +518,7 @@ final class LANBrowseSource: @unchecked Sendable {
                 for key in rows.keys.sorted() {
                     guard var row = rows[key], let resolved = row.accepted, resolved.generation == generation,
                           resolved.isCurrent, saved.isCurrent,
-                          saved.record.source != "wifi" || resolved.interface.type == .wifi,
+                          saved.record.source != "wifi" || LANRoute.isPairingInterface(resolved.interface.type),
                           LANRecognitionTag.matches(resolved.hit.tag, recognitionKey: saved.record.recognition),
                           owners.contains(where: { $0 === saved }),
                           !owners.contains(where: { $0 !== saved && LANRecognitionTag.matches(

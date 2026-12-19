@@ -15,6 +15,7 @@ import Foundation
 //     apps/mobile/modules/appshare-network/ios/RemoteIdentity.swift \
 //     apps/mobile/modules/appshare-network/ios/PairedMacs.swift \
 //     apps/mobile/modules/appshare-network/ios/LANDiscoverySeam.swift \
+//     apps/mobile/modules/appshare-network/ios/LANRoute.swift \
 //     apps/mobile/modules/appshare-network/ios/PairingProof.swift \
 //     apps/mobile/modules/appshare-network/ios/PairingPAKE.swift \
 //     apps/mobile/modules/appshare-network/ios/LANProof/main.swift \
@@ -171,6 +172,19 @@ check("loopback-allowed-in-debug", loopAllowed.count == 1)
 
 // Wired works like wifi.
 check("wired-matches", LANDiscoverySeam.select(advertisements: [advert(kind: "wiredEthernet")], saved: [macA]).count == 1)
+
+// Pairing interface policy: a device pairs over Wi-Fi only; the Simulator
+// (no Wi-Fi radio) may use the host's wired LAN. Both builds are pinned here
+// because this proof binary runs only one of them.
+check("pairing-wifi-accepted",
+      LANRoute.isPairingInterface(.wifi, simulator: false) && LANRoute.isPairingInterface(.wifi, simulator: true))
+check("pairing-wired-device-refused", !LANRoute.isPairingInterface(.wiredEthernet, simulator: false))
+check("pairing-wired-simulator-accepted", LANRoute.isPairingInterface(.wiredEthernet, simulator: true))
+check("pairing-other-kinds-refused",
+      !LANRoute.isPairingInterface(.cellular, simulator: true) &&
+      !LANRoute.isPairingInterface(.loopback, simulator: false) &&
+      !LANRoute.isPairingInterface(.other, simulator: true))
+check("pairing-default-follows-build", LANRoute.isPairingInterface(.wiredEthernet) == LANRoute.isSimulator)
 
 // Dedup: repeats never crowd the cap; distinct rows still bound at 16.
 let repeats = LANDiscoverySeam.select(advertisements: Array(repeating: advert(), count: 20), saved: [macA])
