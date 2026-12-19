@@ -35,11 +35,7 @@ struct LiveDevicesPane: View {
                     actions: DevicesPane.Actions(pair: { model.pairDevice() },
                                                  disconnect: { model.disconnectDevice($0) },
                                                  remove: { model.removeDevice($0) },
-                                                 rename: { model.renameDevice($0, to: $1) },
-                                                 allowFiles: { device, allowed in
-                                                     guard let remote = model.remote else { return "The host is unavailable." }
-                                                     return remote.allowFiles(allowed, device: device)
-                                                 }))
+                                                 rename: { model.renameDevice($0, to: $1) }))
             .onAppear { model.coordinator?.lookAtDisplaysForLock() }
     }
 }
@@ -58,7 +54,6 @@ struct DevicesPane: View {
         /// Nil when the device was removed; otherwise why it is still paired.
         var remove: (String) -> String? = { _ in nil }
         var rename: (String, String) -> String? = { _, _ in nil }
-        var allowFiles: ((PairedDeviceSummary, Bool) -> String?)?
     }
 
     let status: RemoteStatus
@@ -95,7 +90,6 @@ struct DevicesPane: View {
     /// "Last connected 2 minutes ago" counts from here (fixed in the previews).
     var now: Date?
 
-    @State private var filesProblem: String?
     @State private var removedName: String?
     /// A Remove the keychain did not keep: the device's name and why.
     @State private var removeProblem: (name: String, reason: String)?
@@ -245,14 +239,7 @@ struct DevicesPane: View {
                                     }
                                 },
                                 rename: { actions.rename(device.id, $0) })
-                if let allow = actions.allowFiles {
-                    Toggle("Allow sending files to this Mac", isOn: Binding(get: { device.fileReceiveAllowed },
-                        set: { filesProblem = allow(device, $0) }))
-                        .disabled(unavailable != nil)
-                        .accessibilityLabel("Allow \(device.name) to send files to this Mac")
-                }
             }
-            if let filesProblem { Warning(filesProblem) }
             Button("Pair Device…") { actions.pair() }
                 .appShareSecondaryAction()
                 .disabled(unavailable != nil)

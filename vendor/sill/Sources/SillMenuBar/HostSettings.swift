@@ -56,13 +56,11 @@ final class HostSettings {
         static let lockSleepsDisplay = "lockSleepsDisplay"
         static let lockOnlyAfterAway = "lockOnlyAfterAway"
         static let lockWait = "lockWait"
-        static let deviceMicrophone = "deviceMicrophone"
         static let darkenScreen = "darkenScreen", darkenOnlyAway = "darkenOnlyAway", darkenKeysLock = "darkenKeysLock"
         static let darkenWait = "darkenWait", darkenHidesPointer = "darkenHidesPointer"
         static let desktopLayout = "desktopLayout"
         static let showPairingWindowToScreenSharing = "showPairingWindowToScreenSharing"
         static let pickerDefaultInput = "pickerDefaultInput"
-        static let allowMacTerminal = "allowMacTerminal"
         static let virtualDesktopApproval = "virtualDesktopApproval"
         static let adaptiveAppFrames = "adaptiveAppFrames"
         static let adaptiveDesktopFrames = "adaptiveDesktopFrames"
@@ -158,23 +156,6 @@ final class HostSettings {
     }
     @ObservationIgnored var onPickerPolicyChange: (@MainActor () -> Void)?
 
-    private(set) var allowMacTerminal: Bool
-
-    func saveMacTerminalAccess(_ allowed: Bool) -> Bool {
-        guard allowMacTerminal != allowed else { return true }
-        let previous = defaults.object(forKey: Key.allowMacTerminal)
-        defaults.set(allowed, forKey: Key.allowMacTerminal)
-        // The saved preference must outlive an immediate exit after an unconfirmed clear.
-        guard defaults.synchronize() else {
-            if let previous { defaults.set(previous, forKey: Key.allowMacTerminal) }
-            else { defaults.removeObject(forKey: Key.allowMacTerminal) }
-            _ = defaults.synchronize()
-            return false
-        }
-        allowMacTerminal = allowed
-        return true
-    }
-
     /// Settings › Sharing. Off, and not part of the device-settable host config. One paired device,
     /// the apps it may open on a dedicated display, and whether it may also type. The 5 or 30 second
     /// value only keeps that display after the grant has ended.
@@ -249,9 +230,6 @@ final class HostSettings {
             Key.lockSleepsDisplay: base.lockSleepsDisplay,
             Key.lockOnlyAfterAway: base.lockOnlyAfterAway,
             Key.lockWait: base.lockWait.rawValue,
-            // Off, like the CLI: nothing of a device's microphone until this Mac's user turns it on, which the
-            // Settings pane of Sill Microphone (the microphone plan's next part) does.
-            Key.deviceMicrophone: base.deviceMicrophone,
             // Off: this Mac's screen goes dark while a device uses it only once its user says so here.
             Key.darkenScreen: base.darkenScreen != .off,
             Key.darkenOnlyAway: true,
@@ -264,7 +242,6 @@ final class HostSettings {
             Key.showPairingWindowToScreenSharing: false,
             // Off: a device's app choice never changes the Mac's default input unless this Mac's user says so.
             Key.pickerDefaultInput: false,
-            Key.allowMacTerminal: true,
         ])
         config = HostConfig(maxFPS: defaults.integer(forKey: Key.maxFPS),
                             captureScale: CGFloat(defaults.double(forKey: Key.captureScale)),
@@ -289,7 +266,9 @@ final class HostSettings {
                             lockSleepsDisplay: defaults.bool(forKey: Key.lockSleepsDisplay),
                             lockOnlyAfterAway: defaults.bool(forKey: Key.lockOnlyAfterAway),
                             lockWait: HostConfig.LockWait(rawValue: defaults.integer(forKey: Key.lockWait)) ?? base.lockWait,
-                            deviceMicrophone: defaults.bool(forKey: Key.deviceMicrophone),
+                            // Always on in the app (#488): a paired device may use its microphone,
+                            // and pairing is the only permission. The CLI keeps its own default.
+                            deviceMicrophone: true,
                             darkenScreen: DarkenPolicy.scope(on: defaults.bool(forKey: Key.darkenScreen),
                                                              onlyAway: defaults.bool(forKey: Key.darkenOnlyAway)),
                             darkenKeysLock: defaults.bool(forKey: Key.darkenKeysLock),
@@ -301,7 +280,6 @@ final class HostSettings {
         updateCheck = defaults.bool(forKey: Key.updateCheck)
         showPairingWindowToScreenSharing = defaults.bool(forKey: Key.showPairingWindowToScreenSharing)
         pickerDefaultInput = defaults.bool(forKey: Key.pickerDefaultInput)
-        allowMacTerminal = defaults.bool(forKey: Key.allowMacTerminal)
         if let data = defaults.data(forKey: Key.virtualDesktopApproval),
            let stored = try? JSONDecoder().decode(VirtualDesktopMode.Approval.self, from: data) {
             virtualDesktopApproval = stored.normalized()
@@ -338,7 +316,6 @@ final class HostSettings {
         if config.lockSleepsDisplay != old.lockSleepsDisplay { defaults.set(config.lockSleepsDisplay, forKey: Key.lockSleepsDisplay) }
         if config.lockOnlyAfterAway != old.lockOnlyAfterAway { defaults.set(config.lockOnlyAfterAway, forKey: Key.lockOnlyAfterAway) }
         if config.lockWait != old.lockWait { defaults.set(config.lockWait.rawValue, forKey: Key.lockWait) }
-        if config.deviceMicrophone != old.deviceMicrophone { defaults.set(config.deviceMicrophone, forKey: Key.deviceMicrophone) }
         if config.darkenScreen != old.darkenScreen {
             defaults.set(config.darkenScreen != .off, forKey: Key.darkenScreen)
             // A scope set whole (`darkenScreen=any`) is the switch under it too.

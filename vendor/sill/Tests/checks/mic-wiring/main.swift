@@ -39,10 +39,8 @@ check(MicrophoneReaders.authorized([R(500, ""), R(10, "")], binding: .none, fact
 
 // MARK: The trust gate
 
-check(PhoneMicrophoneTrust.decide(paired: true, grant: true) == .arm, "a saved grant is the only arm")
-check(PhoneMicrophoneTrust.decide(paired: true, grant: nil) == .needsTrust, "no grant asks once")
-check(PhoneMicrophoneTrust.decide(paired: true, grant: false) == .needsTrust, "a refused grant asks again")
-check(PhoneMicrophoneTrust.decide(paired: false, grant: true) == .notPaired, "an unpaired key trusts nothing")
+check(PhoneMicrophoneTrust.decide(paired: true) == .arm, "pairing alone arms the session (#488)")
+check(PhoneMicrophoneTrust.decide(paired: false) == .notPaired, "an unpaired key trusts nothing")
 
 // MARK: Two owners of one binding and route
 

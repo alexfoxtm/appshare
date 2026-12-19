@@ -20,6 +20,6 @@ Mirror, Terminal, and Send files share one connection to the Mac. Close Mirror o
 
 ## If it does not start
 
-If the Mac is locked, or it does not allow sending files from this device, the screen says what to do. Unlock the Mac, or allow the device in the Mac's AppShare settings, then try again.
+If the Mac is locked, the screen says so. Unlock the Mac, then try again. A paired device needs no other permission: pairing with the Mac is the only step.
 
 The Mac can also send a file the other way: choose **Send File…** in the Mac's menu and accept it on the device.

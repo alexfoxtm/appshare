@@ -72,9 +72,11 @@ let fpA = devices[0].fingerprint, fpB = devices[1].fingerprint
 let store = TrustStore()
 store.paired = devices
 
-check(MicrophoneGrant.trust(of: fpA, in: devices) == .needsTrust, "a paired device with no grant asks once")
+// Pairing is the permission (#488): a device on the list is granted, with no stored grant and
+// no question; a key that is not on it gets nothing.
+check(MicrophoneGrant.trust(of: fpA, in: devices) == .granted, "a paired device is granted by pairing alone")
 check(MicrophoneGrant.trust(of: "NOTPAIRED", in: devices) == .notPaired, "an unpaired key has nothing to grant")
-check(MicrophoneGrant.trust(of: devices[0].fingerprintData!, in: devices) == .needsTrust,
+check(MicrophoneGrant.trust(of: devices[0].fingerprintData!, in: devices) == .granted,
       "the same by the session's key")
 check(store.creates.isEmpty, "reading a grant never writes")
 
@@ -83,17 +85,17 @@ check(devices[0].microphoneGrant == true && store.paired?[0].microphoneGrant == 
       "the grant is in the trust list")
 check(store.creates == [false], "an Allow updates the existing list, never creates one")
 check(MicrophoneGrant.trust(of: fpA, in: devices) == .granted, "a later arm does not ask again")
-check(MicrophoneGrant.trust(of: fpB, in: devices) == .needsTrust, "a grant is for one pairing identity only")
+check(MicrophoneGrant.trust(of: fpB, in: devices) == .granted, "the other pairing is granted too, without its own grant")
 check(MicrophoneGrant.allow(fpA, devices: &devices, store: store) == nil && store.creates == [false],
       "allowing an already granted device writes nothing")
 
 let reloaded = try! JSONDecoder().decode([PairedDevice].self, from: JSONEncoder().encode(devices))
 check(MicrophoneGrant.trust(of: fpA, in: reloaded) == .granted, "the grant survives a reload")
 
-// Deny changes nothing: no call, no grant.
+// No question is asked, so an unanswered pairing is trusted anyway; nothing was written.
 let afterDeny = devices
-check(MicrophoneGrant.trust(of: fpB, in: devices) == .needsTrust && store.paired == afterDeny,
-      "a Deny leaves the device untrusted")
+check(MicrophoneGrant.trust(of: fpB, in: devices) == .granted && store.paired == afterDeny,
+      "an unanswered pairing is still trusted")
 
 // Revoke: asks again, but the device stays paired with everything else it had.
 let other = devices[1]
@@ -101,7 +103,7 @@ check(MicrophoneGrant.revoke(fpA, devices: &devices, store: store) == nil, "Revo
 check(devices.count == 2 && devices[0].fingerprint == fpA && devices[1] == other,
       "Revoke does not unpair the device")
 check(store.paired?.count == 2 && store.paired?[0].microphoneGrant == nil, "the store keeps the pairing")
-check(MicrophoneGrant.trust(of: fpA, in: devices) == .needsTrust, "the arm after Revoke asks once again")
+check(MicrophoneGrant.trust(of: fpA, in: devices) == .granted, "Revoke no longer withholds a paired device's microphone")
 check(MicrophoneGrant.revoke(fpA, devices: &devices, store: store) == nil,
       "revoking an ungranted device is a no-op")
 
@@ -144,4 +146,4 @@ let savedCopy = cleared.first { $0.fingerprint == fpA }
 check(savedCopy?.microphoneGrant == nil && savedCopy?.allowFileReceive == nil && savedCopy?.pairedAt == 3,
       "a copied grant does not survive replacement")
 
-if failures == 0 { print("mic-trust: one grant per pairing, asked once, revoked without unpairing.") } else { exit(1) }
+if failures == 0 { print("mic-trust: pairing is the microphone permission; the stored grant is kept but never asked.") } else { exit(1) }

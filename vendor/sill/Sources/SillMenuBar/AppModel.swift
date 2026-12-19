@@ -54,9 +54,6 @@ final class AppModel {
         }
     }
     var settingsWindowVisible = false
-    private(set) var terminalSettingPending = false
-    private(set) var terminalSettingProblem: String?
-    private(set) var terminalCleanupUnconfirmed = false
     var terminalEndProblem = false
     /// The last Require pairing change the identity store did not keep, for the Devices pane.
     private(set) var requirePairingProblem: RequirePairingProblem?
@@ -178,41 +175,6 @@ final class AppModel {
             }
         }
         updater.hold = { [weak self] on in self?.coordinator?.holdNewSessions(on) ?? 0 }
-    }
-
-    func setMacTerminalAllowed(_ enabled: Bool) {
-        guard !terminalSettingPending,
-              enabled != settings.allowMacTerminal || (!enabled && terminalCleanupUnconfirmed) else { return }
-        terminalSettingPending = true
-        terminalSettingProblem = nil
-        terminalCleanupUnconfirmed = false
-        MacTerminalAccessChange.apply(enabled, save: { [weak self] allowed in
-            guard let self else { return false }
-            if settings.allowMacTerminal != allowed, !settings.saveMacTerminalAccess(allowed) { return false }
-            if allowed { coordinator?.setMacTerminalAllowed(true) }
-            return true
-        }, clear: { completed in
-            if !enabled, let coordinator {
-                coordinator.setMacTerminalAllowed(false, completed: completed)
-            } else if Self.bundled {
-                StreamCoordinator.requestMacTerminalCleanup(acceptDurableIntent: enabled, completed: completed)
-            } else {
-                completed(true)
-            }
-        }, completed: { [weak self] result in
-            guard let self else { return }
-            terminalSettingPending = false
-            switch result {
-            case .applied: break
-            case .preferenceRejected:
-                terminalSettingProblem = settings.allowMacTerminal
-                    ? "AppShare couldn’t save the setting. Terminal is still on. Try again."
-                    : "AppShare couldn’t save the setting. Terminal is still off. Try again."
-            case .cleanupUnconfirmed:
-                terminalCleanupUnconfirmed = true
-                terminalSettingProblem = "Terminal is off. AppShare couldn’t confirm the previous sessions ended."
-            }
-        })
     }
 
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev" }
@@ -382,7 +344,7 @@ final class AppModel {
         }
         remote.setAddressName(settings.remoteAddressName)
         settings.onAddressNameChange = { [settings, weak remote] in remote?.setAddressName(settings.remoteAddressName) }
-        await c.prepareMacTerminals(enabled: settings.allowMacTerminal)
+        await c.prepareMacTerminals()
         await c.start(preselect: nil, promptForPermissions: false)
         ApprovalRelay.shared.start()
         return c

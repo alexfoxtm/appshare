@@ -36,19 +36,13 @@ MUTANTS = [
      "            return Array(Set(readers.filter { belongs($0.pid, to: app, facts: facts) }.map(\\.pid))).sorted()\n",
      "            return []\n"),
 
-    # What the phone's trust gate decides.
+    # What the phone's trust gate decides: pairing alone.
     ("an unpaired key may arm", READERS,
      "        guard paired else { return .notPaired }\n",
      "        guard paired else { return .arm }\n"),
-    ("no saved grant arms the session", READERS,
-     "        return grant == true ? .arm : .needsTrust\n",
-     "        return .arm\n"),
-    ("a nil grant arms the session", READERS,
-     "        return grant == true ? .arm : .needsTrust\n",
-     "        return grant == false ? .needsTrust : .arm\n"),
-    ("a saved grant needs trust", READERS,
-     "        return grant == true ? .arm : .needsTrust\n",
-     "        return .needsTrust\n"),
+    ("a paired key never arms", READERS,
+     "        guard paired else { return .notPaired }\n        return .arm\n",
+     "        guard paired else { return .notPaired }\n        return .needsTrust\n"),
 
     # What the two owners share.
     ("the armed button does not win the binding", READERS,
