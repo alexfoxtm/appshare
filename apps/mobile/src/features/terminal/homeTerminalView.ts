@@ -66,6 +66,12 @@ export interface HomeTerminalViewProps extends ViewProps {
    * running while another route covers it.
    */
   readonly viewerActive?: boolean;
+  /**
+   * The readable margin the renderer keeps on its leading edge, in points.
+   * Applied inside the native surface so text, cursor and selection share one
+   * origin; each side is its own inset, never a symmetric padding.
+   */
+  readonly contentInsetLeft?: number;
   readonly terminalStyle: {
     readonly appearanceScheme: "light" | "dark";
     readonly backgroundColor: string;
