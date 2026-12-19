@@ -132,5 +132,19 @@ check(bounce.flush(at: 0.1) == nil, "nothing to send")
 // No sent state: the first state goes at once, whatever it is.
 var fresh = TextInputFocusDebouncer()
 check(fresh.offer(off, at: 5) == .send(off), "a fresh debouncer sends")
+// The end of a state: a false that closes the keyboard, once, dropping any wait.
+var ending = TextInputFocusDebouncer(sent: off)
+check(ending.stop() == nil, "nothing to close when the client has false")
+check(ending.offer(on, at: 0) == .send(on), "on")
+waits(ending.offer(moved, at: 0.05), 0.05, "a change waits")
+check(ending.stop() == off, "a stop closes what was open")
+check(ending.stop() == nil, "and only once")
+check(ending.flush(at: 1) == nil, "the wait is gone")
+check(ending.offer(off, at: 1) == .none, "the stop's false is the sent one")
+// After a lock whose false may not have crossed the gate, resend forgets what the client has.
+var afterLock = TextInputFocusDebouncer(sent: off)
+check(afterLock.offer(off, at: 0) == .none, "already false")
+afterLock.resend()
+check(afterLock.offer(off, at: 1) == .send(off), "resend sends the same state again")
 
 print("text-input-focus: \(count) checks passed")

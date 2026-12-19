@@ -51,7 +51,19 @@ final class TextInputFocusWatcher {
         for token in activation { NSWorkspace.shared.notificationCenter.removeObserver(token) }
         activation.removeAll()
         detach()
+        // A client told "editable" gets the false that closes its keyboard, even though a locked
+        // Mac's gate may hold it back (the client has the locked list); the next state after an
+        // unlock is forced out by `resync`.
+        if let last = debouncer.stop() { onChange?(last) }
         debouncer = TextInputFocusDebouncer(sent: TextInputFocus(editable: false))
+    }
+
+    /// After an unlock: what the clients have is forgotten, so the next read goes even if it is
+    /// the state from before the lock (whose `false` may not have crossed the locked gate).
+    func resync() {
+        guard running else { return }
+        debouncer.resend()
+        refresh()
     }
 
     isolated deinit {

@@ -3724,7 +3724,9 @@ package final class StreamCoordinator {
         clipboard.setLocked(!allowed.clipboard)
         cursorShapes.running = active != .none && allowed.pointer
         textInput.running = active != .none && allowed.pointer
-        textInput.refresh()                  // the focused app may be the lock screen's now, or this session's again
+        // The focused app may be the lock screen's now, or this session's again; after a lock the
+        // state is forced out again, since the false sent at it may not cross the locked gate.
+        textInput.resync()
         pointer.setGeometry(pointerGeometry(), fps: fps)     // nothing of the pointer read while locked
         if now.locked {
             fileTransfer.macLocked()
@@ -4006,7 +4008,9 @@ package final class StreamCoordinator {
     }
 
     /// The debounced focus hint, to the devices that may see this stream: the scoped grant's
-    /// recipient on a scoped host, every ready device otherwise.
+    /// recipient on a scoped host, every ready device otherwise. Each path carries the picture tag
+    /// its gate judges: a window's (the single-window grant admits only `.window`), a display's
+    /// (`.display`) or the Mirror's own.
     private func sendTextInputFocus(_ focus: TextInputFocus) {
         let message = StreamMessage(kind: .textInputFocus, timestamp: Date().timeIntervalSince1970,
                                     isKeyframe: false, payload: Wire.encode(focus))
@@ -4015,9 +4019,14 @@ package final class StreamCoordinator {
             server.broadcast(message, picture: .mirror(display: mirror.display),
                              scopedGeneration: mirror.generation, captureEpoch: mirror.epoch)
         } else if let share = scopedShare {
-            server.broadcast(message, scopedGeneration: share.publication.generation, captureEpoch: share.captureEpoch)
+            server.broadcast(message, picture: .window, scopedGeneration: share.publication.generation,
+                             captureEpoch: share.captureEpoch)
         } else {
-            server.broadcast(message)
+            switch active {
+            case .window: server.broadcast(message, picture: .window)
+            case .desktop: server.broadcast(message, picture: .display)
+            case .none: break
+            }
         }
     }
 

@@ -126,4 +126,21 @@ struct TextInputFocusDebouncer {
         self.sent = (pending, now)
         return pending
     }
+
+    /// The state ends now (a source switch, a lock): the `editable: false` that closes a client's
+    /// keyboard, at once and never debounced, or nil when the clients were not told "editable".
+    mutating func stop() -> TextInputFocus? {
+        pending = nil
+        guard let sent, sent.message.editable else { return nil }
+        let off = TextInputFocus(editable: false)
+        self.sent = (off, sent.at)
+        return off
+    }
+
+    /// Forget what the clients have, so the next offer goes even if it is the same state: after an
+    /// unlock, whose `false` may not have crossed the locked gate, or for a new client.
+    mutating func resend() {
+        sent = nil
+        pending = nil
+    }
 }

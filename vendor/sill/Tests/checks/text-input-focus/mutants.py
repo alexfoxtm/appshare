@@ -31,6 +31,8 @@ MUTANTS = [
     ("no wait inside the interval", POLICY, "if let sent, now < sent.at + Self.interval {", "if let sent, now < sent.at {"),
     ("flush before the interval", POLICY, "guard let pending, let sent, now >= sent.at + Self.interval else { return nil }",
      "guard let pending, let sent else { return nil }"),
+    ("a stop closes nothing", POLICY, "guard let sent, sent.message.editable else { return nil }", "guard let sent else { return nil }"),
+    ("resend keeps the sent state", POLICY, "        sent = nil\n        pending = nil\n", "        pending = nil\n"),
     # The wire
     ("an unbounded payload", WIRE, "payload.count <= 512", "payload.count > 0"),
 ]

@@ -25,9 +25,11 @@ The Mac now watches the focused UI element through Accessibility and sends every
   count.
 - The caret's bounds (`AXBoundsForRange`) are sent when the app gives them, the field's frame
   otherwise: that is what a client keeps above its keyboard.
-- Focus leaving text, another display or window, a lock, or a source switch all send
-  `editable: false` with no frame (never a second `false` in a row): a keyboard that opened
-  automatically closes.
+- Focus leaving text, another display or window, or a source switch sends `editable: false` with
+  no frame (never a second `false` in a row): a keyboard that opened automatically closes. A lock
+  sends it too through the debouncer's stop, though the locked Mac's gate may hold it back (the
+  device already has the locked window list); after the unlock the state is forced out again, so
+  a client converges either way.
 - `TextInputFocusDebouncer` (pure) coalesces a burst to at most one message per 100 ms, newest
   state winning, leading edge first so the keyboard opens at once; well inside the 300 ms the
   issue asks for.
@@ -44,8 +46,14 @@ The Mac now watches the focused UI element through Accessibility and sends every
   allowlists (single window, mirror, general) and `LockPolicy` withholds it while locked, as it
   does the cursor shape.
 - A Mirror can show any display; the source is the primary Mirror capture's bounds
-  (`mirrorCapture`), then the active source's rectangle. An independent second viewer mirroring
-  another display gets the primary's hint: one shared hint per host, as the shape is. Noted below.
+  (`mirrorCapture`), then the active source's rectangle. Only that viewer - the grant's recipient,
+  the one that can hold control - is sent hints. A second Mirror viewer runs an independent
+  capture, as a spectator whose input the scoped publication refuses: a keyboard hint would open a
+  keyboard that types nothing, so it gets one once it is promoted to the primary slot.
+- The locked Mac's gate carries no text-focus message (LockPolicy withholds it, as it does the
+  cursor shape; the scoped publication's gate refuses everything but the waiting list). The
+  `false` at the lock is still offered, and the unlock re-sends, so a client never keeps a
+  keyboard it cannot use.
 - No client UI changed (the issue's client half is another branch, `write-398-client`).
 
 ## Verified
@@ -63,4 +71,7 @@ The Mac now watches the focused UI element through Accessibility and sends every
   used no device.
 - Which apps report a caret bounds is each app's own; Terminal, iTerm2 and TextEdit were not
   driven here, so the terminal path is the role/editable rule only.
-- Two Mirror viewers on two different displays get the primary display's hint (see Decisions).
+- A second Mirror viewer (an independent capture, a spectator) gets no text-focus hint until it
+  is promoted (see Decisions); no device was driven to see its keyboard either way.
+- The `false` at a lock may be held by the locked gate; the unlock's re-send is what was reasoned,
+  not observed on a device.
