@@ -100,6 +100,19 @@ it("only the current main action fires as the batch changes", () => {
   }
 });
 
+it("shows a pick notice under the state line", () => {
+  using ui = mount();
+  ui.render({
+    title: "Send to Studio",
+    notice: { text: "3 items couldn't be added", tone: "warning" },
+    guidance: [],
+    clearance,
+    items: [],
+    primary: { label: "Send", onPress: vi.fn() },
+  });
+  expect(ui.container.textContent).toContain("3 items couldn't be added");
+});
+
 it("keeps the scrolled list mounted across rotation and unfolding", () => {
   using ui = mount();
   const props = {

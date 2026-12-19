@@ -1,7 +1,13 @@
 import { msg, part, plural } from "gt-react-native";
 
 import { m } from "../../i18n/messages";
-import type { HomeFilesEvent, SendItem, SendItemState, SendStop } from "./sendFilesContract";
+import {
+  SEND_FILES_MAX_FILES,
+  type HomeFilesEvent,
+  type SendItem,
+  type SendItemState,
+  type SendStop,
+} from "./sendFilesContract";
 
 const SEND_KEY = "send";
 const STOP_KEY = "stop";
@@ -57,6 +63,16 @@ export type SendFilesAnnouncement =
   | { readonly kind: "end"; readonly sent: number; readonly total: number }
   | { readonly kind: "refusal"; readonly stop: SendStop };
 
+/** What the last pick attempt could not take: items over the cap or failed copies, or a picker that never opened. */
+export type SendFilesPickNotice =
+  | { readonly kind: "refused"; readonly count: number }
+  | { readonly kind: "failed" };
+
+export type SendFilesNotice = {
+  readonly text: string;
+  readonly tone: "warning" | "error";
+};
+
 export type SendFilesRow = {
   readonly id: string;
   readonly name: string;
@@ -78,6 +94,10 @@ export type SendFilesView = {
   readonly sendRemainingIds: readonly string[];
   readonly sendAgainIds: readonly string[];
   readonly announcement: string | null;
+  /** One line about what the last pick could not take, or the cap. */
+  readonly notice: SendFilesNotice | null;
+  /** A picker entry is shown but the run already holds the most files. */
+  readonly pickDisabled: boolean;
 };
 
 export type SendFilesModel = {
@@ -86,6 +106,8 @@ export type SendFilesModel = {
   /** When the current file first showed as sending, for the time-left estimate. */
   readonly timing: { readonly id: string; readonly startedAtMs: number } | null;
   readonly announcement: SendFilesAnnouncement | null;
+  /** The last pick's shortfall, kept until a newer pick replaces it. */
+  readonly pickNotice: SendFilesPickNotice | null;
   /** Actions already tapped since the last event; a second tap sends nothing. */
   readonly pending: ReadonlySet<string>;
 };
@@ -97,7 +119,14 @@ export type SendFilesContext = {
 };
 
 export function createSendFilesModel(owner: number): SendFilesModel {
-  return { owner, event: null, timing: null, announcement: null, pending: new Set() };
+  return {
+    owner,
+    event: null,
+    timing: null,
+    announcement: null,
+    pickNotice: null,
+    pending: new Set(),
+  };
 }
 
 export function receiveHomeFiles(
@@ -122,6 +151,25 @@ export function clearSendFilesAnnouncement(model: SendFilesModel): SendFilesMode
   return model.announcement === null ? model : { ...model, announcement: null };
 }
 
+/**
+ * The picker came back: a shortfall becomes one line the screen keeps until
+ * the next pick. Zero refused clears an older line.
+ */
+export function receiveHomeFilesPick(
+  model: SendFilesModel,
+  outcome: { readonly added: number; readonly refused: number },
+): SendFilesModel {
+  if (outcome.refused <= 0) {
+    return model.pickNotice === null ? model : { ...model, pickNotice: null };
+  }
+  return { ...model, pickNotice: { kind: "refused", count: outcome.refused } };
+}
+
+/** The picker never opened: the screen says so instead of staying silent. */
+export function failHomeFilesPick(model: SendFilesModel): SendFilesModel {
+  return model.pickNotice?.kind === "failed" ? model : { ...model, pickNotice: { kind: "failed" } };
+}
+
 export function applySendFilesTap(
   model: SendFilesModel,
   tap: SendFilesTap,
@@ -129,6 +177,9 @@ export function applySendFilesTap(
   const event = model.event;
   switch (tap.kind) {
     case "pick":
+      // The cap is native's too: a pick at it would open a picker that can
+      // take nothing, or nothing at all.
+      if ((event?.items.length ?? 0) >= SEND_FILES_MAX_FILES) return { model, call: null };
       return { model, call: { kind: "pick", source: tap.source } };
     case "remove": {
       const item = event?.items.find((candidate) => candidate.id === tap.id);
@@ -178,12 +229,15 @@ export function sendFilesView(model: SendFilesModel, context: SendFilesContext):
     next,
     mobileData: context.mobileData === true,
   });
+  const buttons = buttonsFor(state, remaining.length > 0);
+  const atLimit = items.length >= SEND_FILES_MAX_FILES;
+  const pickOffered = buttons.includes("add-more") || buttons.includes("send-more");
 
   return {
     state,
     sentence: copy.sentence,
     detail: copy.detail,
-    buttons: buttonsFor(state, remaining.length > 0),
+    buttons,
     rows: items.map((item) => rowFor(item, macName)),
     total: totalLabel(items),
     timeLeft: timeLeftLabel(model, nowMs),
@@ -192,6 +246,37 @@ export function sendFilesView(model: SendFilesModel, context: SendFilesContext):
     sendAgainIds: unconfirmed.map((item) => item.id),
     announcement:
       model.announcement === null ? null : announcementText(model.announcement, macName),
+    notice: pickNoticeText(model.pickNotice, atLimit && pickOffered),
+    pickDisabled: atLimit,
+  };
+}
+
+function pickNoticeText(
+  notice: SendFilesPickNotice | null,
+  atLimit: boolean,
+): SendFilesNotice | null {
+  if (notice?.kind === "failed") {
+    return { text: m(msg`Couldn't open the picker.`), tone: "error" };
+  }
+  if (atLimit) {
+    return {
+      text: m(msg`Up to ${{ limit: SEND_FILES_MAX_FILES }} files per send`),
+      tone: "warning",
+    };
+  }
+  if (notice?.kind !== "refused") return null;
+  const count = notice.count;
+  return {
+    text: m(
+      msg`${plural(
+        { count },
+        {
+          one: part`${{ count }} item couldn't be added`,
+          other: part`${{ count }} items couldn't be added`,
+        },
+      )}`,
+    ),
+    tone: "warning",
   };
 }
 

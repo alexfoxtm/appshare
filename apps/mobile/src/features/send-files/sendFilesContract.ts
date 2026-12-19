@@ -4,6 +4,9 @@
  * sides build against these types; change one only with the design page.
  */
 
+/** The most picks one run holds; iOS `HomeFilesLimits.maxFiles` and Android `HomeFileWire.MAX_FILES` enforce the same cap. */
+export const SEND_FILES_MAX_FILES = 50;
+
 export type SendItemState = "preparing" | "ready" | "sending" | "sent" | "failed" | "unconfirmed";
 
 export type SendItemReason = "unreadable" | "changed" | "too-large" | "refused" | "no-answer";
