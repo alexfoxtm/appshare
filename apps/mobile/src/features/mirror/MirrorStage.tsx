@@ -893,9 +893,9 @@ export function MirrorStage(props: {
     : undefined;
 
   // Before consent, the switch changes only this viewer's preference. The rail
-  // keeps the same controls in every mode (#413): a window share draws the
-  // switch disabled, because native interprets Touchpad only on a full-display
-  // grant (the More menu says a window share uses Direct Touch).
+  // keeps the same controls in every mode: a window share draws the switch
+  // disabled, because native interprets Touchpad only on a full-display grant
+  // (the More menu says a window share uses Direct Touch).
   const inputModeControlState = session.control.inputMode;
   const inputModeControl = capsuleSlotFree
     ? {

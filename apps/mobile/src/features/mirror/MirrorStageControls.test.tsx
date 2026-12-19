@@ -412,8 +412,8 @@ it("keeps the input toggle during a window share, disabled: Direct Touch is the 
     },
   });
   await ui.rerender();
-  // One rail, one control set (#413): a window share cannot interpret
-  // Touchpad, so the toggle stays and refuses instead of disappearing.
+  // One rail, one control set: a window share cannot interpret Touchpad,
+  // so the toggle stays and refuses instead of disappearing.
   const toggle = ui.button("Switch to Trackpad");
   expect(toggle).not.toBeNull();
   expect(toggle!.disabled).toBe(true);
