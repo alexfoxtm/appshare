@@ -1,6 +1,11 @@
+/**
+ * The Mirror menu as native rows: Toolbar.Menu on the Duo rail, T3's Menu on
+ * the top bar. Quality and Spaces nest; the system owns the glass morph.
+ */
+
+import type { MenuAction } from "@react-native-menu/menu";
 import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
-import { View } from "react-native";
 
 import type {
   HostSettings,
@@ -8,33 +13,44 @@ import type {
   MirrorAudioFeature,
   MirrorInputMode,
   QualityField,
+  Spaces,
 } from "../../../modules/appshare-mirror/src/index.ts";
-import { AppText } from "../../components/ui/AppText";
-import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
-import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
+import type { DuoRailMenuAction } from "../../components/ui/DuoRail";
+import { Menu } from "../../components/ui/Menu";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import {
   MIRROR_MAX_STREAM_LONG_EDGE_CHOICES,
   type MirrorMaxStreamLongEdge,
 } from "../../lib/mirrorFrameRate";
 import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
-import { MirrorMenuChoiceRow, MirrorMenuPanel, MirrorMenuRow } from "./MirrorChromeSurface";
-import type { MirrorRect } from "./mirrorLayout.ts";
 import type { CropEdge } from "./mirrorCropGeometry.ts";
-import { MirrorQualitySection } from "./MirrorQualitySection";
-import { qualitySummary } from "./mirrorQuality.ts";
+import {
+  captureScaleName,
+  maxFPSName,
+  mbps,
+  qualityFieldChoices,
+  qualityFieldCurrentReason,
+  qualityFieldPending,
+  qualityFieldSelection,
+  qualityFieldValue,
+  qualityName,
+  qualityPresets,
+  qualitySelection,
+  qualitySummary,
+} from "./mirrorQuality.ts";
+import {
+  canOfferSpaces,
+  captureSpace,
+  isSpaceOwnership,
+  requestSpace,
+  showsStaleNote,
+  spaceNumber,
+  validSpaces,
+  type MirrorSpaceAdmission,
+  type MirrorSpaceRequest,
+} from "./mirrorSpaces.ts";
 
-export type MirrorMenuPage = "root" | "quality" | "spaces";
-
-export function MirrorOverflowMenu(props: {
-  readonly rect: MirrorRect;
-  readonly fontScale?: number;
-  /** The open submenu page; the stage owns it so hardware Back can pop it. */
-  readonly page: MirrorMenuPage;
-  readonly onPage: (page: MirrorMenuPage) => void;
-  readonly onClose: () => void;
-  /** The one dismissal path: the escape gesture pops a submenu, then closes. */
-  readonly onEscape: () => void;
+export type MirrorMenuProps = {
   readonly onOpenWindow?: (() => void) | null;
   readonly input?: {
     readonly mode: MirrorInputMode;
@@ -70,6 +86,10 @@ export function MirrorOverflowMenu(props: {
     readonly fields?: boolean;
     readonly changeField?: (field: QualityField, value: number | null) => void;
     readonly remembered?: MirrorQualityMemory;
+    /** Screen shares also have device-only preferences on the root menu. */
+    readonly screenShare?: boolean;
+    /** The device frame-rate row belongs to screen shares only. */
+    readonly frameRateField?: boolean;
   } | null;
   readonly gatherOnMatch?: {
     readonly value: boolean;
@@ -102,30 +122,272 @@ export function MirrorOverflowMenu(props: {
     readonly enabled: boolean;
     readonly onSelect: () => void;
   } | null;
-  readonly spaces?: { readonly value: string; readonly row: ReactNode } | null;
+  readonly spaces?: {
+    readonly spaces: Spaces | undefined;
+    readonly canSelect: boolean | undefined;
+    readonly ownership: string | undefined;
+    readonly onSelect:
+      | ((request: MirrorSpaceRequest) => MirrorSpaceAdmission | Promise<MirrorSpaceAdmission>)
+      | undefined;
+    readonly switching?: string;
+    /** The Mac's desktops changed under the request: say so. */
+    readonly onStale: () => void;
+  } | null;
   readonly split?: { readonly value: boolean; readonly onChange: (value: boolean) => void } | null;
   readonly help?: (() => void) | null;
   /** One Mac window is shared: input is fixed to Direct Touch. */
   readonly windowShare?: boolean;
+};
+
+const sf = (name: string) => name;
+
+function menuIcon(action: DuoRailMenuAction): string | undefined {
+  return typeof action.icon === "string" ? action.icon : undefined;
+}
+
+/** One rail action as a MenuView row, keeping submenus nested. */
+function toMenuAction(action: DuoRailMenuAction): MenuAction {
+  const icon = menuIcon(action);
+  return {
+    id: action.key,
+    title: action.label,
+    ...(action.description === undefined ? {} : { subtitle: action.description }),
+    ...(icon === undefined ? {} : { image: icon }),
+    ...(action.checked === undefined
+      ? {}
+      : { state: action.checked ? ("on" as const) : ("off" as const) }),
+    ...(action.disabled === true
+      ? { attributes: { disabled: true as const } }
+      : action.destructive === true
+        ? { attributes: { destructive: true as const } }
+        : {}),
+    ...(action.actions === undefined ? {} : { subactions: action.actions.map(toMenuAction) }),
+  };
+}
+
+function byKey(
+  actions: ReadonlyArray<DuoRailMenuAction>,
+  key: string,
+): DuoRailMenuAction | undefined {
+  for (const action of actions) {
+    if (action.key === key) return action;
+    const nested = action.actions === undefined ? undefined : byKey(action.actions, key);
+    if (nested !== undefined) return nested;
+  }
+  return undefined;
+}
+
+/**
+ * The top bar's ⋯: T3's native Menu anchored to the control that draws it.
+ * The Duo rail uses the same action rows through Toolbar.Menu instead.
+ */
+export function MirrorMenu(props: {
+  readonly actions: ReadonlyArray<DuoRailMenuAction>;
+  readonly children: ReactNode;
 }) {
+  const gt = useGT();
+  return (
+    <Menu
+      accessibilityLabel={gt`More options`}
+      accessibilityRole="button"
+      accessible
+      actions={props.actions.map(toMenuAction)}
+      onPressAction={({ nativeEvent }) => {
+        byKey(props.actions, nativeEvent.event)?.onPress?.();
+      }}
+    >
+      {props.children}
+    </Menu>
+  );
+}
+
+/**
+ * Every row the Mirror menu offers, in one tree. Root rows first; Quality and
+ * Spaces carry their own rows. An entry point exists only when its submenu has
+ * something to show.
+ */
+export function useMirrorMenuActions(props: MirrorMenuProps): DuoRailMenuAction[] {
   const gt = useGT();
   const resolve = useMessages();
   const locale = useFormattingLocale();
-  const setPage = props.onPage;
-  const page = props.page;
-  const titles: Record<MirrorMenuPage, string> = {
-    root: gt`More options`,
-    quality: gt`Quality`,
-    spaces: gt`Spaces`,
-  };
-  const choiceWidth = props.rect.width / Math.max(1, props.fontScale ?? 1);
-  const frameRates = ["auto", 30, 60, 120] as const;
-  const frameRateName = (value: (typeof frameRates)[number]) =>
-    value === "auto" ? gt`Auto` : `${value} fps`;
-  // The level lives here instead of over the picture: one decimal in the
-  // locale's own digits and separator, and nothing to read at fit. In Fill it
-  // says what is cropped, not a bare number, and keeps the exact factor: a
-  // 1.25 cover reads 1.25, never a rounded 1.3.
+  const actions: DuoRailMenuAction[] = [];
+
+  if (props.onOpenWindow) {
+    actions.push({
+      key: "window",
+      label: gt`Window`,
+      icon: sf("macwindow"),
+      onPress: props.onOpenWindow,
+    });
+  }
+  if (props.windowShare) {
+    actions.push({
+      key: "window-note",
+      label: gt`Window shares use Direct Touch.`,
+      disabled: true,
+    });
+  }
+
+  const spacesOffer = validSpaces(props.spaces?.spaces);
+  const spacesOwnership = props.spaces?.ownership;
+  const spacesSelect = props.spaces?.onSelect;
+  if (
+    props.spaces !== null &&
+    props.spaces !== undefined &&
+    spacesOffer !== null &&
+    isSpaceOwnership(spacesOwnership) &&
+    spacesSelect !== undefined &&
+    (canOfferSpaces(spacesOffer, props.spaces.canSelect) ||
+      (props.spaces.switching !== undefined && spacesOffer.ids.includes(props.spaces.switching)))
+  ) {
+    const switching =
+      props.spaces.switching !== undefined && spacesOffer.ids.includes(props.spaces.switching)
+        ? props.spaces.switching
+        : null;
+    const onStale = props.spaces.onStale;
+    actions.push({
+      key: "spaces",
+      label: gt`Spaces`,
+      description: `${spacesOffer.ids.indexOf(spacesOffer.current) + 1} / ${spacesOffer.ids.length}`,
+      icon: sf("square.grid.2x2"),
+      actions: spacesOffer.ids.map((id) => {
+        const current = id === spacesOffer.current;
+        const number = spaceNumber(spacesOffer, id);
+        const label =
+          number === null
+            ? gt`Desktop`
+            : current
+              ? gt`Space ${number}, current`
+              : gt`Space ${number}`;
+        return {
+          key: `spaces:${id}`,
+          label,
+          checked: current,
+          disabled: current || switching !== null,
+          onPress: () => {
+            if (switching !== null) return;
+            const captured = captureSpace(spacesOffer, id, spacesOwnership);
+            if (captured === null) return;
+            let admission: MirrorSpaceAdmission | Promise<MirrorSpaceAdmission>;
+            try {
+              admission = spacesSelect(requestSpace(captured));
+            } catch {
+              return;
+            }
+            void Promise.resolve(admission).then(
+              (answer) => {
+                if (showsStaleNote(answer)) onStale();
+              },
+              () => {},
+            );
+          },
+        };
+      }),
+    });
+  }
+
+  if (props.keys?.available) {
+    const keys = props.keys;
+    actions.push({
+      key: "keys",
+      label: gt`Keys`,
+      description: keys.open ? gt`On` : gt`Off`,
+      icon: sf("keyboard"),
+      checked: keys.open,
+      onPress: keys.onToggle,
+    });
+  }
+  if (props.selectText) {
+    const selectText = props.selectText;
+    actions.push({
+      key: "select-text",
+      label: gt`Select text`,
+      icon: sf("doc.text"),
+      disabled: !selectText.enabled,
+      onPress: selectText.onSelect,
+    });
+  }
+  if (props.help) {
+    const help = props.help;
+    actions.push({
+      key: "help",
+      label: gt`Gestures & help`,
+      icon: sf("questionmark.bubble"),
+      onPress: help,
+    });
+  }
+
+  if (props.input) {
+    const input = props.input;
+    actions.push({
+      key: "input",
+      label: gt`Input`,
+      icon: sf("hand.point.up.left"),
+      actions: [
+        {
+          key: "input:directTouch",
+          label: gt`Direct Touch`,
+          checked: input.mode === "directTouch",
+          disabled: !input.enabled,
+          onPress: () => input.onChange("directTouch"),
+        },
+        {
+          key: "input:touchpad",
+          label: gt`Trackpad`,
+          checked: input.mode === "touchpad",
+          disabled: !input.enabled,
+          onPress: () => input.onChange("touchpad"),
+        },
+      ],
+    });
+  }
+
+  if (props.audio) {
+    const audio = props.audio;
+    for (const feature of ["sound", "mic"] as const) {
+      const status = audio.state[feature];
+      // A row that cannot act is not drawn at all: no greyed dead end.
+      if (status === "unavailable") continue;
+      const active = status === "on" || status === "pending";
+      actions.push({
+        key: `audio:${feature}`,
+        label: feature === "sound" ? gt`Mac audio` : gt`Use phone mic on the Mac`,
+        description:
+          status === "pending"
+            ? gt`Cancel request`
+            : status === "denied"
+              ? gt`Try again`
+              : active
+                ? gt`On`
+                : gt`Off`,
+        icon: sf(feature === "sound" ? "speaker.wave.2" : "mic"),
+        checked: status === "on",
+        onPress: () => audio.onChange(feature, !active),
+      });
+    }
+  }
+
+  if (props.sendFiles) {
+    const sendFiles = props.sendFiles;
+    actions.push({
+      key: "send-files",
+      label: gt`Send File to Mac…`,
+      icon: sf("square.and.arrow.up"),
+      onPress: sendFiles.onPress,
+    });
+  }
+
+  if (props.gatherOnMatch) {
+    const gather = props.gatherOnMatch;
+    actions.push({
+      key: "gather",
+      label: gt`Gather windows on Match`,
+      icon: sf("macwindow"),
+      checked: gather.value,
+      onPress: () => gather.onChange(!gather.value),
+    });
+  }
+
   const scale = props.scaling.scale;
   const scaleText = new Intl.NumberFormat(locale, {
     minimumFractionDigits: 1,
@@ -149,8 +411,8 @@ export function MirrorOverflowMenu(props: {
     crop === null
       ? null
       : crop.dragPans
-        ? gt`Cropped ${{ scale: cropText }}× · ${{ edges: cropEdges }} hidden. Drag to pan.`
-        : gt`Cropped ${{ scale: cropText }}× · ${{ edges: cropEdges }} hidden.`;
+        ? gt`Cropped ${cropText}× · ${cropEdges} hidden. Drag to pan.`
+        : gt`Cropped ${cropText}× · ${cropEdges} hidden.`;
   const zoomNote = !props.scaling.enabled
     ? gt`Unavailable`
     : props.scaling.mode === "fill" && cropNote
@@ -158,299 +420,218 @@ export function MirrorOverflowMenu(props: {
       : scale >= 1.05
         ? `${scaleText}×`
         : null;
+  actions.push({
+    key: "scaling",
+    label: gt`Scaling`,
+    description: zoomNote ?? undefined,
+    icon: sf("arrow.up.left.and.arrow.down.right"),
+    actions: [
+      {
+        key: "scaling:fit",
+        label: props.scaling.fitLabel,
+        checked: props.scaling.mode === "fit",
+        disabled: !props.scaling.enabled,
+        // A press on the current base keeps a manual zoom; only a change runs.
+        onPress: () => {
+          if (props.scaling.mode !== "fit") props.scaling.onSelect("fit");
+        },
+      },
+      {
+        key: "scaling:fill",
+        label: gt`Fill screen`,
+        checked: props.scaling.mode === "fill",
+        disabled: !props.scaling.enabled || props.scaling.fillDisabled,
+        onPress: () => {
+          if (props.scaling.mode !== "fill") props.scaling.onSelect("fill");
+        },
+      },
+      ...(props.match
+        ? [
+            {
+              key: "scaling:match",
+              label: gt`Use the whole screen`,
+              description: gt`Match this device`,
+              icon: sf("iphone"),
+              onPress: props.match.onPress,
+            },
+          ]
+        : []),
+      ...(props.scaling.onReset
+        ? [
+            {
+              key: "scaling:reset",
+              label: gt`Reset zoom`,
+              icon: sf("minus"),
+              onPress: props.scaling.onReset,
+            },
+          ]
+        : []),
+      ...(zoomNote === null ? [] : [{ key: "scaling:note", label: zoomNote, disabled: true }]),
+    ],
+  });
 
-  // Android hardware Back is owned by the stage, which pops one submenu level
-  // before closing the anchored surface.
+  if (props.split) {
+    const split = props.split;
+    actions.push({
+      key: "split",
+      label: gt`Split at fold`,
+      description: split.value ? gt`On` : gt`Off`,
+      icon: sf("square.split.2x1"),
+      checked: split.value,
+      onPress: () => split.onChange(!split.value),
+    });
+  }
 
-  // A row exists only when its submenu has something to show: no entry point
-  // leads to an empty page.
-  const qualitySection = props.quality?.settings?.supported === true;
-  const qualityValue = props.quality?.settings
-    ? qualitySummary(props.quality.settings, resolve)?.current
-    : undefined;
-  const spacesRow = props.spaces?.row ?? null;
-  // Only a live screen share supplies the device's viewport resolution.
-  const screenShare = props.resolution !== undefined;
-  // The device frame-rate cap belongs to screen shares. A window share keeps
-  // the Mac's own frame-rate field on the Quality page instead.
-  const frameRate = props.frameRate?.disabled === true ? null : (props.frameRate ?? null);
+  const quality = props.quality;
+  const qualityActions =
+    quality === null || quality === undefined ? [] : qualityRows(quality, gt, resolve);
+  if (qualityActions.length > 0) {
+    const summary = quality?.settings ? qualitySummary(quality.settings, resolve) : null;
+    actions.push({
+      key: "quality",
+      label: gt`Quality`,
+      description: summary?.current,
+      icon: sf("slider.horizontal.3"),
+      actions: qualityActions,
+    });
+  }
 
-  return (
-    <MirrorMenuPanel
-      rect={props.rect}
-      title={titles[page]}
-      onBack={page === "root" ? undefined : () => setPage("root")}
-      onClose={props.onClose}
-      onEscape={props.onEscape}
-    >
-      {page === "root" ? (
-        <>
-          {props.onOpenWindow ? (
-            <MirrorMenuRow
-              icon="macwindow"
-              title={gt`Window`}
-              chevron
-              onPress={() => {
-                props.onClose();
-                props.onOpenWindow?.();
-              }}
-            />
-          ) : null}
-          {props.windowShare ? (
-            <AppText className="px-4 pb-1 text-xs text-white/60">
-              {gt`Window shares use Direct Touch.`}
-            </AppText>
-          ) : null}
-          {props.spaces && spacesRow !== null ? (
-            <MirrorMenuRow
-              icon="square.grid.2x2"
-              title={gt`Spaces`}
-              value={props.spaces.value}
-              submenu
-              chevron
-              onPress={() => setPage("spaces")}
-            />
-          ) : null}
-          {/* A build with no key control draws no Keys row: a dead
-              "Unavailable" row never leads the menu. */}
-          {props.keys?.available ? (
-            <MirrorMenuRow
-              icon="keyboard"
-              title={gt`Keys`}
-              value={props.keys.open ? gt`On` : gt`Off`}
-              checked={props.keys.open}
-              // The strip it opens lives at the bottom edge: dismiss to see it.
-              onPress={() => {
-                props.keys?.onToggle();
-                props.onClose();
-              }}
-            />
-          ) : null}
-          {props.selectText ? (
-            <MirrorMenuRow
-              icon="doc.text"
-              title={gt`Select text`}
-              disabled={!props.selectText.enabled}
-              onPress={() => {
-                // The still covers the picture: the menu goes first.
-                props.onClose();
-                props.selectText?.onSelect();
-              }}
-            />
-          ) : null}
-          {props.help ? (
-            <MirrorMenuRow
-              icon="questionmark.bubble"
-              title={gt`Gestures & help`}
-              chevron
-              onPress={() => {
-                props.onClose();
-                props.help?.();
-              }}
-            />
-          ) : null}
-          {props.input ? (
-            <MirrorMenuChoiceRow
-              icon={{ ios: "hand.point.up.left", android: "touch_app" }}
-              title={gt`Input`}
-              columns={choiceWidth >= 252 ? 2 : 1}
-              choices={[
-                { value: "directTouch", label: gt`Direct Touch` },
-                { value: "touchpad", label: gt`Trackpad` },
-              ]}
-              selected={props.input.mode}
-              disabled={!props.input.enabled}
-              note={!props.input.enabled ? gt`Unavailable` : null}
-              onSelect={(mode) => props.input?.onChange(mode)}
-            />
-          ) : null}
-          {props.audio
-            ? (["sound", "mic"] as const).flatMap((feature) => {
-                const audio = props.audio!;
-                const status = audio.state[feature];
-                // A row that cannot act is not drawn at all: no greyed dead end.
-                if (status === "unavailable") return [];
-                const active = status === "on" || status === "pending";
-                return [
-                  <MirrorMenuRow
-                    key={feature}
-                    icon={feature === "sound" ? "speaker.wave.2" : "mic"}
-                    title={feature === "sound" ? gt`Mac audio` : gt`Use phone mic on the Mac`}
-                    value={
-                      status === "pending"
-                        ? gt`Cancel request`
-                        : status === "denied"
-                          ? gt`Try again`
-                          : active
-                            ? gt`On`
-                            : gt`Off`
-                    }
-                    checked={status === "on"}
-                    onPress={() => audio.onChange(feature, !active)}
-                  />,
-                ];
-              })
-            : null}
-          {props.sendFiles ? (
-            <View className="mt-1 border-t border-white/10 pt-2">
-              <AppText
-                accessibilityRole="header"
-                className="px-4 pb-1 text-xs font-t3-bold uppercase text-[#BFC1C7]"
-              >
-                {gt`Files`}
-              </AppText>
-              <MirrorMenuRow
-                icon="square.and.arrow.up"
-                title={gt`Send File to Mac…`}
-                chevron
-                filled
-                onPress={props.sendFiles.onPress}
-              />
-              <AppText className="px-4 pt-1.5 text-xs text-white/60">
-                {gt`Sending files closes Mirror on this iPad.`}
-              </AppText>
-            </View>
-          ) : null}
-          {props.gatherOnMatch ? (
-            <MenuSwitchRow
-              icon="macwindow"
-              title={gt`Gather windows on Match`}
-              value={props.gatherOnMatch.value}
-              onChange={props.gatherOnMatch.onChange}
-            />
-          ) : null}
-          <MirrorMenuChoiceRow
-            icon="arrow.up.left.and.arrow.down.right"
-            title={gt`Scaling`}
-            columns={choiceWidth >= 252 ? 2 : 1}
-            choices={[
-              { value: "fit", label: props.scaling.fitLabel },
-              { value: "fill", label: gt`Fill screen`, disabled: props.scaling.fillDisabled },
-            ]}
-            selected={props.scaling.mode}
-            disabled={!props.scaling.enabled}
-            note={zoomNote}
-            onSelect={props.scaling.onSelect}
-          />
-          {props.match ? (
-            <MirrorMenuRow
-              icon="iphone"
-              title={gt`Use the whole screen`}
-              value={gt`Match this device`}
-              onPress={props.match.onPress}
-            />
-          ) : null}
-          {props.scaling.onReset ? (
-            <MirrorMenuRow
-              icon="minus"
-              title={gt`Reset zoom`}
-              onPress={() => {
-                props.scaling.onReset?.();
-                props.onClose();
-              }}
-            />
-          ) : null}
-          {props.split ? (
-            <MirrorMenuRow
-              icon="square.split.2x1"
-              title={gt`Split at fold`}
-              value={props.split.value ? gt`On` : gt`Off`}
-              checked={props.split.value}
-              onPress={() => props.split?.onChange(!props.split.value)}
-            />
-          ) : null}
-          {qualitySection ? (
-            <MirrorMenuRow
-              icon="slider.horizontal.3"
-              title={gt`Quality`}
-              value={qualityValue}
-              submenu
-              chevron
-              onPress={() => setPage("quality")}
-            />
-          ) : null}
-          {frameRate ? (
-            <MirrorMenuChoiceRow
-              icon="timer"
-              title={gt`Frame rate`}
-              columns={choiceWidth >= 320 ? 4 : choiceWidth >= 176 ? 2 : 1}
-              choices={frameRates.map((value) => ({ value, label: frameRateName(value) }))}
-              selected={frameRate.value}
-              onSelect={(value) => frameRate.onChange(value)}
-            />
-          ) : null}
-          {props.resolution ? (
-            <MirrorMenuChoiceRow
-              icon="desktopcomputer"
-              title={gt`Resolution`}
-              columns={choiceWidth >= 408 ? 5 : choiceWidth >= 252 ? 3 : choiceWidth >= 176 ? 2 : 1}
-              choices={MIRROR_MAX_STREAM_LONG_EDGE_CHOICES.map((value) => ({
-                value,
-                label: value === 0 ? gt`Auto` : value === 3840 ? "4K" : `${(value * 9) / 16}p`,
-              }))}
-              selected={props.resolution.value}
-              onSelect={props.resolution.onChange}
-            />
-          ) : null}
-        </>
-      ) : null}
+  if (props.frameRate !== null && props.frameRate?.disabled !== true) {
+    const frameRate = props.frameRate;
+    if (frameRate) {
+      const choices = ["auto", 30, 60, 120] as const;
+      const name = (value: (typeof choices)[number]) =>
+        value === "auto" ? gt`Auto` : `${value} fps`;
+      actions.push({
+        key: "frame-rate",
+        label: gt`Frame rate`,
+        icon: sf("timer"),
+        actions: choices.map((value) => ({
+          key: `frame-rate:${value}`,
+          label: name(value),
+          checked: frameRate.value === value,
+          onPress: () => frameRate.onChange(value),
+        })),
+      });
+    }
+  }
 
-      {page === "quality" ? (
-        <View className="gap-3 px-1 py-2">
-          {qualitySection && !props.resolution && !props.quality?.fields ? (
-            <AppText className="px-2 text-xs font-t3-bold uppercase text-[#BFC1C7]">{gt`Resolution`}</AppText>
-          ) : null}
-          {qualitySection ? (
-            <MirrorQualitySection
-              settings={props.quality?.settings ?? null}
-              busy={props.quality?.busy ?? false}
-              disabled={props.quality?.disabled ?? false}
-              note={props.quality?.note ?? null}
-              onChange={(bitrate) => props.quality?.onChange(bitrate)}
-              fields={props.quality?.fields}
-              screenShare={screenShare}
-              frameRateField={screenShare || frameRate === null}
-              onChangeField={
-                props.quality?.changeField
-                  ? (field, value) => void props.quality?.changeField?.(field, value)
-                  : undefined
-              }
-              remembered={props.quality?.remembered}
-            />
-          ) : null}
-        </View>
-      ) : null}
+  if (props.resolution) {
+    const resolution = props.resolution;
+    actions.push({
+      key: "resolution",
+      label: gt`Resolution`,
+      icon: sf("desktopcomputer"),
+      actions: MIRROR_MAX_STREAM_LONG_EDGE_CHOICES.map((value) => ({
+        key: `resolution:${value}`,
+        label: value === 0 ? gt`Auto` : value === 3840 ? "4K" : `${(value * 9) / 16}p`,
+        checked: resolution.value === value,
+        onPress: () => resolution.onChange(value),
+      })),
+    });
+  }
 
-      {page === "spaces" && spacesRow !== null ? (
-        <View className="px-3 py-2">{spacesRow}</View>
-      ) : null}
-    </MirrorMenuPanel>
-  );
+  return actions;
 }
 
-/**
- * A menu row that sets one preference: the same row geometry as an action, but
- * the trailing control is the system switch. No highlight, no checkmark.
- */
-function MenuSwitchRow(props: {
-  readonly icon: AppSymbolName;
-  readonly title: string;
-  readonly value: boolean;
-  readonly onChange: (value: boolean) => void;
-}) {
-  return (
-    <View className="min-h-[48px] flex-row items-center gap-3 px-4 py-1">
-      <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-        <SymbolView name={props.icon} size={16} tintColorClassName="accent-[#BFC1C7]" />
-      </View>
-      <AppText className="shrink flex-1 text-[15px] font-t3-medium text-[#F5F5F5]">
-        {props.title}
-      </AppText>
-      <ThemedSwitch
-        accessibilityLabel={props.title}
-        value={props.value}
-        onValueChange={props.onChange}
-      />
-    </View>
-  );
+type MenuQuality = NonNullable<MirrorMenuProps["quality"]>;
+
+function qualityRows(
+  quality: MenuQuality,
+  gt: ReturnType<typeof useGT>,
+  resolve: ReturnType<typeof useMessages>,
+): DuoRailMenuAction[] {
+  const settings = quality.settings;
+  if (settings === null || !settings.supported) return [];
+  const summary = qualitySummary(settings, resolve);
+  const presets = qualityPresets(settings);
+  const selection = qualitySelection(settings);
+  const pending = settings.pendingBitrate;
+  const waitingAny =
+    pending !== null || settings.pendingMaxFPS !== null || settings.pendingCaptureScale !== null;
+  const locked = quality.busy || quality.disabled || waitingAny;
+  const rows: DuoRailMenuAction[] = [
+    {
+      key: "quality:auto",
+      label: summary === null ? gt`Auto` : gt`Auto. The Mac's quality now: ${summary.current}`,
+      checked: selection === "auto",
+      disabled: locked,
+      onPress: () => quality.onChange(null),
+    },
+    ...presets.map((bitrate) => ({
+      key: `quality:${bitrate}`,
+      label: gt`${qualityName(bitrate, resolve)}, ${mbps(bitrate)} Mbps`,
+      checked: selection === bitrate,
+      disabled: locked,
+      onPress: () => quality.onChange(bitrate),
+    })),
+  ];
+  const changeField = quality.changeField;
+  if (quality.fields === true && changeField !== undefined) {
+    for (const field of ["maxFPS", "captureScale"] as const) {
+      if (field === "maxFPS" && quality.frameRateField === false) continue;
+      const choices = qualityFieldChoices(settings, field);
+      const current = qualityFieldValue(settings, field);
+      const offered = qualityFieldSelection(settings, field, quality.remembered?.[field]);
+      const selected = offered !== "auto" && !choices.includes(offered) ? "auto" : offered;
+      const waiting = qualityFieldPending(settings, field);
+      const name = (value: number) =>
+        field === "maxFPS" ? maxFPSName(value) : captureScaleName(value, resolve);
+      const scope =
+        quality.screenShare === true
+          ? field === "maxFPS"
+            ? gt`Mac frame rate (all devices)`
+            : gt`Mac capture scale (all devices)`
+          : undefined;
+      const title = field === "maxFPS" ? gt`Frame rate` : gt`Resolution`;
+      const currentName = current === null ? null : name(current);
+      const currentReason = qualityFieldCurrentReason(settings, field, resolve);
+      rows.push({
+        key: `quality:${field}`,
+        label: scope ?? title,
+        icon: sf(field === "maxFPS" ? "timer" : "rectangle.expand.vertical"),
+        actions: [
+          {
+            key: `quality:${field}:auto`,
+            label: currentName === null ? gt`Auto` : gt`Auto. The Mac's now: ${currentName}`,
+            checked: selected === "auto",
+            disabled: locked,
+            onPress: () => changeField(field, null),
+          },
+          ...choices.map((value) => ({
+            key: `quality:${field}:${value}`,
+            label: name(value),
+            checked: selected === value,
+            disabled: locked,
+            onPress: () => changeField(field, value),
+          })),
+          ...(currentName !== null && currentReason !== null
+            ? [
+                {
+                  key: `quality:${field}:current`,
+                  label: gt`${currentName}, not offered`,
+                  disabled: true,
+                },
+              ]
+            : []),
+          ...(waiting === null
+            ? []
+            : [
+                { key: `quality:${field}:waiting`, label: gt`Waiting for the Mac`, disabled: true },
+              ]),
+        ],
+      });
+    }
+  }
+  if (summary?.away) rows.push({ key: "quality:away", label: summary.away, disabled: true });
+  if (summary?.running)
+    rows.push({ key: "quality:running", label: gt`Running: ${summary.running}`, disabled: true });
+  if (quality.note !== null)
+    rows.push({ key: "quality:note", label: quality.note, disabled: true });
+  rows.push({
+    key: "quality:hint",
+    label: gt`Sets the quality on the Mac for every device. The stream restarts for a moment.`,
+    disabled: true,
+  });
+  return rows;
 }

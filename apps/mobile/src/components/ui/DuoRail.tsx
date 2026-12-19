@@ -25,6 +25,23 @@ export interface DuoRailButton {
   readonly visibilityPriority?: ButtonProps["visibilityPriority"];
 }
 
+/** One row of a rail menu: an action, or a submenu when it has rows. */
+export interface DuoRailMenuAction {
+  readonly key: string;
+  readonly label: string;
+  readonly icon?: MenuActionProps["icon"];
+  /** Secondary text: a submenu's current value or an action's explanation. */
+  readonly description?: string;
+  readonly disabled?: boolean;
+  /** A checkmark for the current choice or an enabled toggle. */
+  readonly checked?: boolean;
+  readonly destructive?: boolean;
+  /** The submenu's rows are drawn inline with this menu instead of after a push. */
+  readonly inline?: boolean;
+  readonly onPress?: () => void;
+  readonly actions?: ReadonlyArray<DuoRailMenuAction>;
+}
+
 /** A rail control that opens the system menu instead of acting directly. */
 export interface DuoRailMenu {
   readonly type: "menu";
@@ -32,21 +49,47 @@ export interface DuoRailMenu {
   readonly label: string;
   readonly title?: string;
   readonly disabled?: boolean;
-  readonly actions: ReadonlyArray<{
-    readonly key: string;
-    readonly label: string;
-    readonly icon?: MenuActionProps["icon"];
-    readonly disabled?: boolean;
-    readonly onPress: () => void;
-  }>;
+  readonly actions: ReadonlyArray<DuoRailMenuAction>;
 }
 
 export type DuoRailItem = DuoRailButton | DuoRailMenu;
 /** An optional slot: undefined, false and null leave it empty. */
 export type DuoRailSlot = DuoRailItem | null | false | undefined;
 
+function renderMenuAction(action: DuoRailMenuAction) {
+  if (action.actions) {
+    return (
+      <Toolbar.Menu
+        key={action.key}
+        title={action.label}
+        description={action.description}
+        icon={action.icon}
+        inline={action.inline}
+        disabled={action.disabled}
+      >
+        {action.actions.map(renderMenuAction)}
+      </Toolbar.Menu>
+    );
+  }
+  return (
+    <Toolbar.MenuAction
+      key={action.key}
+      icon={action.icon}
+      subtitle={action.description}
+      disabled={action.disabled}
+      isOn={action.checked}
+      destructive={action.destructive}
+      onPress={action.onPress}
+    >
+      {action.label}
+    </Toolbar.MenuAction>
+  );
+}
+
 function renderItem(item: DuoRailSlot, key: string) {
   if (!item) return null;
+  // Every rail control carries its own native glass circle: the group never
+  // merges into one flat capsule. The system still owns the material.
   if (item.type === "menu") {
     return (
       <Toolbar.Menu
@@ -55,17 +98,9 @@ function renderItem(item: DuoRailSlot, key: string) {
         accessibilityLabel={item.label}
         title={item.title ?? item.label}
         disabled={item.disabled}
+        separateBackground
       >
-        {item.actions.map((action) => (
-          <Toolbar.MenuAction
-            key={action.key}
-            icon={action.icon}
-            disabled={action.disabled}
-            onPress={action.onPress}
-          >
-            {action.label}
-          </Toolbar.MenuAction>
-        ))}
+        {item.actions.map(renderMenuAction)}
       </Toolbar.Menu>
     );
   }
@@ -79,6 +114,7 @@ function renderItem(item: DuoRailSlot, key: string) {
       tintColor={item.tintColor}
       variant={item.variant}
       visibilityPriority={item.visibilityPriority}
+      separateBackground
     />
   );
 }

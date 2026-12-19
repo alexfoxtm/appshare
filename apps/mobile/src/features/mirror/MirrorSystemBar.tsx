@@ -7,7 +7,7 @@
 
 import { useGT } from "gt-react-native";
 
-import { DuoRail } from "../../components/ui/DuoRail";
+import { DuoRail, type DuoRailMenuAction } from "../../components/ui/DuoRail";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import type {
   MirrorChromeActions,
@@ -20,10 +20,7 @@ const BAR_TINT = "#FFFFFF";
 const ON_TINT = "#0A84FF";
 
 export function MirrorSystemBar(
-  props: Pick<
-    MirrorChromeActions,
-    "displayDisabled" | "onOpenDisplay" | "onDisconnect" | "onOverflow"
-  > & {
+  props: Pick<MirrorChromeActions, "displayDisabled" | "onOpenDisplay" | "onDisconnect"> & {
     /** False hides the bar: the stage then draws no session controls at all. */
     readonly shown: boolean;
     /**
@@ -38,6 +35,8 @@ export function MirrorSystemBar(
      * the Mac's aspect differs from the picture area's by more than 10%.
      */
     readonly match?: { readonly onPress: () => void } | null;
+    /** The ⋯ rows, already resolved by the stage. */
+    readonly menu?: ReadonlyArray<DuoRailMenuAction>;
   },
 ) {
   const gt = useGT();
@@ -106,12 +105,18 @@ export function MirrorSystemBar(
                 }
               : null
           }
-          more={{
-            icon: "ellipsis",
-            label: gt`More options`,
-            onPress: props.onOverflow,
-            disabled: inert,
-          }}
+          more={
+            (props.menu ?? []).length === 0
+              ? null
+              : {
+                  type: "menu",
+                  icon: "ellipsis",
+                  label: gt`More options`,
+                  title: gt`More actions`,
+                  disabled: inert,
+                  actions: props.menu ?? [],
+                }
+          }
         />
       ) : null}
     </>

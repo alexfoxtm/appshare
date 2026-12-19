@@ -30,9 +30,10 @@ import {
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { useReduceMotion } from "./mirrorReduceMotion.ts";
 import { MirrorCommandStrip } from "./MirrorCommandStrip";
-import { MirrorSegmentedControl } from "./MirrorSegmentedControl";
 import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
 import { MirrorMicButton } from "./MirrorMicButton";
+import { MirrorMenu } from "./MirrorOverflowMenu";
+import type { DuoRailMenuAction } from "../../components/ui/DuoRail";
 import type { MicrophoneNotice, MicrophoneState } from "./MicrophoneControl.ts";
 
 const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
@@ -72,7 +73,6 @@ const ACTIVE_FILL = Platform.OS === "ios" ? "bg-[#0A84FF]" : "bg-primary";
  * the round button and ~1.14:1 on the menu.
  */
 const CHROME_TITLE_TEXT = "text-[#F5F5F5]";
-const CHROME_BODY_TEXT = "text-[#BFC1C7]";
 const CHROME_TITLE_TINT = "accent-[#F5F5F5]";
 const CHROME_BODY_TINT = "accent-[#BFC1C7]";
 
@@ -119,12 +119,12 @@ export type MirrorChromeActions = {
   readonly onOpenDisplay: () => void;
   readonly onDisconnect: () => void;
   readonly onHelp: () => void;
-  readonly onOverflow: () => void;
   readonly helpVisible: boolean;
+  /** The ⋯ rows, already resolved by the stage. */
+  readonly menu?: ReadonlyArray<DuoRailMenuAction>;
   /** The anchored surfaces those items open, so each one reports expanded. */
   readonly displayOpen?: boolean;
   readonly helpOpen?: boolean;
-  readonly overflowOpen?: boolean;
   /**
    * The session microphone, in the same place in every grammar. Absent while
    * the session offers no microphone; the button itself decides its enabled
@@ -442,13 +442,15 @@ export function MirrorTopBar(
           expanded={props.helpOpen === true}
         />
       ) : null}
-      <RoundButton
-        buttonRef={props.overflowButtonRef}
-        label={gt`More options`}
-        icon={"ellipsis"}
-        onPress={props.onOverflow}
-        expanded={props.overflowOpen === true}
-      />
+      <MirrorMenu actions={props.menu ?? []}>
+        <RoundButton
+          buttonRef={props.overflowButtonRef}
+          label={gt`More options`}
+          icon={"ellipsis"}
+          onPress={() => {}}
+          expanded={false}
+        />
+      </MirrorMenu>
     </>
   );
   return (
@@ -574,219 +576,6 @@ export function MirrorDismissLayer(props: {
         ...(props.dim === true ? { backgroundColor: "rgba(0,0,0,0.45)" } : {}),
       }}
     />
-  );
-}
-
-/**
- * One anchored menu panel: a dark M3 surface with an optional header. The
- * panel is accessibility-modal, so it owns the whole reading order while it is
- * open: the header's labeled Close and the VoiceOver escape gesture are the
- * ways out that never require choosing an action.
- */
-export function MirrorMenuPanel(props: {
-  readonly rect: MirrorRect & { readonly bottom?: number };
-  readonly title?: string;
-  readonly onBack?: () => void;
-  /** The labeled close button; drawn in the header whenever it is given. */
-  readonly onClose?: () => void;
-  /** The accessibility escape gesture: pops a submenu before it closes. */
-  readonly onEscape?: () => void;
-  readonly children: ReactNode;
-}) {
-  const gt = useGT();
-  return (
-    <View
-      accessibilityRole="menu"
-      accessibilityLabel={props.title || gt`More options`}
-      accessibilityViewIsModal
-      onAccessibilityEscape={props.onEscape}
-      style={{
-        position: "absolute",
-        left: props.rect.x,
-        ...(props.rect.bottom === undefined
-          ? { top: props.rect.y }
-          : { bottom: props.rect.bottom }),
-        width: props.rect.width,
-        maxHeight: props.rect.height,
-        elevation: 6,
-      }}
-      className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#1C1C1E] py-1"
-    >
-      {props.onBack !== undefined || props.onClose !== undefined ? (
-        <View className="flex-row items-center">
-          {props.onBack !== undefined ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt`Back`}
-              onPress={props.onBack}
-              className="min-h-[48px] flex-1 flex-row items-center gap-2 pl-4 active:bg-white/10"
-            >
-              <HiddenIcon>
-                <SymbolView name="chevron.left" size={16} tintColorClassName={CHROME_BODY_TINT} />
-              </HiddenIcon>
-              <AppText className={`shrink text-sm font-t3-bold ${CHROME_TITLE_TEXT}`}>
-                {props.title}
-              </AppText>
-            </Pressable>
-          ) : (
-            <AppText className={`flex-1 pl-4 text-[16px] font-t3-bold ${CHROME_TITLE_TEXT}`}>
-              {props.title}
-            </AppText>
-          )}
-          {props.onClose !== undefined ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt`Done`}
-              onPress={props.onClose}
-              className="min-h-[48px] items-center justify-center px-4 active:bg-white/10"
-            >
-              <AppText className={`text-[15px] font-t3-bold ${CHROME_TITLE_TEXT}`}>
-                {gt`Done`}
-              </AppText>
-            </Pressable>
-          ) : null}
-        </View>
-      ) : null}
-      {/* The panel is bounded, so its rows scroll: every action stays
-          reachable at any height. flexGrow 0 keeps a short page hugging its
-          rows instead of stretching to the bound and leaving empty space. */}
-      <ScrollView
-        bounces={false}
-        showsVerticalScrollIndicator
-        style={{ flexShrink: 1, flexGrow: 0 }}
-        contentContainerStyle={{ paddingBottom: 4 }}
-      >
-        {props.children}
-      </ScrollView>
-    </View>
-  );
-}
-
-/** One menu row: leading icon, wrapping title, trailing value/check/chevron. */
-export function MirrorMenuRow(props: {
-  readonly icon: AppSymbolName;
-  readonly title: string;
-  readonly value?: string;
-  readonly checked?: boolean;
-  /** Navigates to a submenu page in place; other chevron rows open a surface. */
-  readonly submenu?: boolean;
-  readonly chevron?: boolean;
-  readonly disabled?: boolean;
-  readonly destructive?: boolean;
-  /** Lifts an action off the platter with the graphite fill that spans the menu. */
-  readonly filled?: boolean;
-  readonly onPress: () => void;
-}) {
-  const gt = useGT();
-  return (
-    <Pressable
-      accessibilityRole="menuitem"
-      accessibilityLabel={props.title}
-      accessibilityValue={props.value ? { text: props.value } : undefined}
-      accessibilityHint={props.submenu === true ? gt`Opens submenu` : undefined}
-      accessibilityState={{ disabled: props.disabled === true, checked: props.checked }}
-      disabled={props.disabled}
-      onPress={props.onPress}
-      className={[
-        "min-h-[48px] flex-row items-center gap-3 px-4 py-1",
-        // The row fill spans the menu width; the platter stays the darker base.
-        props.filled === true ? "bg-[#2C2C2E]" : "",
-        // The selected radio/toggle row carries its subtle tonal fill.
-        props.checked === true ? "bg-[#232B3D] rounded-xl" : "",
-        props.disabled ? (props.value ? "" : "opacity-[0.38]") : "active:bg-white/10",
-      ].join(" ")}
-    >
-      <HiddenIcon>
-        <SymbolView
-          name={props.icon}
-          size={MENU_ICON_SIZE}
-          tintColorClassName={props.destructive ? DESTRUCTIVE_ICON_TINT : CHROME_BODY_TINT}
-        />
-      </HiddenIcon>
-      <AppText
-        className={`shrink flex-1 text-[15px] font-t3-medium ${CHROME_TITLE_TEXT} ${props.disabled && props.value ? "opacity-[0.38]" : ""}`}
-      >
-        {props.title}
-      </AppText>
-      {props.value ? (
-        // No line cap: at accessibility type sizes the value wraps and the row
-        // grows instead of clipping it.
-        <AppText className={`max-w-[40%] shrink text-sm ${CHROME_BODY_TEXT}`}>
-          {props.value}
-        </AppText>
-      ) : null}
-      {props.checked === true ? (
-        <HiddenIcon>
-          <SymbolView name="checkmark" size={16} tintColorClassName={CHROME_TITLE_TINT} />
-        </HiddenIcon>
-      ) : null}
-      {props.chevron === true ? (
-        <HiddenIcon>
-          <SymbolView name="chevron.right" size={14} tintColorClassName={CHROME_BODY_TINT} />
-        </HiddenIcon>
-      ) : null}
-    </Pressable>
-  );
-}
-
-export type MirrorMenuChoice<T extends string | number> = {
-  readonly value: T;
-  readonly label: string;
-  readonly disabled?: boolean;
-};
-
-/**
- * A root menu row that sets its value in place: the title over a segmented
- * control, so Input or Frame rate is one tap with no submenu. iOS draws the
- * system UISegmentedControl with the app tint; Android keeps the neutral pill
- * row.
- */
-export function MirrorMenuChoiceRow<T extends string | number>(props: {
-  readonly icon: AppSymbolName;
-  readonly title: string;
-  readonly choices: readonly MirrorMenuChoice<T>[];
-  readonly columns?: number;
-  readonly selected: T;
-  readonly disabled?: boolean;
-  readonly note?: string | null;
-  readonly onSelect: (value: T) => void;
-}) {
-  const columns = props.columns ?? props.choices.length;
-  return (
-    <View className="gap-2 px-4 py-2">
-      {/* The disabled wash dims the control, never the reason it cannot act. */}
-      <View className={["gap-2", props.disabled ? "opacity-[0.38]" : ""].join(" ")}>
-        <View className="flex-row items-center gap-3">
-          <HiddenIcon>
-            <SymbolView
-              name={props.icon}
-              size={MENU_ICON_SIZE}
-              tintColorClassName={CHROME_BODY_TINT}
-            />
-          </HiddenIcon>
-          <AppText className={`shrink flex-1 text-[15px] font-t3-medium ${CHROME_TITLE_TEXT}`}>
-            {props.title}
-          </AppText>
-        </View>
-        <MirrorSegmentedControl
-          accessibilityLabel={props.title}
-          labels={props.choices.map((choice) => choice.label)}
-          selectedIndex={props.choices.findIndex((choice) => choice.value === props.selected)}
-          disabledIndices={props.choices.flatMap((choice, index) =>
-            choice.disabled === true ? [index] : [],
-          )}
-          disabled={props.disabled}
-          columns={columns}
-          onChange={(index) => {
-            const choice = props.choices[index];
-            if (choice !== undefined && choice.disabled !== true) props.onSelect(choice.value);
-          }}
-        />
-      </View>
-      {props.note ? (
-        <AppText className={`text-xs ${CHROME_BODY_TEXT}`}>{props.note}</AppText>
-      ) : null}
-    </View>
   );
 }
 

@@ -2,162 +2,35 @@
 // @vitest-environment jsdom
 
 /**
- * The `⋯` overflow tree: every root row with its current value, in-place
- * drill-down behind a back header, hardware Back popping one level before it
- * closes the dropdown, checkmarks following a pick, a disabled row refusing
- * presses, and no row drawn twice (and no row leading to an empty page).
+ * The Mirror menu tree as native menu items: every root row with its current
+ * state, nested Quality and Spaces pages, no row leading to an empty page, and
+ * the Menu wrapper dispatching a nested press by its key.
  */
 
-import { act, type ComponentProps, type ReactNode } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 import type { HostSettings } from "../../../modules/appshare-mirror/src/index.ts";
+import type { DuoRailMenuAction } from "../../components/ui/DuoRail";
 
-const backHandlers = vi.hoisted(() => [] as Array<() => boolean>);
-
-vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
-vi.mock("react-native", () => ({
-  Platform: { OS: "android", select: (options: { android?: unknown }) => options.android },
-  View: ({
-    children,
-    accessibilityRole,
-    accessibilityLabel,
-    accessibilityViewIsModal,
-    onAccessibilityEscape,
-    className,
-  }: {
-    children?: ReactNode;
-    accessibilityRole?: string;
-    accessibilityLabel?: string;
-    accessibilityViewIsModal?: boolean;
-    onAccessibilityEscape?: () => void;
-    className?: string;
-  }) => (
-    <div
-      role={accessibilityRole}
-      aria-label={accessibilityLabel}
-      aria-modal={accessibilityViewIsModal ? "true" : undefined}
-      data-class={className}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onAccessibilityEscape?.();
-      }}
-    >
-      {children}
-    </div>
-  ),
-  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  ActivityIndicator: () => null,
-  Switch: (props: {
-    value?: boolean;
-    onValueChange?: (value: boolean) => void;
-    accessibilityLabel?: string;
-  }) => (
-    <button
-      role="switch"
-      aria-checked={props.value}
-      aria-label={props.accessibilityLabel}
-      onClick={() => props.onValueChange?.(!props.value)}
-    />
-  ),
-  useWindowDimensions: () => ({ width: 400, height: 800, fontScale: 1, scale: 2 }),
-  Animated: { createAnimatedComponent: <T,>(component: T) => component },
-  Pressable: ({
-    children,
-    accessibilityLabel,
-    accessibilityRole,
-    accessibilityState,
-    accessibilityValue,
-    disabled,
-    onPress,
-    className,
-  }: {
-    children?: ReactNode | (() => ReactNode);
-    accessibilityLabel?: string;
-    accessibilityRole?: string;
-    accessibilityState?: { checked?: boolean; disabled?: boolean };
-    accessibilityValue?: { text?: string };
-    disabled?: boolean;
-    onPress?: () => void;
-    className?: string;
-  }) => (
-    <button
-      role={accessibilityRole}
-      aria-label={accessibilityLabel}
-      aria-valuetext={accessibilityValue?.text}
-      aria-checked={accessibilityState?.checked}
-      aria-disabled={accessibilityState?.disabled ?? disabled}
-      data-class={className}
-      disabled={disabled}
-      onClick={onPress}
-    >
-      {typeof children === "function" ? children() : children}
-    </button>
-  ),
-  BackHandler: {
-    addEventListener: (_event: string, handler: () => boolean) => {
-      backHandlers.push(handler);
-      return {
-        remove: () => {
-          const index = backHandlers.indexOf(handler);
-          if (index >= 0) backHandlers.splice(index, 1);
-        },
-      };
-    },
+const menuCapture = vi.hoisted(() => ({
+  props: null as null | {
+    actions: { id?: string; title: string; subactions?: { id?: string; title: string }[] }[];
+    onPressAction?: (event: { nativeEvent: { event: string } }) => void;
   },
 }));
-vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({
-    children,
-    accessibilityRole,
-  }: {
-    children?: ReactNode;
-    accessibilityRole?: string;
-  }) => <span role={accessibilityRole}>{children}</span>,
-}));
-vi.mock("../../components/ui/AppSymbol", () => ({
-  SymbolView: ({ name }: { name: string | { ios: string } }) => (
-    <span data-icon={typeof name === "string" ? name : name.ios} />
-  ),
-}));
-vi.mock("../../components/ui/GlassSurface", () => ({
-  GlassSurface: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-}));
-vi.mock("uniwind", () => ({
-  useResolveClassNames: () => ({ backgroundColor: "#000000" }),
-}));
-vi.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ isFocused: () => true, navigate: vi.fn() }),
-  useRoute: () => ({ name: "Mirror" }),
-}));
-vi.mock("../../components/ui/RowPressable", () => ({
-  RowPressable: ({
-    children,
-    accessibilityLabel,
-    accessibilityState,
-    disabled,
-    onPress,
-  }: {
-    children?: ReactNode;
-    accessibilityLabel?: string;
-    accessibilityState?: { selected?: boolean; disabled?: boolean };
-    disabled?: boolean;
-    onPress?: () => void;
-  }) => (
-    <button
-      aria-label={accessibilityLabel}
-      aria-selected={accessibilityState?.selected}
-      disabled={disabled}
-      onClick={onPress}
-    >
-      {children}
-    </button>
-  ),
+
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: (props: typeof menuCapture.props) => {
+    menuCapture.props = props;
+    return null;
+  },
 }));
 
-import { MirrorOverflowMenu } from "./MirrorOverflowMenu";
+import { MirrorMenu, useMirrorMenuActions, type MirrorMenuProps } from "./MirrorOverflowMenu";
 
-/** The Mac's kind 16 settings as the Quality section reads them. */
+/** The Mac's kind 16 settings as the Quality rows read them. */
 const settings: HostSettings = {
   supported: true,
   bitrate: 15_000_000,
@@ -176,16 +49,16 @@ const settings: HostSettings = {
   captureScaleChoices: [1, 2],
 };
 
-/** Every prop the stage can pass, so each test can drop or override one. */
-function fullProps(
-  overrides: Partial<ComponentProps<typeof MirrorOverflowMenu>> = {},
-): ComponentProps<typeof MirrorOverflowMenu> {
+const spaces = {
+  revision: "a0b1c2d3-e4f5-4a6b-8c7d-9e0f1a2b3c4d",
+  current: "2",
+  ids: ["1", "2", "3"],
+  consentSwitch: 1 as const,
+};
+
+/** Every prop the stage can pass, so each test drops or overrides one. */
+function fullProps(overrides: Partial<MirrorMenuProps> = {}): MirrorMenuProps {
   return {
-    rect: { x: 90, y: 56, width: 280, height: 440 },
-    page: "root",
-    onPage: vi.fn(),
-    onClose: vi.fn(),
-    onEscape: vi.fn(),
     input: { mode: "touchpad", enabled: true, onChange: vi.fn() },
     scaling: {
       mode: "fit",
@@ -200,7 +73,13 @@ function fullProps(
     frameRate: { value: 60, disabled: false, onChange: vi.fn() },
     keys: { open: false, available: true, onToggle: vi.fn() },
     selectText: { enabled: true, onSelect: vi.fn() },
-    spaces: { value: "2 / 4", row: <span>Space rows</span> },
+    spaces: {
+      spaces,
+      canSelect: true,
+      ownership: "owner-1",
+      onSelect: vi.fn(),
+      onStale: vi.fn(),
+    },
     split: { value: true, onChange: vi.fn() },
     help: vi.fn(),
     ...overrides,
@@ -211,592 +90,383 @@ function setup() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   const root = createRoot(container);
-  // The stage owns the open menu and its page, so the harness does too: the
-  // callbacks below update real state and every interaction re-renders from
-  // it, exactly as MirrorStage does. A dismissal must take the panel away,
-  // not just fire a mock.
-  let open = true;
-  let page: ComponentProps<typeof MirrorOverflowMenu>["page"] = "root";
-  let last: Partial<ComponentProps<typeof MirrorOverflowMenu>> = {};
-  const render = async (overrides: Partial<ComponentProps<typeof MirrorOverflowMenu>> = {}) => {
-    last = overrides;
-    const callerClose = overrides.onClose;
-    await act(async () =>
-      root.render(
-        open ? (
-          <MirrorOverflowMenu
-            {...fullProps({
-              page,
-              ...overrides,
-              onPage: (next) => {
-                page = next;
-              },
-              onClose: () => {
-                open = false;
-                callerClose?.();
-              },
-              onEscape: () => {
-                if (page !== "root") page = "root";
-                else open = false;
-              },
-            })}
-          />
-        ) : null,
-      ),
-    );
+  const renderNode = async (node: ReactNode) => {
+    await act(async () => root.render(node));
+  };
+  const render = async (props: MirrorMenuProps) => {
+    let captured: DuoRailMenuAction[] = [];
+    function Probe() {
+      captured = useMirrorMenuActions(props);
+      return null;
+    }
+    await renderNode(<Probe />);
+    return {
+      actions: captured,
+      find(key: string): DuoRailMenuAction | undefined {
+        const walk = (rows: readonly DuoRailMenuAction[]): DuoRailMenuAction | undefined => {
+          for (const row of rows) {
+            if (row.key === key) return row;
+            const nested = row.actions === undefined ? undefined : walk(row.actions);
+            if (nested !== undefined) return nested;
+          }
+          return undefined;
+        };
+        return walk(captured);
+      },
+      keys(): string[] {
+        return captured.map((row) => row.key);
+      },
+    };
   };
   return {
     container,
     render,
-    open: () => open,
-    /** Reopens the menu on the root page, as a fresh press on the trigger would. */
-    async reopen() {
-      open = true;
-      page = "root";
-      await render(last);
-    },
-    /** The VoiceOver escape gesture on the panel; the stage decides its effect. */
-    async escape() {
-      const menu = container.querySelector('[role="menu"]')!;
-      await act(async () => {
-        menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      });
-      await render(last);
-    },
-    /** The header's labeled Close, for readers who cannot perform the gesture. */
-    async close() {
-      await act(async () => this.row("Done")!.click());
-      await render(last);
-    },
-    rows() {
-      return [
-        ...container.querySelectorAll<HTMLButtonElement>('button[aria-label]:not([role="radio"])'),
-      ];
-    },
-    /** The segments of an inline choice row, by label, with the picked one. */
-    choice(title: string) {
-      const group = container.querySelector(`[role="radiogroup"][aria-label="${title}"]`);
-      if (group === null) return null;
-      const segments = [...group.querySelectorAll<HTMLButtonElement>('button[role="radio"]')];
-      return {
-        labels: segments.map((segment) => segment.getAttribute("aria-label")),
-        picked: segments
-          .filter((segment) => segment.getAttribute("aria-checked") === "true")
-          .map((segment) => segment.getAttribute("aria-label")),
-        segment: (label: string) => segments.find((s) => s.getAttribute("aria-label") === label)!,
-      };
-    },
-    labels() {
-      return this.rows().map((row) => row.getAttribute("aria-label"));
-    },
-    row(label: string) {
-      return container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
-    },
-    /** Rows showing a checkmark, by label. */
-    checkmarked() {
-      return this.rows()
-        .filter((row) => row.querySelector('[data-icon="checkmark"]') !== null)
-        .map((row) => row.getAttribute("aria-label"));
-    },
-    async press(label: string) {
-      await act(async () => this.row(label)!.click());
-      // The stage echoes the new page back down as a prop.
-      await render(last);
-    },
-    text() {
-      return container.textContent ?? "";
-    },
+    renderNode,
     async dispose() {
       await act(async () => root.unmount());
-      backHandlers.length = 0;
       vi.unstubAllGlobals();
     },
   };
 }
 
-it("shows the settled zoom level under Scaling and drops it at fit", async () => {
+it("lists every root row in one order, with its current state", async () => {
   const ui = setup();
   try {
-    await ui.render({ scaling: { ...fullProps().scaling, scale: 1.5 } });
-    expect(ui.text()).toContain("1.5×");
-    await ui.render({ scaling: { ...fullProps().scaling, scale: 1 } });
-    expect(ui.text()).not.toContain("1.0×");
-    expect(ui.text()).not.toContain("×");
-  } finally {
-    await ui.dispose();
-  }
-});
-
-it("draws every root row once, with Input, Scaling and Frame rate set in place", async () => {
-  const ui = setup();
-  try {
-    await ui.render();
-    expect(ui.labels()).toEqual([
-      "Done",
-      "Spaces",
-      "Keys",
-      "Select text",
-      "Gestures & help",
-      "Reset zoom",
-      "Split at fold",
-      "Quality",
+    const menu = await ui.render(
+      fullProps({
+        onOpenWindow: vi.fn(),
+        gatherOnMatch: { value: false, onChange: vi.fn() },
+        resolution: { value: 1920, onChange: vi.fn() },
+        audio: {
+          state: { revision: "audio-1", sound: "on", mic: "off" },
+          onChange: vi.fn(),
+        },
+        sendFiles: { onPress: vi.fn() },
+      }),
+    );
+    expect(menu.keys()).toEqual([
+      "window",
+      "spaces",
+      "keys",
+      "select-text",
+      "help",
+      "input",
+      "audio:sound",
+      "audio:mic",
+      "send-files",
+      "gather",
+      "scaling",
+      "split",
+      "quality",
+      "frame-rate",
+      "resolution",
     ]);
-    expect(ui.row("Quality")!.getAttribute("aria-valuetext")).toBe("Balanced · 15 Mbps");
-    expect(ui.row("Keys")!.getAttribute("aria-valuetext")).toBe("Off");
-    expect(ui.row("Spaces")!.getAttribute("aria-valuetext")).toBe("2 / 4");
-    expect(ui.row("Split at fold")!.getAttribute("aria-valuetext")).toBe("On");
-    // Two-way and four-way choices sit in the menu itself, no submenu.
-    expect(ui.choice("Scaling")).toMatchObject({
-      labels: ["Fit screen", "Fill screen"],
-      picked: ["Fit screen"],
-    });
-    expect(ui.choice("Input")).toMatchObject({
-      labels: ["Direct Touch", "Trackpad"],
-      picked: ["Trackpad"],
-    });
-    expect(ui.choice("Frame rate")).toMatchObject({
-      labels: ["Auto", "30 fps", "60 fps", "120 fps"],
-      picked: ["60 fps"],
-    });
-    // Submenus disclose; direct toggles show their state instead.
-    expect(ui.checkmarked()).toEqual(["Split at fold"]);
-    for (const label of ["Quality", "Spaces", "Gestures & help"]) {
-      expect(ui.row(label)!.querySelector('[data-icon="chevron.right"]')).not.toBeNull();
-    }
-    expect(new Set(ui.labels()).size).toBe(ui.labels().length);
+    expect(menu.find("keys")?.checked).toBe(false);
+    expect(menu.find("split")?.checked).toBe(true);
+    expect(menu.find("gather")?.checked).toBe(false);
+    expect(menu.find("audio:sound")?.checked).toBe(true);
+    expect(menu.find("spaces")?.description).toBe("2 / 3");
+    // A direct toggle acts without opening a submenu.
+    expect(menu.find("split")?.actions).toBeUndefined();
   } finally {
     await ui.dispose();
   }
 });
 
-it("puts Send File to Mac in its own Files group as a full menu row", async () => {
-  const onSendFiles = vi.fn();
+it("keeps optional entry points away when their page would be empty", async () => {
   const ui = setup();
   try {
-    await ui.render({ sendFiles: { onPress: onSendFiles } });
-    expect(ui.text()).toContain("Files");
-    expect(ui.text()).toContain("Sending files closes Mirror on this iPad.");
-    const row = ui.row("Send File to Mac…");
-    expect(row).not.toBeNull();
-    // The same row shape as every other root row: menu item semantics and the
-    // shared px-4 inset with the 16 pt icon column, not an inset settings card.
-    expect(row!.getAttribute("role")).toBe("menuitem");
-    const rowClass = row!.getAttribute("data-class") ?? "";
-    // The action carries the graphite fill across the menu; the platter's own
-    // darker surface behind it must never be the row's fill.
-    expect(rowClass).toContain("bg-[#2C2C2E]");
-    expect(rowClass).not.toContain("bg-[#1C1C1E]");
-    const shape = (className: string) =>
-      className
-        .split(/\s+/)
-        .filter((part) => part !== "" && !part.startsWith("bg-[#"))
-        .join(" ");
-    expect(shape(rowClass)).toBe(shape(ui.row("Keys")!.getAttribute("data-class") ?? ""));
-    for (let node = row!.parentElement; node && node !== ui.container; node = node.parentElement) {
-      expect(node.getAttribute("data-class") ?? "").not.toMatch(/\bpx-/);
-    }
-    await act(async () => row!.click());
-    expect(onSendFiles).toHaveBeenCalledOnce();
+    const menu = await ui.render(
+      fullProps({
+        input: undefined,
+        quality: null,
+        frameRate: null,
+        keys: null,
+        selectText: null,
+        spaces: null,
+        split: null,
+        help: null,
+        scaling: { ...fullProps().scaling, onReset: undefined },
+      }),
+    );
+    expect(menu.keys()).toEqual(["scaling"]);
+    // Scaling is always there, even with nothing but Fit and Fill.
+    expect(menu.find("scaling")?.actions?.map((row) => row.key)).toEqual([
+      "scaling:fit",
+      "scaling:fill",
+    ]);
   } finally {
     await ui.dispose();
   }
 });
 
-it("keeps the menu up on Send File to Mac until the stage opens the send", async () => {
-  const onSendFiles = vi.fn();
-  const onClose = vi.fn();
+it("nests Quality: Auto, presets, Mac fields and their notes", async () => {
   const ui = setup();
-  try {
-    await ui.render({ sendFiles: { onPress: onSendFiles }, onClose });
-    await act(async () => ui.row("Send File to Mac…")!.click());
-    // The row asks the stage; it neither dismisses the menu nor starts a send
-    // of its own, so a cancelled disconnect confirmation leaves it as it was.
-    expect(onSendFiles).toHaveBeenCalledOnce();
-    expect(onClose).not.toHaveBeenCalled();
-    expect(ui.open()).toBe(true);
-    expect(ui.row("Send File to Mac…")).not.toBeNull();
-  } finally {
-    await ui.dispose();
-  }
-});
-
-it("leaves the Send File row out where the build cannot send", async () => {
-  const ui = setup();
-  try {
-    await ui.render();
-    expect(ui.row("Send File to Mac…")).toBeNull();
-    expect(ui.text()).not.toContain("Sending files closes Mirror on this iPad.");
-  } finally {
-    await ui.dispose();
-  }
-});
-
-it("switches inline choices in one press and ignores the current pick", async () => {
-  const ui = setup();
-  const onInput = vi.fn();
-  const onRate = vi.fn();
-  const onResolution = vi.fn();
-  const scaling = fullProps().scaling;
-  try {
-    await ui.render({
-      scaling,
-      input: { mode: "touchpad", enabled: true, onChange: onInput },
-      frameRate: { value: 60, disabled: false, onChange: onRate },
-      resolution: { value: 0, onChange: onResolution },
-    });
-    await act(async () => ui.choice("Input")!.segment("Direct Touch").click());
-    expect(onInput).toHaveBeenCalledExactlyOnceWith("directTouch");
-    await act(async () => ui.choice("Input")!.segment("Trackpad").click());
-    expect(onInput).toHaveBeenCalledOnce();
-    await act(async () => ui.choice("Frame rate")!.segment("120 fps").click());
-    expect(ui.choice("Resolution")).toMatchObject({
-      labels: ["Auto", "720p", "1080p", "1440p", "4K"],
-      picked: ["Auto"],
-    });
-    await act(async () => ui.choice("Resolution")!.segment("720p").click());
-    expect(onResolution).toHaveBeenCalledExactlyOnceWith(1280);
-    expect(onRate).toHaveBeenCalledExactlyOnceWith(120);
-    await ui.press("Fit screen");
-    expect(scaling.onSelect).not.toHaveBeenCalled();
-    await ui.press("Fill screen");
-    expect(scaling.onSelect).toHaveBeenCalledExactlyOnceWith("fill");
-    expect(ui.open()).toBe(true);
-    await ui.render({
-      scaling: { ...scaling, mode: "fill" },
-      frameRate: { value: 120, disabled: false, onChange: onRate },
-    });
-    expect(ui.choice("Frame rate")!.picked).toEqual(["120 fps"]);
-    expect(ui.choice("Scaling")!.picked).toEqual(["Fill screen"]);
-    await ui.press("Reset zoom");
-    expect(scaling.onReset).toHaveBeenCalledOnce();
-    expect(ui.open()).toBe(false);
-  } finally {
-    await ui.dispose();
-  }
-});
-
-it("disables an inline choice that cannot act and hides the device frame rate", async () => {
-  const ui = setup();
-  const onInput = vi.fn();
-  const onRate = vi.fn();
-  try {
-    await ui.render({
-      input: { mode: "directTouch", enabled: false, onChange: onInput },
-      frameRate: { value: 30, disabled: true, onChange: onRate },
-    });
-    const trackpad = ui.choice("Input")!.segment("Trackpad");
-    expect(trackpad.disabled).toBe(true);
-    expect(trackpad.getAttribute("aria-disabled")).toBe("true");
-    trackpad.click();
-    expect(onInput).not.toHaveBeenCalled();
-    // A window share cannot use the device cap: no dead chips, no reason line.
-    expect(ui.choice("Frame rate")).toBeNull();
-    expect(ui.text()).not.toContain("Screen shares only.");
-    expect(onRate).not.toHaveBeenCalled();
-  } finally {
-    await ui.dispose();
-  }
-});
-
-it("keeps screen preferences separate from one Mac change per Quality pick", async () => {
-  const ui = setup();
-  const onRate = vi.fn();
-  const onResolution = vi.fn();
-  const changeField = vi.fn();
   const onChange = vi.fn();
-  const quality = { settings, busy: false, disabled: false, note: null, onChange, fields: true };
-  const screen = {
-    frameRate: { value: 60 as const, disabled: false, onChange: onRate },
-    resolution: { value: 1920 as const, onChange: onResolution },
-    quality: { ...quality, changeField },
-  };
+  const changeField = vi.fn();
   try {
-    await ui.render(screen);
-    await act(async () => ui.choice("Frame rate")!.segment("30 fps").click());
-    await act(async () => ui.choice("Resolution")!.segment("720p").click());
-    await ui.press("Quality");
-    expect(changeField).not.toHaveBeenCalled();
-    expect(new Set(ui.labels()).size).toBe(ui.labels().length);
-    expect(ui.labels()).toContain("Mac frame rate (all devices), 30 fps");
-    await ui.press("Mac frame rate (all devices), 30 fps");
-    await ui.press("Mac capture scale (all devices), Standard");
-    await ui.press("Mac frame rate (all devices), Auto (60 fps)");
-    await ui.press("Mac capture scale (all devices), Auto (Retina)");
-    expect(changeField.mock.calls).toEqual([
-      ["maxFPS", 30],
-      ["captureScale", 1],
-      ["maxFPS", null],
-      ["captureScale", null],
-    ]);
-    expect(onChange).not.toHaveBeenCalled();
-    expect(onRate).toHaveBeenCalledExactlyOnceWith(30);
-    expect(onResolution).toHaveBeenCalledExactlyOnceWith(1280);
-
-    for (const lock of [{ busy: true }, { disabled: true }]) {
-      await ui.render({ ...screen, quality: { ...screen.quality, ...lock } });
-      expect(ui.row("Mac frame rate (all devices), 30 fps")!.disabled).toBe(true);
-      expect(ui.row("Mac capture scale (all devices), Standard")!.disabled).toBe(true);
-    }
-    for (const unavailable of [quality, { ...screen.quality, fields: false }]) {
-      await ui.render({ ...screen, quality: unavailable });
-      expect(ui.text()).not.toContain("all devices");
-      expect(ui.row("Balanced, 15 Mbps")).not.toBeNull();
-    }
+    const menu = await ui.render(
+      fullProps({
+        quality: {
+          settings,
+          busy: false,
+          disabled: false,
+          note: null,
+          onChange,
+          fields: true,
+          changeField,
+          remembered: { maxFPS: 30 },
+          screenShare: true,
+        },
+      }),
+    );
+    const quality = menu.find("quality")!;
+    const keys = quality.actions!.map((row) => row.key);
+    expect(keys).toContain("quality:auto");
+    expect(keys).toContain("quality:4000000");
+    expect(keys).toContain("quality:maxFPS");
+    expect(keys).toContain("quality:captureScale");
+    // Nothing is pinned: Auto owns the check until the Mac reports a pin.
+    expect(quality.actions!.find((row) => row.key === "quality:15000000")?.checked).toBe(false);
+    expect(quality.actions!.find((row) => row.key === "quality:auto")?.checked).toBe(true);
+    // The Mac's frame-rate page names its scope on a screen share.
+    expect(menu.find("quality:maxFPS")?.label).toContain("Mac frame rate");
+    expect(menu.find("quality:maxFPS:30")?.checked).toBe(true);
+    act(() => menu.find("quality:4000000")!.onPress!());
+    act(() => menu.find("quality:maxFPS:60")!.onPress!());
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(4_000_000);
+    expect(changeField).toHaveBeenCalledExactlyOnceWith("maxFPS", 60);
+    // A pending readback locks the whole section.
+    const locked = await ui.render(
+      fullProps({
+        quality: {
+          settings: { ...settings, pendingBitrate: 15_000_000 },
+          busy: false,
+          disabled: false,
+          note: null,
+          onChange,
+          fields: true,
+          changeField,
+        },
+      }),
+    );
+    expect(locked.find("quality:4000000")?.disabled).toBe(true);
+    expect(locked.find("quality:maxFPS:auto")?.disabled).toBe(true);
   } finally {
     await ui.dispose();
   }
 });
 
-it("hides the device Frame rate while a window share cannot use it", async () => {
-  const ui = setup();
-  const onRate = vi.fn();
-  const quality = {
-    settings,
-    busy: false,
-    disabled: false,
-    note: null,
-    onChange: vi.fn(),
-    fields: true,
-    changeField: vi.fn(),
-  };
-  try {
-    // A window share disables the device frame rate; the Mac's own row works.
-    await ui.render({ frameRate: { value: 30, disabled: true, onChange: onRate }, quality });
-    expect(ui.choice("Frame rate")).toBeNull();
-    expect(ui.text()).not.toContain("Screen shares only.");
-    await ui.press("Quality");
-    expect(ui.text()).toContain("Frame rate");
-    expect(ui.row("Auto. The Mac's now: 60 fps")).not.toBeNull();
-    await ui.press("Back");
-
-    // Even without the Mac's field rows the dead device chips stay hidden.
-    await ui.render({
-      frameRate: { value: 30, disabled: true, onChange: onRate },
-      quality: { ...quality, fields: false },
-    });
-    expect(ui.choice("Frame rate")).toBeNull();
-    expect(ui.text()).not.toContain("Screen shares only.");
-  } finally {
-    await ui.dispose();
-  }
-});
-
-it("a window share says Direct Touch is its input", async () => {
+it("drops the Quality entry point when the Mac cannot set it", async () => {
   const ui = setup();
   try {
-    await ui.render({ windowShare: true });
-    expect(ui.text()).toContain("Window shares use Direct Touch.");
+    const menu = await ui.render(
+      fullProps({
+        quality: {
+          settings: { supported: false },
+          busy: false,
+          disabled: false,
+          note: null,
+          onChange: vi.fn(),
+        },
+      }),
+    );
+    expect(menu.find("quality")).toBeUndefined();
   } finally {
     await ui.dispose();
   }
 });
 
-it("drills into a submenu in place and Back pops exactly one level", async () => {
+it("nests Spaces, marks the current desktop and reports a stale answer", async () => {
+  const ui = setup();
+  const onSelect = vi.fn((_request: { kind: string; space: string }) => ({
+    outcome: "stale" as const,
+  }));
+  const onStale = vi.fn();
+  try {
+    const menu = await ui.render(
+      fullProps({ spaces: { spaces, canSelect: true, ownership: "owner-1", onSelect, onStale } }),
+    );
+    const row = menu.find("spaces")!;
+    expect(row.actions!.map((space) => space.checked)).toEqual([false, true, false]);
+    expect(row.actions![1]!.disabled).toBe(true);
+    act(() => row.actions![0]!.onPress!());
+    await act(async () => {});
+    expect(onSelect).toHaveBeenCalledOnce();
+    expect(onSelect.mock.calls[0]![0]).toMatchObject({ kind: "selectSpace", space: "1" });
+    expect(onStale).toHaveBeenCalledOnce();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("disables every desktop while a switch is running", async () => {
   const ui = setup();
   try {
-    await ui.render();
-    await ui.press("Spaces");
-    expect(ui.labels()).toEqual(["Back", "Done"]);
-    expect(ui.text()).toContain("Space rows");
-    expect(ui.choice("Scaling")).toBeNull();
-    expect(ui.choice("Input")).toBeNull();
-    await ui.press("Back");
-    expect(ui.choice("Scaling")).not.toBeNull();
-    expect(ui.open()).toBe(true);
+    const menu = await ui.render(
+      fullProps({
+        spaces: {
+          spaces,
+          canSelect: false,
+          ownership: "owner-1",
+          onSelect: vi.fn(),
+          switching: "3",
+          onStale: vi.fn(),
+        },
+      }),
+    );
+    expect(menu.find("spaces")?.actions?.every((space) => space.disabled === true)).toBe(true);
   } finally {
     await ui.dispose();
   }
 });
 
-it("leaves the menu without a pick: the labeled Close and the escape gesture", async () => {
-  const ui = setup();
-  try {
-    await ui.render();
-    const menu = ui.container.querySelector('[role="menu"]')!;
-    // The panel is modal, so it must answer the reader's escape gesture…
-    expect(menu.getAttribute("aria-modal")).toBe("true");
-    await ui.press("Spaces");
-    expect(ui.row("Spaces")).toBeNull();
-    await ui.escape();
-    // …popping the open submenu before it closes anything…
-    expect(ui.open()).toBe(true);
-    expect(ui.row("Spaces")).not.toBeNull();
-    await ui.escape();
-    // …and dismissing the panel at the root.
-    expect(ui.open()).toBe(false);
-    expect(ui.container.querySelector('[role="menu"]')).toBeNull();
-    // The header keeps a labeled close for readers who cannot perform it.
-    await ui.reopen();
-    await ui.close();
-    expect(ui.open()).toBe(false);
-    expect(ui.container.querySelector('[role="menu"]')).toBeNull();
-  } finally {
-    await ui.dispose();
-  }
-});
-
-it("disables a row that cannot act and ignores its press", async () => {
+it("keeps Fit, Fill, Match and Reset in Scaling, with the crop sentence", async () => {
   const ui = setup();
   const onSelect = vi.fn();
-  try {
-    await ui.render({
-      scaling: {
-        mode: "fit",
-        scale: 1,
-        fitLabel: "Fit window",
-        fillDisabled: true,
-        enabled: true,
-        onSelect,
-      },
-      keys: { open: false, available: false, onToggle: vi.fn() },
-    });
-    const scaling = ui.choice("Scaling")!;
-    expect(scaling.picked).toEqual(["Fit window"]);
-    expect(scaling.segment("Fit window").disabled).toBe(false);
-    const fill = scaling.segment("Fill screen");
-    expect(fill.disabled).toBe(true);
-    expect(fill.getAttribute("aria-disabled")).toBe("true");
-    expect(fill.getAttribute("aria-checked")).toBe("false");
-    fill.click();
-    expect(onSelect).not.toHaveBeenCalled();
-    expect(ui.row("Reset zoom")).toBeNull();
-    // No key control: the row is absent, never a dead leading "Unavailable".
-    expect(ui.row("Keys")).toBeNull();
-  } finally {
-    await ui.dispose();
-  }
-});
-
-it("offers Select text only where the native still is supported, and only while idle", async () => {
-  const ui = setup();
-  const onSelect = vi.fn();
-  const onClose = vi.fn();
-  try {
-    // No native capability: the row is not drawn at all.
-    await ui.render({ selectText: null });
-    expect(ui.row("Select text")).toBeNull();
-
-    // A settled picture: the press dismisses the menu first, then opens the still.
-    await ui.render({ onClose, selectText: { enabled: true, onSelect } });
-    expect(ui.row("Select text")).not.toBeNull();
-    await act(async () => ui.row("Select text")!.click());
-    expect(onClose).toHaveBeenCalledOnce();
-    expect(onSelect).toHaveBeenCalledOnce();
-
-    // Busy: the row stays, disabled, and sends nothing.
-    await ui.reopen();
-    await ui.render({ selectText: { enabled: false, onSelect } });
-    expect(ui.row("Select text")!.disabled).toBe(true);
-    ui.row("Select text")!.click();
-    expect(onSelect).toHaveBeenCalledOnce();
-  } finally {
-    await ui.dispose();
-  }
-});
-
-it("draws no row twice on any page and no entry to an empty page", async () => {
-  const ui = setup();
-  try {
-    await ui.render();
-    // A bitrate-only build has no per-field controls.
-    await ui.press("Quality");
-    expect(new Set(ui.labels()).size).toBe(ui.labels().length);
-    expect(ui.choice("Frame rate")).toBeNull();
-    expect(ui.text()).not.toContain("120 fps");
-    await ui.press("Back");
-
-    // Optional rows stay away when their page would be empty.
-    await ui.render({
-      input: undefined,
-      quality: null,
-      frameRate: null,
-      keys: null,
-      selectText: null,
-      spaces: null,
-      split: null,
-      help: null,
-    });
-    expect(ui.labels()).toEqual(["Done", "Reset zoom"]);
-    expect(ui.choice("Scaling")).not.toBeNull();
-    expect(ui.choice("Input")).toBeNull();
-    expect(ui.choice("Frame rate")).toBeNull();
-    await ui.render({ spaces: { value: "2 / 4", row: null } });
-    expect(ui.row("Spaces")).toBeNull();
-    // No Mac settings: no Quality entry, and frame rate still sits on the root.
-    await ui.render({
-      quality: {
-        settings: { supported: false },
-        busy: false,
-        disabled: false,
-        note: null,
-        onChange: vi.fn(),
-      },
-      frameRate: { value: 30, disabled: false, onChange: vi.fn() },
-    });
-    expect(ui.row("Quality")).toBeNull();
-    expect(ui.choice("Frame rate")!.picked).toEqual(["30 fps"]);
-  } finally {
-    await ui.dispose();
-  }
-});
-
-it("labels a Fill crop and offers Match beside Fit and Fill", async () => {
-  const ui = setup();
+  const onReset = vi.fn();
   const onMatch = vi.fn();
   try {
-    await ui.render({
-      scaling: {
-        ...fullProps().scaling,
-        mode: "fill",
-        scale: 1.25,
-        crop: { scale: 1.25, edges: ["left", "right"], dragPans: true },
-      },
-      match: { onPress: onMatch },
-    });
-    // The exact factor survives: 1.25 is never rounded to 1.3.
-    expect(ui.text()).toContain("Cropped 1.25× · left and right edges hidden. Drag to pan.");
-    const match = ui.row("Use the whole screen")!;
-    expect(match.getAttribute("aria-valuetext")).toBe("Match this device");
-    await act(async () => match.click());
+    const menu = await ui.render(
+      fullProps({
+        scaling: {
+          mode: "fill",
+          scale: 1.25,
+          fitLabel: "Fit screen",
+          fillDisabled: false,
+          enabled: true,
+          onSelect,
+          onReset,
+          crop: { scale: 1.25, edges: ["left", "right"], dragPans: true },
+        },
+        match: { onPress: onMatch },
+      }),
+    );
+    const scaling = menu.find("scaling")!;
+    expect(scaling.actions!.find((row) => row.key === "scaling:fill")?.checked).toBe(true);
+    expect(scaling.actions!.find((row) => row.key === "scaling:note")?.label).toContain(
+      "Cropped 1.25× · left and right edges hidden. Drag to pan.",
+    );
+    act(() => scaling.actions!.find((row) => row.key === "scaling:fit")!.onPress!());
+    act(() => scaling.actions!.find((row) => row.key === "scaling:match")!.onPress!());
+    act(() => scaling.actions!.find((row) => row.key === "scaling:reset")!.onPress!());
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("fit");
     expect(onMatch).toHaveBeenCalledOnce();
-    // Trackpad (or Android) keeps the crop sentence but promises no drag.
-    await ui.render({
-      scaling: {
-        ...fullProps().scaling,
-        mode: "fill",
-        scale: 1.25,
-        crop: { scale: 1.25, edges: ["left", "right"], dragPans: false },
-      },
-    });
-    expect(ui.text()).toContain("Cropped 1.25× · left and right edges hidden.");
-    expect(ui.text()).not.toContain("Drag to pan.");
+    expect(onReset).toHaveBeenCalledOnce();
   } finally {
     await ui.dispose();
   }
 });
 
-it("hides a row the Mac cannot use and keeps Gather a plain switch", async () => {
+it("marks one choice in each inline choice submenu", async () => {
   const ui = setup();
+  const onInput = vi.fn();
+  const onRate = vi.fn();
+  const onResolution = vi.fn();
+  try {
+    const menu = await ui.render(
+      fullProps({
+        input: { mode: "touchpad", enabled: true, onChange: onInput },
+        frameRate: { value: 60, disabled: false, onChange: onRate },
+        resolution: { value: 0, onChange: onResolution },
+      }),
+    );
+    const checked = (key: string) =>
+      menu
+        .find(key)!
+        .actions!.filter((row) => row.checked)
+        .map((row) => row.key);
+    expect(checked("input")).toEqual(["input:touchpad"]);
+    expect(checked("frame-rate")).toEqual(["frame-rate:60"]);
+    expect(checked("resolution")).toEqual(["resolution:0"]);
+    expect(menu.find("resolution")!.actions!.map((row) => row.label)).toEqual([
+      "Auto",
+      "720p",
+      "1080p",
+      "1440p",
+      "4K",
+    ]);
+    act(() => menu.find("input:directTouch")!.onPress!());
+    act(() => menu.find("frame-rate:120")!.onPress!());
+    act(() => menu.find("resolution:1280")!.onPress!());
+    expect(onInput).toHaveBeenCalledExactlyOnceWith("directTouch");
+    expect(onRate).toHaveBeenCalledExactlyOnceWith(120);
+    expect(onResolution).toHaveBeenCalledExactlyOnceWith(1280);
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("hides a dead audio row, notes a window share, and toggles keys and gather", async () => {
+  const ui = setup();
+  const onAudio = vi.fn();
+  const onKeys = vi.fn();
   const onGather = vi.fn();
   try {
-    await ui.render({
-      audio: {
-        state: { revision: "audio-1", sound: "on", mic: "unavailable" },
-        onChange: vi.fn(),
-      },
-      gatherOnMatch: { value: false, onChange: onGather },
-    });
-    // No greyed dead end: the unusable microphone row is gone.
-    expect(ui.row("Use phone mic on the Mac")).toBeNull();
-    expect(ui.row("Mac audio")).not.toBeNull();
-    const gather = ui.container.querySelector<HTMLElement>(
-      '[role="switch"][aria-label="Gather windows on Match"]',
-    )!;
-    expect(gather.getAttribute("aria-checked")).toBe("false");
-    // The switch is the control: no selected-row fill, no checkmark.
-    expect(ui.checkmarked()).not.toContain("Gather windows on Match");
-    await act(async () => gather.click());
-    expect(onGather).toHaveBeenCalledWith(true);
+    const menu = await ui.render(
+      fullProps({
+        audio: {
+          state: { revision: "audio-1", sound: "on", mic: "unavailable" },
+          onChange: onAudio,
+        },
+        windowShare: true,
+        keys: { open: false, available: true, onToggle: onKeys },
+        gatherOnMatch: { value: false, onChange: onGather },
+      }),
+    );
+    expect(menu.find("audio:mic")).toBeUndefined();
+    expect(menu.find("window-note")?.disabled).toBe(true);
+    act(() => menu.find("audio:sound")!.onPress!());
+    act(() => menu.find("keys")!.onPress!());
+    act(() => menu.find("gather")!.onPress!());
+    expect(onAudio).toHaveBeenCalledExactlyOnceWith("sound", false);
+    expect(onKeys).toHaveBeenCalledOnce();
+    expect(onGather).toHaveBeenCalledExactlyOnceWith(true);
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("keeps a disabled Select text row and drops the Frame rate a window share cannot use", async () => {
+  const ui = setup();
+  const onSelect = vi.fn();
+  try {
+    const menu = await ui.render(
+      fullProps({
+        selectText: { enabled: false, onSelect: onSelect },
+        frameRate: { value: 30, disabled: true, onChange: vi.fn() },
+      }),
+    );
+    expect(menu.find("select-text")?.disabled).toBe(true);
+    expect(menu.find("frame-rate")).toBeUndefined();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("wraps the trigger in T3's Menu and dispatches a nested press by its key", async () => {
+  const ui = setup();
+  const onPress = vi.fn();
+  try {
+    await ui.renderNode(
+      <MirrorMenu
+        actions={[
+          { key: "root", label: "Root", onPress: vi.fn() },
+          {
+            key: "nested",
+            label: "Nested",
+            actions: [{ key: "nested:row", label: "Row", onPress }],
+          },
+        ]}
+      >
+        <span>trigger</span>
+      </MirrorMenu>,
+    );
+    const captured = menuCapture.props!;
+    expect(captured.actions[0]!.title).toBe("Root");
+    expect(captured.actions[1]!.subactions![0]!.title).toBe("Row");
+    act(() => captured.onPressAction!({ nativeEvent: { event: "nested:row" } }));
+    expect(onPress).toHaveBeenCalledOnce();
   } finally {
     await ui.dispose();
   }

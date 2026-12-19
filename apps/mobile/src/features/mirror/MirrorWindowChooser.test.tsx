@@ -18,6 +18,12 @@ import type {
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { MirrorStage } from "./MirrorStage";
 
+// The native menu is a view the platform draws; its JS module is not a web
+// dependency, so tests stand in a passthrough that keeps its trigger.
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: ({ children }: { children?: ReactNode }) => <>{children}</>,
+}));
+
 const harness = vi.hoisted(() => ({
   width: 390,
   height: 844,
@@ -153,8 +159,10 @@ vi.mock("expo-keep-awake", () => ({
   activateKeepAwakeAsync: async () => {},
   deactivateKeepAwake: async () => {},
 }));
-vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
-vi.mock("./MirrorOverflowMenu", () => ({ MirrorOverflowMenu: () => null }));
+vi.mock("./MirrorOverflowMenu", () => ({
+  useMirrorMenuActions: () => [],
+  MirrorMenu: (props: { children?: ReactNode }) => <>{props.children}</>,
+}));
 vi.mock("./MirrorDisplayPopover", () => ({ MirrorDisplayPopover: () => null }));
 vi.mock("./MirrorChromeSurface", () => ({
   MirrorCornerButtons: () => null,

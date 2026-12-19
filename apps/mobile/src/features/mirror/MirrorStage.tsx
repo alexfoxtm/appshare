@@ -81,17 +81,13 @@ import {
   type ChromeEnv,
 } from "./mirrorChromePolicy.ts";
 import {
-  deriveAnchorPane,
   deriveInactivePanelPadding,
   deriveInactivePanelSlot,
   deriveMirrorLayout,
-  deriveMirrorMenuRect,
   derivePopoverSlot,
   deriveRailPickerBounds,
   galaxyPictureSpansWindow,
   isDeckPanelReachable,
-  MIRROR_HINGE_CLEARANCE,
-  MIRROR_MENU_MIN_HEIGHT,
   splitAtFoldRenders,
   type MirrorPanelPadding,
   type MirrorRect,
@@ -126,15 +122,10 @@ import {
   type MicrophoneCommand,
   type MicrophoneState,
 } from "./MicrophoneControl.ts";
-import { MirrorOverflowMenu, type MirrorMenuPage } from "./MirrorOverflowMenu";
+import { useMirrorMenuActions } from "./MirrorOverflowMenu";
 import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
 import { mirrorKeysShown } from "./mirrorKeys.ts";
-import { MirrorSpacesRow } from "./MirrorSpacesRow";
-import {
-  spacesMenuModel,
-  type MirrorSpaceAdmission,
-  type MirrorSpaceRequest,
-} from "./mirrorSpaces.ts";
+import type { MirrorSpaceAdmission, MirrorSpaceRequest } from "./mirrorSpaces.ts";
 import {
   describeCloseGuidance,
   disconnectConfirmation,
@@ -181,9 +172,6 @@ import type { MirrorRouteInactive } from "./mirrorPresence";
 import { mirrorFillBounds, mirrorGeometryKey, mirrorPictureRect } from "./mirrorImmersive.ts";
 import { mirrorInsetSources, resolveMirrorInsetPlan } from "./mirrorInsets.ts";
 import { useMirrorImmersiveStatusBar, useMirrorInsetHold } from "./useMirrorImmersive";
-
-/** How long a claimed IME hide gets to move the observed geometry. */
-const MIRROR_MENU_IME_RECOVERY_MS = 500;
 
 /** The Mac's virtual display that takes this device's shape. */
 const MATCH_DISPLAY_ID = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
@@ -516,11 +504,8 @@ export function MirrorStage(props: {
   const gt = useGT();
   const resolve = useMessages();
   const [notice, setNotice] = useState<string | null>(null);
-  /** The anchored help sheet and overflow menu; never centered. */
+  /** The anchored help sheet; never centered. */
   const [helpOpen, setHelpOpen] = useState(false);
-  const [overflowOpen, setOverflowOpen] = useState(false);
-  /** The overflow's open submenu page, owned here so hardware Back pops it. */
-  const [menuPage, setMenuPage] = useState<MirrorMenuPage>("root");
   /** The standalone keys strip, toggled from the overflow menu. */
   const [keysOpen, setKeysOpen] = useState(false);
   /** The native Select text still is up: no Mac input is offered while it is. */
@@ -699,8 +684,6 @@ export function MirrorStage(props: {
     // `.active` or the picture goes. The Display/App Windows card is a sheet:
     // it is retired by the route leaving, the connection changing or the
     // person dismissing it, not by a foreground interruption.
-    setOverflowOpen(false);
-    setMenuPage("root");
     setHelpOpen(false);
   }, [mountPicture, props.active]);
   /* oxlint-enable react/set-state-in-effect */
@@ -985,238 +968,16 @@ export function MirrorStage(props: {
     (!helpButtonVisible
       ? overflowAnchor
       : (topBarTrailing(1) ?? { x: insets.left, y: insets.top, width: 0, height: 0 }));
-  // The rail's inward edge is the one exclusion for menus too: with a wider
-  // native band than the safe inset, the bound is the panel's inner edge;
-  // off the Duo it stays the safe inset. Counted once.
-  const railEdge =
-    railChrome.sideBar !== null
-      ? railSide === "left"
-        ? railChrome.sideBar.x + railChrome.sideBar.width
-        : railChrome.sideBar.x
-      : width - insets.right;
-  const railViewport = railChrome.sideBarItems;
-  // A rail-anchored menu stays on the rail's side of a vertical crease; the
-  // layout's own popover area wins everywhere else (book half, tabletop deck).
-  const menuBounds = layout.popoverBounds;
-  const creaseRight =
-    hinge?.orientation === "vertical"
-      ? hinge.rect.x + hinge.rect.width + MIRROR_HINGE_CLEARANCE
-      : null;
-  const menuRegion =
-    creaseRight === null
-      ? menuBounds
-      : railSide === "left"
-        ? railEdge < creaseRight
-          ? { ...menuBounds, x: railEdge, width: creaseRight - railEdge }
-          : menuBounds
-        : railEdge > creaseRight
-          ? { ...menuBounds, x: creaseRight, width: railEdge - creaseRight }
-          : menuBounds;
-  const menuLeft = Math.max(railSide === "left" ? railEdge : insets.left, menuRegion.x) + 12;
-  const menuRight =
-    Math.min(
-      railSide === "left" ? width - insets.right : railEdge,
-      menuRegion.x + menuRegion.width,
-    ) - 12;
-  const menuWidth = Math.min(432, Math.max(0, menuRight - menuLeft));
-  // Anchored menus never extend behind the IME, its accessory strip, the
+  // The help sheet never extends behind the IME, its accessory strip, the
   // rail's resolved viewport or the layout's own bounds.
+  const railViewport = railChrome.sideBarItems;
   const chromeBottom = Math.min(
     height,
     railViewport !== null ? railViewport.y + railViewport.height : height - insets.bottom,
     railChrome.keysStrip !== null
       ? railChrome.keysStrip.y - 8
       : height - Math.max(0, keyboardReservedHeight),
-    menuRegion.y + menuRegion.height,
-  );
-  const chromeTop = Math.max(railViewport !== null ? railViewport.y : insets.top, menuRegion.y);
-  // The sheet is bounded by its pane, not a fixed height: it may use every
-  // point the pane offers, and hugs its rows when they need less.
-  const menuLimit = Math.max(0, chromeBottom - chromeTop);
-  // A tabletop or book fold is a hard edge for the menu too: it opens wholly on
-  // the trigger's pane, so its last action scrolls instead of crossing the
-  // hinge. The pane re-resolves on every fold change with the rest of the plan.
-  const foldPane =
-    pictureHinge !== null
-      ? deriveAnchorPane({
-          window: { width, height },
-          safeArea: insets,
-          anchor: overflowAnchor,
-          hinge: pictureHinge,
-        })
-      : undefined;
-  // The Duo menu is planned inward of its rail, so its height is the room on
-  // the side it uses. Every other grammar keeps the anchored top-bar card.
-  // `deriveMirrorMenuRect` plans inward of a right rail; a left rail keeps the
-  // general card, clamped between the rail and the safe edge.
-  const duoMenu =
-    railChrome.sideBar !== null && railSide === "right"
-      ? deriveMirrorMenuRect({
-          safeArea: insets,
-          anchor: overflowAnchor,
-          railX: railEdge,
-          bottom: chromeBottom,
-          bounds: foldPane,
-          maxWidth: menuWidth,
-          maxHeight: menuLimit,
-        })
-      : null;
-  const foldMenu =
-    duoMenu === null && railChrome.sideBar === null && foldPane !== undefined
-      ? deriveMirrorMenuRect({
-          safeArea: insets,
-          anchor: overflowAnchor,
-          railX: width - insets.right,
-          bottom: chromeBottom,
-          bounds: foldPane,
-          maxWidth: menuWidth,
-          maxHeight: menuLimit,
-        })
-      : null;
-  // The iPhone menu hangs from the bar's own bottom edge, right-aligned to
-  // More, and never taller than the room the IME leaves.
-  const iphoneMenuTop =
-    railChrome.topBar !== null
-      ? railChrome.topBar.y + railChrome.topBar.height + 8
-      : insets.top + 8;
-  const iphoneMenuHeight = Math.max(0, Math.min(menuLimit, chromeBottom - iphoneMenuTop - 8));
-  // Below the trigger when it is roomy enough, otherwise above it when that
-  // side is roomier: a cramped Duo never gets an 8 pt menu.
-  const menuBelow = overflowAnchor.y + overflowAnchor.height + 8;
-  const menuRoomBelow = Math.max(0, chromeBottom - menuBelow - 16);
-  const menuRoomAbove = Math.max(0, overflowAnchor.y - 8 - (chromeTop + 8) - 16);
-  const menuHeight = Math.max(0, Math.min(menuLimit, Math.max(menuRoomBelow, menuRoomAbove)));
-  const menuBelowFirst =
-    menuRoomBelow >= Math.min(menuHeight, 160) || menuRoomBelow >= menuRoomAbove;
-  // Right-aligned to More, clamped to the usable content on both sides.
-  const menuX = Math.max(
-    menuLeft,
-    Math.min(overflowAnchor.x + overflowAnchor.width - menuWidth, menuRight - menuWidth),
-  );
-  const overflowRect: MirrorRect & { readonly bottom?: number } =
-    duoMenu !== null
-      ? duoMenu.rect
-      : foldMenu !== null
-        ? foldMenu.rect
-        : railChrome.device === "iphone" && railChrome.topBar !== null
-          ? { x: menuX, y: iphoneMenuTop, width: menuWidth, height: iphoneMenuHeight }
-          : {
-              x: menuX,
-              y: menuBelowFirst
-                ? menuBelow
-                : Math.max(chromeTop + 8, overflowAnchor.y - 8 - menuHeight),
-              width: menuWidth,
-              height: menuHeight,
-            };
-  // One way into the menu: when the IME leaves less than a row under the bar,
-  // drop the IME instead of drawing a sliver of menu.
-  const openOverflow = () => {
-    if (railChrome.topBar !== null && keyboardVisible && overflowRect.height < 112)
-      void dismissIme();
-    setMenuPage("root");
-    setOverflowOpen(true);
-  };
-  // A mounted menu re-plans through rotation, fold and IME changes on every
-  // grammar. If it still cannot show a header and one row, ask the IME to leave
-  // once per cramped interval; if that settles unusable, close it and return
-  // focus to More. A successful resize keeps the page.
-  const menuCramped =
-    overflowOpen &&
-    (duoMenu !== null ? duoMenu.cramped : overflowRect.height < MIRROR_MENU_MIN_HEIGHT);
-  // The continuous cramped interval owns the one recovery deadline. An effect
-  // run can end without ending the interval: geometry jitter, a page change or
-  // a hide settling must neither cancel the wait nor start another.
-  const crampedIntervalRef = useRef(0);
-  const crampedIntervalSeq = useRef(0);
-  /** Whether this interval already asked the IME to leave. */
-  const crampedHideAskedRef = useRef(false);
-  /** The one bounded wait for a claimed IME hide to show in the geometry. */
-  const crampedRecoveryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** Hand accessibility focus back to the trigger that owns the menu. */
-  const focusOverflow = (interval: number) => {
-    requestAnimationFrame(() => {
-      // A newer cramped interval owns the menu: this restore is stale.
-      if (crampedIntervalRef.current !== 0 && crampedIntervalRef.current !== interval) return;
-      let tag: number | null = null;
-      try {
-        tag = findNodeHandle(overflowRef.current) ?? null;
-      } catch {
-        tag = null;
-      }
-      if (tag === null) return;
-      try {
-        AccessibilityInfo.setAccessibilityFocus(tag);
-      } catch {
-        // Best effort: no focus API, no trap.
-      }
-    });
-  };
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismissIme reads the live grant; the interval keys on its external inputs
-  useEffect(() => {
-    const endInterval = () => {
-      crampedIntervalRef.current = 0;
-      crampedHideAskedRef.current = false;
-      if (crampedRecoveryRef.current === null) return;
-      clearTimeout(crampedRecoveryRef.current);
-      crampedRecoveryRef.current = null;
-    };
-    /** Close the trapped page and return focus, once, for this interval. */
-    const recover = (id: number) => {
-      if (crampedIntervalRef.current !== id) return;
-      endInterval();
-      setOverflowOpen(false);
-      focusOverflow(id);
-    };
-    if (!menuCramped) {
-      endInterval();
-      return;
-    }
-    if (crampedIntervalRef.current === 0) {
-      const id = ++crampedIntervalSeq.current;
-      crampedIntervalRef.current = id;
-      crampedHideAskedRef.current = false;
-      // One deadline from the first cramped observation, whatever the hide
-      // answer says later and however the reported geometry jitters.
-      crampedRecoveryRef.current = setTimeout(() => recover(id), MIRROR_MENU_IME_RECOVERY_MS);
-    }
-    const interval = crampedIntervalRef.current;
-    if (keyboardVisible) {
-      if (crampedHideAskedRef.current) return;
-      crampedHideAskedRef.current = true;
-      // oxlint-disable-next-line react/exhaustive-effect-dependencies -- dismissIme is a per-render closure over the live grant; the interval keys on its external inputs
-      void dismissIme().then((message) => {
-        // A recovery or a newer interval owns the menu now: a stale answer
-        // must neither close it nor pull focus.
-        if (crampedIntervalRef.current !== interval) return;
-        // A refused hide cannot grow the menu. Leave the header-only sliver
-        // with the page it trapped: close it, show the failure line and put
-        // focus back on More. The closed menu clears the interval, so a
-        // refusal is asked once, never retried in a loop.
-        if (message !== null) recover(interval);
-        // A success answer is not proof the IME left: Android can report the
-        // hide while the panel stays up after a rotation. The interval's
-        // deadline is already armed; only a real recovery ends it, so a
-        // recovered menu keeps its page.
-      });
-      return;
-    }
-    // Keep the old reservation while a hide settles: only a settled state
-    // proves the IME cannot give the menu more room. The interval deadline
-    // already covers a reservation that never settles.
-    if (keyboardReservedHeight > keyboardHeight) return;
-    recover(interval);
-  }, [menuCramped, keyboardVisible, keyboardReservedHeight, keyboardHeight, menuPage]);
-  // The interval outlives no stage: a deadline still pending at unmount would
-  // otherwise close and focus a tree that is gone, or the next screen's.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the IME recovery deadline is a timer tied to this stage's lifetime
-  useEffect(
-    () => () => {
-      crampedIntervalRef.current = 0;
-      if (crampedRecoveryRef.current === null) return;
-      clearTimeout(crampedRecoveryRef.current);
-      crampedRecoveryRef.current = null;
-    },
-    [],
+    layout.popoverBounds.y + layout.popoverBounds.height,
   );
   const pictureRect: MirrorRect = railChrome.content;
   // The rail draws only with the chrome. While it is hidden the inactive page
@@ -1328,7 +1089,7 @@ export function MirrorStage(props: {
   );
   // Any open dropdown owns the screen: the mirrored view must not see a touch
   // even if a platform draws a native surface above the dismiss layer.
-  const dropdownOpen = pickerOpen || overflowOpen || helpOpen;
+  const dropdownOpen = pickerOpen || helpOpen;
   // Menus and dialogs leave it hidden, so the bar never blinks over a live picture.
   useMirrorImmersiveStatusBar(barsHidden);
   const controlsColumn = railChrome.vertical;
@@ -1501,7 +1262,6 @@ export function MirrorStage(props: {
               revision: props.revision,
               name: macName.name,
             });
-            setOverflowOpen(false);
             navigation.dispatch(StackActions.replace("SendFiles", { selection }));
           })
           .finally(() => hold(false));
@@ -1877,32 +1637,6 @@ export function MirrorStage(props: {
     return () => cancelAnimationFrame(frame);
   }, [pickerOpen, props.isRouteActive]);
 
-  // The menu was the one anchored surface that dropped focus on close: its
-  // Close, escape and scrim all just unmounted it. When it closes and no
-  // other anchored surface took over, hand focus back to the More trigger.
-  const overflowWasOpen = useRef(false);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- returns native screen reader focus after the menu has left the screen
-  useEffect(() => {
-    const wasOpen = overflowWasOpen.current;
-    overflowWasOpen.current = overflowOpen;
-    if (!wasOpen || overflowOpen || pickerOpen || helpOpen) return;
-    const frame = requestAnimationFrame(() => {
-      let tag: number | null = null;
-      try {
-        tag = findNodeHandle(overflowRef.current) ?? null;
-      } catch {
-        tag = null;
-      }
-      if (tag === null) return;
-      try {
-        AccessibilityInfo.setAccessibilityFocus(tag);
-      } catch {
-        // Best effort: no focus API, no trap.
-      }
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [overflowOpen, pickerOpen, helpOpen]);
-
   // The update line and the Display card's notice are sheets, not gestures:
   // they keep their sentence through `inactive` and act on nothing.
   // The window problem panel already carries the reason, so the session error
@@ -1985,12 +1719,6 @@ export function MirrorStage(props: {
     return () => subscription.remove();
   }, [pickerOpen, showChrome, props.isRouteActive, closePopover]);
 
-  /** Outside tap and Back share one rule: pop a submenu, then close. */
-  const dismissOverflow = () => {
-    if (menuPage !== "root") setMenuPage("root");
-    else setOverflowOpen(false);
-  };
-
   /**
    * Help's one dismissal: focus returns to the control that opened it,
    * resolved against the layout at close time, so a folded `?` hands focus
@@ -2022,29 +1750,20 @@ export function MirrorStage(props: {
     setHelpOpen(true);
   };
 
-  // Android hardware Back pops one overflow submenu level before closing the
-  // anchored surface, and closes the help sheet first. A listener left from a
+  // Android hardware Back closes the help sheet. A listener left from a
   // blurred route must not swallow Back, so delivery re-checks the live route
-  // even though the menu closes when the route goes inactive.
+  // even though the sheet closes when the route goes inactive.
   const isRouteActive = props.isRouteActive;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for Android's hardware Back while the menu or help is open
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for Android's hardware Back while help is open
   useEffect(() => {
-    if ((!overflowOpen && !helpOpen) || !showChrome) return;
+    if (!helpOpen || !showChrome) return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
       if (!isRouteActive()) return false;
-      if (helpOpen) {
-        closeHelp();
-        return true;
-      }
-      if (menuPage !== "root") {
-        setMenuPage("root");
-        return true;
-      }
-      setOverflowOpen(false);
+      closeHelp();
       return true;
     });
     return () => subscription.remove();
-  }, [overflowOpen, helpOpen, menuPage, showChrome, isRouteActive, closeHelp]);
+  }, [helpOpen, showChrome, isRouteActive, closeHelp]);
 
   const interact = () => {
     dispatchChrome({ event: { type: "interact" }, env: chromeEnvRef.current, now: Date.now() });
@@ -2170,17 +1889,6 @@ export function MirrorStage(props: {
 
   const spacesOwnership = session.sources.screen.spacesOwnership;
   const onSelectSpace = props.onSelectSpace ?? session.control.spaces?.select;
-  // The menu row is not the capsule shortcut: it has its own page and scrolls
-  // there, so it shows whenever the Mac offers it, at every width, and keeps
-  // showing while a switch runs (canSelect is false then).
-  const spacesMenu =
-    spacesMenuModel({
-      spaces: session.sources.screen.spaces,
-      canSelect: session.sources.screen.canSelectSpaces,
-      ownership: spacesOwnership,
-      receiver: onSelectSpace !== undefined,
-      switching: session.sources.screen.switchingSpace,
-    }) ?? undefined;
 
   /* oxlint-disable react/refs -- every write to openingRef comes with a state change that redraws, and each callback below must be bound to the opening this render drew; the other refs are only read when a control is pressed */
   const opening = openingRef.current;
@@ -2209,22 +1917,12 @@ export function MirrorStage(props: {
   // closed from the button that opened it.
   const displayDisabled =
     session.acting || session.disconnecting || (displayOpeningBlocked && !popoverOpen);
-  const menuOwner = useRef<symbol | null>(null);
-  const menuToken = overflowOpen ? session.captureToken() : null;
-  const menuRender = useMemo(() => (overflowOpen ? Symbol() : null), [overflowOpen]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the per-open symbol is a lifetime registry: the ref names the render that owns the menu until it unmounts
-  useLayoutEffect(() => {
-    menuOwner.current = menuRender;
-    return () => {
-      menuOwner.current = null;
-    };
-  }, [menuRender]);
+  // Menu rows are built from this render, so each closure carries the session
+  // token it was built against: an open menu held across a replacement can
+  // never act on the successor.
+  const menuToken = session.captureToken();
   const canDispatchMenu = () =>
-    menuRender !== null &&
-    menuOwner.current === menuRender &&
-    menuToken !== null &&
-    props.isRouteActive() &&
-    sameToken(sessionRef.current.captureToken(), menuToken);
+    props.isRouteActive() && sameToken(sessionRef.current.captureToken(), menuToken);
   const canDispatch = makeDispatchGate(() => openingRef.current, held);
   const isOpeningLive = makeOpeningLive({
     getCurrent: () => openingRef.current,
@@ -2263,7 +1961,6 @@ export function MirrorStage(props: {
     if (!matchOffered || matchDisplay === null) return;
     const token = session.captureToken();
     setNotice(null);
-    setOverflowOpen(false);
     void session
       .selectDisplay(
         matchDisplay.id,
@@ -2277,6 +1974,137 @@ export function MirrorStage(props: {
       });
   };
 
+  const mirrorMenu = useMirrorMenuActions({
+    onOpenWindow:
+      panelReachable &&
+      (session.canRequestWindow ||
+        currentWindowLabel !== null ||
+        session.sources.window.offered ||
+        session.sources.window.offer !== undefined)
+        ? () => openPopover(overflowRef, "windows")
+        : null,
+    input:
+      !railChrome.vertical && !inputButtonVisible && inputModeControl
+        ? {
+            mode: inputModeControl.mode,
+            enabled: !inputModeControl.disabled,
+            onChange: inputModeControl.onSelect,
+          }
+        : undefined,
+    scaling: {
+      mode: zoom.mode,
+      scale: zoom.scale,
+      fitLabel: zoom.fitLabel,
+      fillDisabled: !zoom.fillAvailable,
+      enabled: zoom.available,
+      onSelect: selectZoomMode,
+      crop,
+      onReset:
+        zoom.mode === "fit" && zoom.fitAvailable && zoom.scale > 1
+          ? () => void zoom.run("fit")
+          : undefined,
+    },
+    match: matchOffered ? { onPress: matchDevice } : null,
+    quality: {
+      settings: session.quality.settings,
+      busy: session.quality.busy,
+      disabled: session.acting || session.disconnecting,
+      note: session.quality.note,
+      onChange: session.quality.change,
+      fields: session.quality.fields,
+      changeField: async (field, value) => {
+        const answer = await session.quality.changeField(field, value);
+        if (answer?.applied && field !== "bitrate") {
+          props.onRememberQuality?.(props.macId, field, value);
+        }
+      },
+      remembered: props.rememberedQuality,
+      screenShare:
+        preferencesReady &&
+        (session.share?.phase === "starting" || session.share?.phase === "sharing") &&
+        session.share.target === "screen",
+      frameRateField:
+        (preferencesReady &&
+          (session.share?.phase === "starting" || session.share?.phase === "sharing") &&
+          session.share.target === "screen") ||
+        !preferencesReady,
+    },
+    gatherOnMatch:
+      preferencesReady && session.sources.screen.offered
+        ? { value: mirrorGatherOnMatch, onChange: setMirrorGatherOnMatch }
+        : null,
+    resolution:
+      preferencesReady &&
+      (session.share?.phase === "starting" || session.share?.phase === "sharing") &&
+      session.share.target === "screen"
+        ? { value: mirrorMaxStreamLongEdge, onChange: setMirrorMaxStreamLongEdge }
+        : undefined,
+    frameRate: preferencesReady
+      ? {
+          value: mirrorFrameRate,
+          disabled: session.share?.phase === "sharing" && session.share.target === "window",
+          onChange: setMirrorFrameRate,
+        }
+      : null,
+    audio:
+      session.sources.screen.mirrorAudio &&
+      session.share?.phase === "sharing" &&
+      session.share.target === "screen"
+        ? {
+            state: session.sources.screen.mirrorAudio,
+            onChange: (feature, enabled) => {
+              const revision = session.sources.screen.mirrorAudio?.revision;
+              const current = () =>
+                sessionRef.current.sources.screen.mirrorAudio?.revision === revision;
+              if (!revision || !current() || !canDispatchMenu()) return;
+              setNotice(null);
+              void session.setMirrorAudio(feature, enabled).then((error) => {
+                if (error && current()) setNotice(error);
+              });
+            },
+          }
+        : undefined,
+    sendFiles: macName !== null && isSendFilesAvailable() ? { onPress: openSendFiles } : null,
+    keys:
+      textSelecting || windowShareLive
+        ? null
+        : {
+            open: keysShown,
+            available: keyControl !== null,
+            onToggle: () => {
+              if (keysShown) closeKeys();
+              else setKeysOpen(true);
+            },
+          },
+    selectText:
+      textSelectionSupported && livePicture && !textSelecting
+        ? {
+            enabled: zoom.available && !session.acting && !session.disconnecting,
+            onSelect: () => {
+              closeKeys();
+              void beginMirrorTextSelection();
+            },
+          }
+        : null,
+    spaces:
+      onSelectSpace !== undefined
+        ? {
+            spaces: session.sources.screen.spaces,
+            canSelect: session.sources.screen.canSelectSpaces,
+            ownership: spacesOwnership,
+            onSelect: onSelectSpace,
+            switching: session.sources.screen.switchingSpace,
+            onStale: () => setNotice(gt`The Mac’s desktops changed. Choose the desktop again.`),
+          }
+        : null,
+    split:
+      showSplitToggle && railChrome.device !== "iphone"
+        ? { value: splitAtFold, onChange: setSplitAtFold }
+        : null,
+    help: helpButtonVisible ? null : () => openHelp("more"),
+    windowShare: windowShareLive,
+  });
+
   return (
     <View
       collapsable={false}
@@ -2287,11 +2115,11 @@ export function MirrorStage(props: {
       {Platform.OS === "ios" ? (
         <MirrorSystemBar
           shown={showChrome && railChrome.vertical}
-          inert={overflowOpen || helpOpen}
+          inert={helpOpen}
           displayDisabled={displayDisabled}
           onOpenDisplay={onOpenDisplay}
           onDisconnect={disconnectFromExit}
-          onOverflow={openOverflow}
+          menu={mirrorMenu}
           keyboard={railKeyboard}
           inputMode={inputModeControl ?? null}
           match={matchOffered ? { onPress: matchDevice } : null}
@@ -2342,10 +2170,9 @@ export function MirrorStage(props: {
                     onOpenDisplay={onOpenDisplay}
                     onDisconnect={disconnectFromExit}
                     onHelp={() => openHelp("help")}
-                    onOverflow={openOverflow}
+                    menu={mirrorMenu}
                     helpVisible={helpButtonVisible}
                     helpOpen={helpOpen}
-                    overflowOpen={overflowOpen}
                     keyboard={railChrome.keyboardInTopBar ? railKeyboard : null}
                     inputMode={inputButtonVisible ? (inputModeControl ?? null) : null}
                     microphone={microphone}
@@ -2440,166 +2267,6 @@ export function MirrorStage(props: {
             fontScale={fontScale}
             onClose={closeHelp}
           />
-        ) : null}
-
-        {overflowOpen ? (
-          <>
-            {/* Sighted taps dismiss one level; Back pops the same way. */}
-            <MirrorDismissLayer testID="mirror-menu-scrim" dim onDismiss={dismissOverflow} />
-            <MirrorOverflowMenu
-              rect={overflowRect}
-              fontScale={fontScale}
-              page={menuPage}
-              onPage={setMenuPage}
-              onClose={() => setOverflowOpen(false)}
-              onEscape={dismissOverflow}
-              onOpenWindow={
-                panelReachable &&
-                (session.canRequestWindow ||
-                  currentWindowLabel !== null ||
-                  session.sources.window.offered ||
-                  session.sources.window.offer !== undefined)
-                  ? () => openPopover(overflowRef, "windows")
-                  : null
-              }
-              input={
-                !railChrome.vertical && !inputButtonVisible && inputModeControl
-                  ? {
-                      mode: inputModeControl.mode,
-                      enabled: !inputModeControl.disabled,
-                      onChange: inputModeControl.onSelect,
-                    }
-                  : undefined
-              }
-              scaling={{
-                mode: zoom.mode,
-                scale: zoom.scale,
-                fitLabel: zoom.fitLabel,
-                fillDisabled: !zoom.fillAvailable,
-                enabled: zoom.available,
-                onSelect: selectZoomMode,
-                crop,
-                onReset:
-                  zoom.mode === "fit" && zoom.fitAvailable && zoom.scale > 1
-                    ? () => void zoom.run("fit")
-                    : undefined,
-              }}
-              match={matchOffered ? { onPress: matchDevice } : null}
-              quality={{
-                settings: session.quality.settings,
-                busy: session.quality.busy,
-                disabled: session.acting || session.disconnecting,
-                note: session.quality.note,
-                onChange: session.quality.change,
-                fields: session.quality.fields,
-                changeField: async (field, value) => {
-                  const answer = await session.quality.changeField(field, value);
-                  if (answer?.applied && field !== "bitrate") {
-                    props.onRememberQuality?.(props.macId, field, value);
-                  }
-                },
-                remembered: props.rememberedQuality,
-              }}
-              gatherOnMatch={
-                preferencesReady && session.sources.screen.offered
-                  ? { value: mirrorGatherOnMatch, onChange: setMirrorGatherOnMatch }
-                  : null
-              }
-              resolution={
-                preferencesReady &&
-                (session.share?.phase === "starting" || session.share?.phase === "sharing") &&
-                session.share.target === "screen"
-                  ? { value: mirrorMaxStreamLongEdge, onChange: setMirrorMaxStreamLongEdge }
-                  : undefined
-              }
-              frameRate={
-                preferencesReady
-                  ? {
-                      value: mirrorFrameRate,
-                      disabled:
-                        session.share?.phase === "sharing" && session.share.target === "window",
-                      onChange: setMirrorFrameRate,
-                    }
-                  : null
-              }
-              audio={
-                session.sources.screen.mirrorAudio &&
-                session.share?.phase === "sharing" &&
-                session.share.target === "screen"
-                  ? {
-                      state: session.sources.screen.mirrorAudio,
-                      onChange: (feature, enabled) => {
-                        const revision = session.sources.screen.mirrorAudio?.revision;
-                        const current = () =>
-                          sessionRef.current.sources.screen.mirrorAudio?.revision === revision;
-                        if (!revision || !current() || !canDispatchMenu()) return;
-                        setNotice(null);
-                        void session.setMirrorAudio(feature, enabled).then((error) => {
-                          if (error && current()) setNotice(error);
-                        });
-                      },
-                    }
-                  : undefined
-              }
-              sendFiles={
-                macName !== null && isSendFilesAvailable() ? { onPress: openSendFiles } : null
-              }
-              keys={
-                textSelecting || windowShareLive
-                  ? null
-                  : {
-                      open: keysShown,
-                      available: keyControl !== null,
-                      onToggle: () => {
-                        if (keysShown) {
-                          closeKeys();
-                        } else {
-                          setKeysOpen(true);
-                        }
-                        // Spec §5.2: a direct toggle row dismisses the menu.
-                        setOverflowOpen(false);
-                      },
-                    }
-              }
-              selectText={
-                textSelectionSupported && livePicture && !textSelecting
-                  ? {
-                      // A still needs a settled picture, and none is opened
-                      // while the stage is busy with another action.
-                      enabled: zoom.available && !session.acting && !session.disconnecting,
-                      onSelect: () => {
-                        closeKeys();
-                        void beginMirrorTextSelection();
-                      },
-                    }
-                  : null
-              }
-              spaces={
-                spacesMenu
-                  ? {
-                      value: `${spacesMenu.current} / ${spacesMenu.count}`,
-                      row: (
-                        <MirrorSpacesRow
-                          spaces={session.sources.screen.spaces}
-                          canSelect={session.sources.screen.canSelectSpaces}
-                          ownership={spacesOwnership}
-                          onSelect={onSelectSpace}
-                          availableWidth={Math.max(0, menuWidth - 24)}
-                          switching={session.sources.screen.switchingSpace}
-                        />
-                      ),
-                    }
-                  : null
-              }
-              split={
-                showSplitToggle && railChrome.device !== "iphone"
-                  ? { value: splitAtFold, onChange: setSplitAtFold }
-                  : null
-              }
-              help={helpButtonVisible ? null : () => openHelp("more")}
-              windowShare={windowShareLive}
-            />
-          </>
         ) : null}
 
         {livePictureInForeground && update !== null ? (

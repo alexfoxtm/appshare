@@ -660,8 +660,8 @@ function SavedMacRow(props: {
                     }}
                   >
                     <Text
-                      numberOfLines={props.dense ? 2 : 1}
-                      ellipsizeMode="middle"
+                      numberOfLines={2}
+                      ellipsizeMode="tail"
                       style={{
                         flexShrink: 1,
                         fontSize: 16,
@@ -788,7 +788,7 @@ function SavedMacRow(props: {
               >
                 <Text
                   numberOfLines={accessibleGrid ? undefined : props.dense ? 3 : 2}
-                  ellipsizeMode={accessibleGrid ? undefined : "middle"}
+                  ellipsizeMode={accessibleGrid ? undefined : "tail"}
                   style={{ flexShrink: 1, fontSize: 15, fontWeight: "600", color: "#ffffff" }}
                 >
                   {props.label}

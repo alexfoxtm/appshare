@@ -291,6 +291,7 @@ vi.mock("../../components/ui/AppText", async () => {
     AppText: (props: {
       readonly children?: React.ReactNode;
       readonly numberOfLines?: number;
+      readonly ellipsizeMode?: string;
       readonly allowFontScaling?: boolean;
     }) =>
       React.createElement(
@@ -298,6 +299,7 @@ vi.mock("../../components/ui/AppText", async () => {
         {
           // Exposed so a test can see a line clamp without a real text layout.
           "data-number-of-lines": props.numberOfLines,
+          "data-ellipsize": props.ellipsizeMode,
           "data-allow-font-scaling": props.allowFontScaling,
         },
         props.children,
@@ -1196,11 +1198,14 @@ it("wraps a grid tile's name and status at accessibility type instead of clampin
   harness.dimensions.fontScale = 1;
   using normal = await setup({ layout: "grid" });
   expect(spanByText(normal.container, longName)?.getAttribute("data-number-of-lines")).toBe("2");
+  // A clamped name gives way at its tail: never a mid-word "AppSha...c Studio".
+  expect(spanByText(normal.container, longName)?.getAttribute("data-ellipsize")).toBe("tail");
 
   // List rows keep their own clamps at the same accessibility size.
   harness.dimensions.fontScale = 3.1;
   using list = await setup({ layout: "list" });
   expect(spanByText(list.container, longName)?.getAttribute("data-number-of-lines")).toBe("2");
+  expect(spanByText(list.container, longName)?.getAttribute("data-ellipsize")).toBe("tail");
 });
 
 it("keeps a filtered duplicate's stale press fenced and the survivor's ordinal", async () => {

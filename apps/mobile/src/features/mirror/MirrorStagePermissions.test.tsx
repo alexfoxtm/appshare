@@ -12,6 +12,12 @@ import { beforeEach, expect, it, vi } from "vite-plus/test";
 import { InactiveMirrorPanel } from "./MirrorStage";
 import type { MirrorProblem } from "./mirrorDiagnosis";
 
+// The native menu is a view the platform draws; its JS module is not a web
+// dependency, so tests stand in a passthrough that keeps its trigger.
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: ({ children }: { children?: ReactNode }) => <>{children}</>,
+}));
+
 const openSettings = vi.hoisted(() => vi.fn<() => Promise<void>>());
 
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
@@ -127,7 +133,6 @@ vi.mock("../../components/ui/Sheet", () => ({
 vi.mock("./useMirrorKeyboard", () => ({
   useMirrorKeyboard: () => ({ height: 0, lift: 0, reservedHeight: 0 }),
 }));
-vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
 vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => null }));
 
 const permissionProblem: MirrorProblem = {
