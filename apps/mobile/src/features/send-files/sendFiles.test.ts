@@ -697,4 +697,130 @@ describe("a pick's shortfall is said once", () => {
     expect(shown.state).toBe("sending");
     expect(shown.notice).toBeNull();
   });
+
+  test.each([
+    {
+      label: "a mixed pick keeps the accepted rows",
+      items: [item({ id: "a" }), item({ id: "b" })],
+      outcome: { added: 2, refused: 3 },
+      notice: { text: "3 items couldn't be added", tone: "warning" },
+      state: "picked",
+    },
+    {
+      label: "zero accepted leaves the list empty",
+      items: [],
+      outcome: { added: 0, refused: 3 },
+      notice: { text: "3 items couldn't be added", tone: "warning" },
+      state: "ready",
+    },
+    {
+      label: "duplicate file names stay separate rows",
+      items: [item({ id: "a", name: "same.jpg" }), item({ id: "b", name: "same.jpg" })],
+      outcome: { added: 2, refused: 1 },
+      notice: { text: "1 item couldn't be added", tone: "warning" },
+      state: "picked",
+    },
+  ])("$label", ({ items, outcome, notice, state }) => {
+    const model = receiveHomeFilesPick(
+      receive(createSendFilesModel(OWNER), event({ items })),
+      outcome,
+    );
+    const shown = view(model);
+    expect(shown.rows.map((row) => [row.id, row.name])).toEqual(
+      items.map((row) => [row.id, row.name]),
+    );
+    expect(shown.state).toBe(state);
+    expect(shown.notice).toEqual(notice);
+  });
+
+  test.each([
+    ["a trimmed pick", receiveHomeFilesPick(picked(50), { added: 50, refused: 10 })],
+    ["a failed picker", failHomeFilesPick(picked(50))],
+  ])("at the cap the cap line wins over %s", (_label, model) => {
+    const shown = view(model);
+    expect(shown.pickDisabled).toBe(true);
+    expect(shown.rows).toHaveLength(50);
+    expect(shown.notice).toEqual({ text: "Up to 50 files per send", tone: "warning" });
+  });
+
+  test.each([
+    {
+      label: "a later picker failure replaces a refusal",
+      start: receiveHomeFilesPick(picked(1), { added: 0, refused: 2 }),
+      next: (model: SendFilesModel) => failHomeFilesPick(model),
+      notice: { text: "Couldn't open the picker.", tone: "error" },
+    },
+    {
+      label: "a later refusal replaces a picker failure",
+      start: failHomeFilesPick(picked(1)),
+      next: (model: SendFilesModel) => receiveHomeFilesPick(model, { added: 1, refused: 2 }),
+      notice: { text: "2 items couldn't be added", tone: "warning" },
+    },
+    {
+      label: "a clean pick clears a picker failure",
+      start: failHomeFilesPick(picked(1)),
+      next: (model: SendFilesModel) => receiveHomeFilesPick(model, { added: 1, refused: 0 }),
+      notice: null,
+    },
+  ])("$label", ({ start, next, notice }) => {
+    expect(view(next(start)).notice).toEqual(notice);
+  });
+
+  const RAW_NOTICE_CODES = [
+    "refused",
+    "failed",
+    "notOffered",
+    "busy",
+    "maxFiles",
+    "noRoom",
+    "no-room",
+    "cant-save",
+    "unavailable",
+  ];
+  test.each([
+    ["the cap line", picked(50)],
+    ["a picker failure", failHomeFilesPick(picked(1))],
+    ["one refused item", receiveHomeFilesPick(picked(1), { added: 0, refused: 1 })],
+    ["several refused items", receiveHomeFilesPick(picked(1), { added: 0, refused: 3 })],
+  ])("%s shows no raw code", (_label, model) => {
+    const notice = view(model).notice;
+    expect(notice?.text).toBeTruthy();
+    for (const code of RAW_NOTICE_CODES) {
+      expect(notice?.text, code).not.toContain(code);
+    }
+  });
+
+  test.each([
+    {
+      label: "49 held plus one sent stays under the cap",
+      states: [...Array.from({ length: 49 }, () => "ready" as const), "sent" as const],
+      disabled: false,
+      notice: null,
+    },
+    {
+      label: "50 held plus one sent is at the cap",
+      states: [...Array.from({ length: 50 }, () => "ready" as const), "sent" as const],
+      disabled: true,
+      notice: { text: "Up to 50 files per send", tone: "warning" },
+    },
+    {
+      label: "a failed row still takes a slot",
+      states: [...Array.from({ length: 49 }, () => "ready" as const), "failed" as const],
+      disabled: true,
+      notice: { text: "Up to 50 files per send", tone: "warning" },
+    },
+  ])("$label", ({ states, disabled, notice }) => {
+    const model = receive(
+      createSendFilesModel(OWNER),
+      event({
+        items: states.map((state, index) => item({ id: String(index), state })),
+      }),
+    );
+    const shown = view(model);
+    expect(shown.pickDisabled).toBe(disabled);
+    expect(shown.notice).toEqual(notice);
+    expect(applySendFilesTap(model, { kind: "pick", source: "files" }).call).toEqual(
+      disabled ? null : { kind: "pick", source: "files" },
+    );
+  });
 });
