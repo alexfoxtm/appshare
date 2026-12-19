@@ -7,6 +7,16 @@ import org.junit.Test
 
 class MirrorDropTest {
   @Test
+  fun aDragsTypesAreReadFromItsCountAndGetter() {
+    val types = listOf("image/png", "text/plain")
+    assertEquals(types, MirrorDrop.mimeTypes(types.size, types::getOrNull))
+    // No description and an empty description both offer nothing.
+    assertEquals(emptyList<String>(), MirrorDrop.mimeTypes(0) { "image/png" })
+    // A type the platform leaves empty is skipped, never a blank entry.
+    assertEquals(listOf("image/png"), MirrorDrop.mimeTypes(2) { if (it == 0) null else "image/png" })
+  }
+
+  @Test
   fun onlyADragWithATypeIsOffered() {
     assertFalse(MirrorDrop.accepts(null))
     assertFalse(MirrorDrop.accepts(emptyList()))

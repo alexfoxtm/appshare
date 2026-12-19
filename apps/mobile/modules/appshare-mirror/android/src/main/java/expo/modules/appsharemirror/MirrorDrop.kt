@@ -6,6 +6,13 @@ package expo.modules.appsharemirror
  */
 internal object MirrorDrop {
   /**
+   * The MIME types of one drag, in the order the platform lists them. A
+   * ClipDescription has no list of its own, only a count and a getter.
+   */
+  fun mimeTypes(count: Int, typeAt: (Int) -> String?): List<String> =
+    (0 until count).mapNotNull(typeAt)
+
+  /**
    * A drag is offered to the Mirror whenever it carries a type: the drop is
    * where the items are read. A text drag is offered too, because a text file
    * arrives as text/plain with a URI item, and only the URI decides.
