@@ -580,13 +580,18 @@ it("selects a Mac into a split detail at regular width instead of leaving the li
   await act(async () => section.labelled("Start screen mirror · Mac Studio")!.click());
   // The press fills the detail column; it does not push the Mirror route.
   expect(harness.navigation.navigate).not.toHaveBeenCalled();
-  expect(section.text()).toContain("Windows");
+  // The detail repeats no artwork and no all-caps section header; it lists the
+  // same named actions as the More menu.
+  expect(section.text()).not.toContain("Windows");
   expect(section.text()).not.toContain("Select a Mac to see its details.");
+  expect(section.labelled("Open Terminal")).not.toBeNull();
+  expect(section.labelled("Add to Favorites")).not.toBeNull();
+  expect(section.labelled("Forget")).not.toBeNull();
 
-  await act(async () => section.button("Choose a window")!.click());
+  await act(async () => section.labelled("Start screen mirror")!.click());
   expect(harness.navigation.navigate).toHaveBeenCalledTimes(1);
   expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
-    selection: expect.objectContaining({ macId: studio.macId, intent: "window" }),
+    selection: expect.objectContaining({ macId: studio.macId, intent: "screen" }),
   });
 });
 
@@ -1702,6 +1707,47 @@ it("offers Send files only when the build can open a run, from the menu and the 
     expect(harness.navigation.navigate).toHaveBeenCalledOnce();
     expect(harness.navigation.navigate.mock.calls[0]?.[0]).toBe("SendFiles");
   }
+});
+
+it("offers the same actions from the Saved Mac detail and its More menu", async () => {
+  harness.rows = [studio];
+  harness.dimensions.width = 1024;
+  harness.dimensions.height = 768;
+  harness.nativeModule = {
+    openHomeFiles: vi.fn(),
+    pickHomeFiles: vi.fn(),
+    removeHomeFile: vi.fn(),
+    sendHomeFiles: vi.fn(),
+    stopHomeFiles: vi.fn(),
+    closeHomeFiles: vi.fn(),
+    addListener: vi.fn(() => ({ remove: vi.fn() })),
+  };
+  const expected = [
+    "Start screen mirror",
+    "Open Terminal",
+    "Send files…",
+    "Add to Favorites",
+    "Forget",
+  ] as const;
+  const actionLabels = (scope: ParentNode | null | undefined) =>
+    scope
+      ? [...scope.querySelectorAll("button[aria-label]")]
+          .map((button) => button.getAttribute("aria-label") ?? "")
+          .filter((label) => (expected as readonly string[]).includes(label))
+      : null;
+
+  using section = await setup({ layout: "grid" });
+  // The split detail lists every action as a plain row.
+  await act(async () => section.labelled("Start screen mirror · Mac Studio")!.click());
+  expect(actionLabels(section.container)).toEqual(expected);
+  // The More menu presents the same list in this platform's own idiom:
+  // Android's native sheet, iOS's in-window card.
+  await act(async () => section.labelled("Start screen mirror · Mac Studio long press")?.click());
+  const menuScope = android
+    ? section.container.querySelector("[data-sheet]")
+    : (section.labelled("Cancel")?.parentElement ?? null);
+  expect(actionLabels(menuScope)).toEqual(expected);
+  harness.nativeModule = null;
 });
 
 it.skipIf(!android)("runs each action id exactly once through the native sheet", async () => {
