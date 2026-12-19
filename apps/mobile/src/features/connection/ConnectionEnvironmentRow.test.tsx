@@ -206,7 +206,9 @@ function setup(row: ConnectedEnvironmentSummary, expanded = false) {
 it("a switched-off server is announced as Off", () => {
   using ui = setup(environment({ isEnabled: false }));
   expect(ui.row().getAttribute("aria-label")).toContain("Mac Studio");
-  expect(ui.row().getAttribute("aria-label")).toContain("Off");
+  // This suite stubs environmentStatusText as "Offline", so a plain substring
+  // match would accept it and miss the Off branch disappearing. Match the word.
+  expect(ui.row().getAttribute("aria-label")).toMatch(/\bOff\b/);
 });
 
 it("a failing server is announced with its diagnosis, retry attempt and freeze notice", () => {
