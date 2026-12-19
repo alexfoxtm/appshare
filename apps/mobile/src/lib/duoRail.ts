@@ -215,12 +215,10 @@ export function duoRailCapsuleFloor(safeRight: number): number {
 }
 
 /**
- * The system status block - the Wi-Fi/status pill - in the owner's points. Its
- * height is the deepest of the top safe inset, the native bar's own top limit
- * and every active occlusion that meets the rail's band near the top; its
- * horizontal span is the reported pill when there is one, else the rail band.
- * One source for the rail's top offset and for the layout tests that hold the
- * rail clear of the pill: the rail never reconstructs the pill from a constant.
+ * The system status block - the Wi-Fi/status pill - in the owner's points:
+ * the deepest of the top safe inset, the native bar's top limit and every
+ * active occlusion meeting the rail's band, spanning the reported pill or the
+ * band. One source for the rail's top offset and its clearance tests.
  */
 export function duoStatusPillFrame(input: {
   readonly width: number;

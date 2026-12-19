@@ -146,6 +146,12 @@ export function DuoRail(props: {
   readonly actions?: ReadonlyArray<DuoRailSlot>;
   readonly keyboard?: DuoRailSlot;
   readonly more?: DuoRailSlot;
+  /**
+   * The screen pins another native bar at the foot of the same edge column
+   * (the home tabs). A trailing flexible spacer keeps these items packed under
+   * the status area instead of spread down into that bar.
+   */
+  readonly reserveTrailingSpace?: boolean;
 }) {
   return (
     <Toolbar placement="right">
@@ -153,6 +159,7 @@ export function DuoRail(props: {
       {props.actions?.map((item, index) => renderItem(item, `action-${index}`))}
       {renderItem(props.keyboard, "keyboard")}
       {renderItem(props.more, "more")}
+      {props.reserveTrailingSpace ? <Toolbar.Spacer key="reserve" flexible /> : null}
     </Toolbar>
   );
 }

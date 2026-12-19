@@ -535,7 +535,7 @@ describe("reserved bands and picture slot", () => {
     expect(chrome.content).toEqual({ x: 0, y: 32, width: 900, height: 700 - 8 - 32 });
   });
 
-  test("Duo key strip spans the keyboard width; the rail floats over its end", () => {
+  test("Duo key strip ends where the rail begins; the rail never covers its keys", () => {
     const window = { width: 1350, height: 900 };
     const safeArea = { top: 32, bottom: 20, left: 0, right: 56 };
     const chrome = deriveMirrorChrome(
@@ -555,14 +555,37 @@ describe("reserved bands and picture slot", () => {
         },
       }),
     );
-    // The row is as wide as the keyboard under it; the rail draws over the end,
-    // so the row's content keeps a trailing pad for the rail instead of stopping
-    // short of it and leaving a bare gap.
-    expect(chrome.keysStrip).toEqual({ x: 0, y: 500 - 44, width: 1350, height: 44 });
-    expect(overlap(chrome.keysStrip!, chrome.sideBar!)).toBe(true);
+    // The row stops at the rail's column instead of running under its end: the
+    // rail's buttons never sit on a key.
+    expect(chrome.keysStrip).toEqual({ x: 0, y: 500 - 44, width: 1294, height: 44 });
+    expect(overlap(chrome.keysStrip!, chrome.sideBar!)).toBe(false);
+    expect(chrome.keysStrip!.x + chrome.keysStrip!.width).toBeLessThanOrEqual(chrome.sideBar!.x);
     // The column runs behind the IME; its items stop at the safe floor.
     expect(chrome.sideBar).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
     expect(chrome.sideBarItems).toEqual({ x: 1294, y: 32, width: 56, height: 848 });
+
+    // Book posture: the rail stands on the leading edge, so the row starts
+    // after it and keeps every key to its right reachable.
+    const book = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        duo: true,
+        window,
+        safeArea: { ...safeArea, left: 56, right: 0 },
+        hinge: null,
+        keyboardReservedHeight: 400,
+        metrics: {
+          ...window,
+          safeArea: { ...safeArea, left: 56, right: 0 },
+          hasHinge: true,
+          horizontalSizeClass: "regular",
+          verticalBarEdge: "left",
+        },
+      }),
+    );
+    expect(book.keysStrip).toEqual({ x: 56, y: 500 - 44, width: 1294, height: 44 });
+    expect(overlap(book.keysStrip!, book.sideBar!)).toBe(false);
+    expect(book.keysStrip!.x).toBeGreaterThanOrEqual(book.sideBar!.x + book.sideBar!.width);
   });
 
   test("keyboard open: the accessory strip is reserved above the IME", () => {

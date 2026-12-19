@@ -428,6 +428,7 @@ export function ConnectionsRouteScreen({
           }}
         />
         <DuoRail
+          reserveTrailingSpace
           actions={[
             {
               icon: searchOpen ? "xmark" : "magnifyingglass",
@@ -444,19 +445,29 @@ export function ConnectionsRouteScreen({
                 }
               : null,
             { icon: layoutIcon, label: layoutLabel, onPress: () => toggleLayout() },
-            {
-              icon: "point.3.connected.trianglepath.dotted",
-              label: gt`AppShare Network`,
-              onPress: openNetwork,
-              visibilityPriority: "low",
-            },
-            {
-              icon: "person.crop.circle",
-              label: gt`Settings`,
-              onPress: () => navigation.navigate("SettingsAppearance"),
-              visibilityPriority: "low",
-            },
           ]}
+          // The tab rail owns the foot of this column, so only the primary
+          // actions stay above it; the rest are one native menu away.
+          more={{
+            type: "menu",
+            icon: "ellipsis",
+            label: gt`More options`,
+            title: gt`More actions`,
+            actions: [
+              {
+                key: "network",
+                label: gt`AppShare Network`,
+                icon: "point.3.connected.trianglepath.dotted",
+                onPress: openNetwork,
+              },
+              {
+                key: "settings",
+                label: gt`Settings`,
+                icon: "person.crop.circle",
+                onPress: () => navigation.navigate("SettingsAppearance"),
+              },
+            ],
+          }}
         />
         <ConnectionsSystemTabs tab={tab} onChange={selectTab}>
           {list}
