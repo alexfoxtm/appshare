@@ -192,9 +192,18 @@ export function MirrorRouteScreen(props: {
         unsubscribe();
       };
     }
-    void isHomeMirrorAvailable().then((supported) => {
-      if (alive) admit(supported && isRouteActive() ? selection : null);
-    });
+    void isHomeMirrorAvailable().then(
+      (supported) => {
+        if (alive) admit(supported && isRouteActive() ? selection : null);
+      },
+      (error: unknown) => {
+        if (!alive) return;
+        console.warn("[mirror] could not check Mirror availability", error);
+        // Release the press so a background return cannot re-admit it as a resume.
+        claimed.current = null;
+        admit(null);
+      },
+    );
     return () => {
       alive = false;
       unsubscribe();

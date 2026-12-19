@@ -10,6 +10,9 @@ import { expect, it, vi } from "vite-plus/test";
 
 import type { NativeTerminalSurfaceProps } from "./nativeTerminalModule";
 
+// react-dom is the renderer in these tests; its act() gate must be on.
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
 const mocks = vi.hoisted(() => ({
   revision: null as number | null,
   initialBuffers: [] as string[],
@@ -62,8 +65,43 @@ vi.mock("expo", () => ({
   requireOptionalNativeModule: () =>
     mocks.revision === null ? {} : { outputRevision: mocks.revision },
 }));
-vi.mock("react-native", () => ({ View: ({ children }: { children: ReactNode }) => children }));
-vi.mock("../../components/ui/AppText", () => ({ AppText: () => null }));
+// The fallback renders through react-dom, so each React Native primitive produces a DOM node.
+// Pressable keeps its accessibility props on the button, the way the native host reads them off
+// the view.
+vi.mock("react-native", () => ({
+  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  TextInput: () => null,
+  Pressable: ({
+    children,
+    accessibilityLabel,
+    accessibilityRole,
+    accessibilityState,
+    disabled,
+    onPress,
+  }: {
+    children?: ReactNode;
+    accessibilityLabel?: string;
+    accessibilityRole?: string;
+    accessibilityState?: { disabled?: boolean };
+    disabled?: boolean;
+    onPress?: () => void;
+  }) => (
+    <button
+      type="button"
+      role={accessibilityRole}
+      aria-label={accessibilityLabel}
+      aria-disabled={(accessibilityState?.disabled ?? disabled) ? "true" : "false"}
+      disabled={disabled}
+      onClick={disabled ? undefined : onPress}
+    >
+      {children}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+}));
 vi.mock("../../lib/typography", () => ({ MOBILE_TYPOGRAPHY: { label: { fontSize: 10 } } }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeAppearance: "dark", themeId: "default" }),
@@ -75,7 +113,7 @@ vi.mock("./terminalTheme", () => ({
 
 import { TerminalSurface } from "./NativeTerminalSurface";
 
-function setup(revision: number | null) {
+function setup(revision: number | null, options: { readonly nativeView?: boolean } = {}) {
   mocks.revision = revision;
   mocks.initialBuffers = [];
   mocks.write.mockReset();
@@ -83,35 +121,31 @@ function setup(revision: number | null) {
   mocks.mounts.mockClear();
   mocks.unmounts.mockClear();
   mocks.paste = () => {};
-  const document = { nodeType: 9, addEventListener() {}, removeEventListener() {} };
-  const container = {
-    nodeType: 1,
-    tagName: "DIV",
-    namespaceURI: "http://www.w3.org/1999/xhtml",
-    ownerDocument: document,
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  vi.stubGlobal("document", document);
-  vi.stubGlobal("window", { document, HTMLIFrameElement: EventTarget });
-  vi.stubGlobal("expo", { getViewConfig: () => ({}) });
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const root = createRoot(container as unknown as HTMLElement);
+  const container = document.createElement("div");
+  document.body.append(container);
+  vi.stubGlobal("expo", {
+    getViewConfig: () => (options.nativeView === false ? undefined : {}),
+  });
+  const root = createRoot(container);
   return {
+    container,
     async render(
       state: typeof EMPTY_TERMINAL_BUFFER_STATE,
       terminalKey = "environment:thread:term-1",
       input: {
         isRunning?: boolean;
         readOnly?: boolean;
+        onInput?: (data: string) => void;
         onPaste?: (text: string) => void;
         onResize?: (size: { cols: number; rows: number }) => void;
         onModes?: (mode: "normal" | "application") => void;
       } = {},
+      surface: typeof TerminalSurface = TerminalSurface,
     ) {
+      const Surface = surface;
       await act(async () => {
         root.render(
-          <TerminalSurface
+          <Surface
             terminalKey={terminalKey}
             output={state.version === 0 ? null : state.output}
             buffer={
@@ -131,6 +165,7 @@ function setup(revision: number | null) {
     },
     async [Symbol.asyncDispose]() {
       await act(async () => root.unmount());
+      container.remove();
       vi.unstubAllGlobals();
     },
   };
@@ -209,4 +244,43 @@ it("forwards the native grid and cursor keys mode to its owner", async () => {
   // A keyboard open or close is a new grid; the PTY resize rides on this event.
   expect(resizes.at(-1)).toEqual({ cols: 80, rows: 24 });
   expect(modes.at(-1)).toBe("application");
+});
+
+it("names the fallback's Ctrl-C control as a button and dims it when it cannot send input", async () => {
+  // The native view resolution is cached module-wide; a fresh graph starts without it.
+  vi.resetModules();
+  const { TerminalSurface: FallbackTerminalSurface } = await import("./NativeTerminalSurface");
+  await using harness = setup(null, { nativeView: false });
+  const input: string[] = [];
+  const renderWith = (
+    state: typeof EMPTY_TERMINAL_BUFFER_STATE,
+    inputOptions: { readOnly?: boolean; isRunning?: boolean } = {},
+  ) =>
+    harness.render(
+      state,
+      "environment:thread:term-1",
+      { onInput: (data) => input.push(data), ...inputOptions },
+      FallbackTerminalSurface,
+    );
+
+  await renderWith(EMPTY_TERMINAL_BUFFER_STATE);
+  const interrupt = harness.container.querySelector('[role="button"][aria-label="Interrupt"]');
+  expect(interrupt).not.toBeNull();
+  expect(interrupt?.tagName).toBe("BUTTON");
+  expect(interrupt?.getAttribute("aria-disabled")).toBe("false");
+  expect(interrupt?.textContent).toBe("Ctrl-C");
+  (interrupt as HTMLButtonElement).click();
+  expect(input).toEqual(["\u0003"]);
+
+  await renderWith(EMPTY_TERMINAL_BUFFER_STATE, { readOnly: true });
+  const readOnlyInterrupt = harness.container.querySelector(
+    '[role="button"][aria-label="Interrupt"]',
+  );
+  expect(readOnlyInterrupt?.getAttribute("aria-disabled")).toBe("true");
+
+  await renderWith(EMPTY_TERMINAL_BUFFER_STATE, { isRunning: false });
+  const stoppedInterrupt = harness.container.querySelector(
+    '[role="button"][aria-label="Interrupt"]',
+  );
+  expect(stoppedInterrupt?.getAttribute("aria-disabled")).toBe("true");
 });
