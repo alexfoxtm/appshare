@@ -639,6 +639,38 @@ test("an active keyboard toggle morphs to the platform squircle fill", async () 
   }
 });
 
+test("a keys-only bar toggle names closing the row Close keys", async () => {
+  const screen = setup();
+  const onToggle = vi.fn();
+  try {
+    const rows = [
+      { checked: false, keysOnly: false, label: "Show keyboard", selected: "false" },
+      { checked: true, keysOnly: false, label: "Hide keyboard", selected: "true" },
+      { checked: true, keysOnly: true, label: "Close keys", selected: "true" },
+    ] as const;
+    for (const row of rows) {
+      await screen.mount(
+        <MirrorTopBar
+          {...actions}
+          rect={{ x: 0, y: 28, width: 390, height: 56 }}
+          keyboard={{
+            checked: row.checked,
+            disabled: false,
+            onToggle,
+            ...(row.keysOnly ? { keysOnly: true } : {}),
+          }}
+        />,
+      );
+      const keyboard = screen.button(row.label);
+      expect(keyboard.getAttribute("aria-selected")).toBe(row.selected);
+      await act(async () => (keyboard as HTMLElement).click());
+    }
+    expect(onToggle).toHaveBeenCalledTimes(rows.length);
+  } finally {
+    await screen.dispose();
+  }
+});
+
 test("the input-mode button flips Direct Touch and Trackpad with one press, same on both platforms", async () => {
   const screen = setup();
   const onSelect = vi.fn();

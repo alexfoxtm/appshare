@@ -237,6 +237,38 @@ describe("reserved bands and picture slot", () => {
     }
   });
 
+  test("Duo clamshell lowers the bar without handing the keyboard toggle to the strip", () => {
+    const window = { width: 900, height: 1350 };
+    const safeArea = { top: 32, bottom: 20, left: 0, right: 0 };
+    for (const keys of [{ keyboardReservedHeight: 300 }, { keysOpen: true }]) {
+      const chrome = deriveMirrorChrome(
+        base({
+          platform: "ios",
+          duo: true,
+          window,
+          safeArea,
+          hinge: horizontalHinge(700, 900),
+          metrics: {
+            ...window,
+            safeArea,
+            hasHinge: true,
+            horizontalSizeClass: "compact",
+            verticalBarEdge: "none",
+            reservedRegions: [],
+          },
+          ...keys,
+        }),
+      );
+      expect(chrome.device).toBe("duo");
+      expect(chrome.keysStrip).not.toBeNull();
+      expect(chrome.keyboardInTopBar).toBe(true);
+      expect(chrome.keyboardButton).not.toBeNull();
+      // The bar's lower-page slot keeps the toggle; the strip stays keys-only.
+      expect(overlap(chrome.keyboardButton!, chrome.topBar!)).toBe(true);
+      expect(overlap(chrome.keyboardButton!, chrome.keysStrip!)).toBe(false);
+    }
+  });
+
   test("Duo landscape: the system bar floats, the picture runs under it to the edge", () => {
     const window = { width: 1350, height: 900 };
     const safeArea = { top: 32, bottom: 20, left: 0, right: 56 };
