@@ -113,6 +113,7 @@ import {
   matchRequestSize,
   mirrorCompactWindow,
   restingChromeInput,
+  windowIsSmallerThanScreen,
   type MirrorChromeInput,
 } from "./mirrorChrome.ts";
 import {
@@ -508,14 +509,12 @@ export function MirrorStage(props: {
   // The hinge and the window's traits pick the grammar, never iPad versus iPhone.
   const duoPhone = Platform.OS === "ios" && metrics?.hasHinge === true;
   // A window smaller than its screen (Slide Over, Split View, Stage Manager)
-  // shares the top edge with the system's window buttons; full screen owns
-  // the safe area.
-  const screenSize = Dimensions.get("screen");
+  // shares the top edge with the system's window buttons. Only iPadOS compares
+  // window to screen; Android lays out from useWindowDimensions alone.
   const windowed =
     Platform.OS === "ios" &&
     !duoPhone &&
-    (Math.min(width, height) < Math.min(screenSize.width, screenSize.height) - 1 ||
-      Math.max(width, height) < Math.max(screenSize.width, screenSize.height) - 1);
+    windowIsSmallerThanScreen({ width, height }, Dimensions.get("screen"));
   /** The phone's top bar: a full-screen window compact in either axis. */
   const iphone =
     Platform.OS === "ios" &&
@@ -836,7 +835,7 @@ export function MirrorStage(props: {
     : undefined;
 
   // Before consent, the switch changes only this viewer's preference. The rail
-  // keeps the same controls in every mode (#413): a window share draws the
+  // keeps the same controls in every mode: a window share draws the
   // switch disabled, because native interprets Touchpad only on a full-display
   // grant (the More menu says a window share uses Direct Touch).
   const inputModeControlState = session.control.inputMode;
@@ -898,6 +897,15 @@ export function MirrorStage(props: {
               return message;
             });
           },
+        };
+  const pasteText = session.control.pasteText;
+  const onPasteText =
+    pasteText === null
+      ? undefined
+      : (text: string) => {
+          void pasteText(text).then((message) => {
+            if (message !== null) setNotice(message);
+          });
         };
   // Where the system stands its bar on an edge, that bar is the one control set and it is
   // never tucked away or replaced by a floating toolbar.
@@ -2560,6 +2568,7 @@ export function MirrorStage(props: {
                 rect={railChrome.keysStrip}
                 disabled={keyRow?.disabled ?? true}
                 onPress={keyRow?.onPress ?? (() => {})}
+                onPasteText={onPasteText}
                 screenReader={screenReader}
                 {...(railChrome.vertical || railChrome.keyboardInTopBar
                   ? {}

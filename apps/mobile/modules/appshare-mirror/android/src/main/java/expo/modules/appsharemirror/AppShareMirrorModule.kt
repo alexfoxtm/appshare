@@ -324,6 +324,12 @@ class AppShareMirrorModule : Module() {
       session.sendControlKeyRoute(token, focus, usage, modifiers, revision, repeating)
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("sendRouteText").Coroutine { token: String, focusId: String, text: String, revision: String ->
+      val focus = lifetime.routeFocus(owner, focusId)
+      ensureObservers()
+      session.sendControlTextRoute(token, focus, text, revision)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("setRouteInputMode").Coroutine { token: String, focusId: String, mode: String, revision: String ->
       val focus = lifetime.routeFocus(owner, focusId)
       ensureObservers()

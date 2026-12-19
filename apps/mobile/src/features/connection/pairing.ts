@@ -3,6 +3,37 @@ import { msg } from "gt-react-native";
 import { m } from "../../i18n/messages";
 
 /**
+ * The one wording for a stale pairing, shared by the pairing error, the saved
+ * row and Mirror's diagnosis: Find and Scan read the same native codes, so
+ * they must not explain the same condition differently.
+ */
+export const rePairRequiredMessage = msg("Forget the old pairing on this device, then pair again.");
+
+/** The wording for a refusal both pairing paths show. */
+export const savedMacPairingMessages = {
+  duplicate: msg("This Mac is already saved on this device."),
+  "re-pair-required": rePairRequiredMessage,
+} as const;
+
+/** What the person can do about a saved-Mac refusal, beyond reading it. */
+export type SavedMacPairingAction = "show-saved" | "forget-old";
+
+export function savedMacPairingAction(code: string): SavedMacPairingAction | null {
+  switch (code) {
+    case "duplicate":
+      return "show-saved";
+    case "re-pair-required":
+      return "forget-old";
+    default:
+      return null;
+  }
+}
+
+export function savedMacPairingActionLabel(action: SavedMacPairingAction): string {
+  return action === "show-saved" ? m(msg("Show Saved Mac")) : m(msg("Forget Old Pairing"));
+}
+
+/**
  * Fixed user-safe text for a native pairing failure. `null` means nothing is
  * shown: the person cancelled, or another attempt holds the screen. Unknown
  * codes get the generic line; the native code is never echoed.
@@ -33,7 +64,7 @@ export function appSharePairingErrorText(code: string): string | null {
     case "identity-mismatch":
       return m(msg("The Mac's identity didn't match. Try again."));
     case "duplicate":
-      return m(msg("This Mac is already paired. Open it from Devices."));
+      return m(savedMacPairingMessages.duplicate);
     case "unavailable":
       return m(
         msg(
@@ -41,7 +72,7 @@ export function appSharePairingErrorText(code: string): string | null {
         ),
       );
     case "re-pair-required":
-      return m(msg("Forget the old pairing on this device before pairing again."));
+      return m(savedMacPairingMessages["re-pair-required"]);
     case "unconfirmed":
       return m(
         msg(
