@@ -807,8 +807,8 @@ let waiting = SharedWindowWait(reason: .minimized)
 let waitingMessage = StreamMessage(kind: .sharedWindowWait, timestamp: 1, isKeyframe: false,
                                    payload: Wire.encode(waiting))
 let waitingHeader = StreamMessage.parseHeader(waitingMessage.serialized())
-check("kind 225 carries the shared window's wait and its return",
-      StreamMessageKind.sharedWindowWait.rawValue == 225 && waitingHeader?.kind == .sharedWindowWait
+check("kind 226 carries the shared window's wait and its return",
+      StreamMessageKind.sharedWindowWait.rawValue == 226 && waitingHeader?.kind == .sharedWindowWait
         && Wire.decode(SharedWindowWait.self, from: waitingMessage.payload) == waiting
         && Wire.decode(SharedWindowWait.self, from: Wire.encode(SharedWindowWait(reason: nil)))?.reason == nil)
 check("the wait reasons are minimized, otherSpace and appHidden on the wire",

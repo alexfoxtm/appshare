@@ -390,7 +390,7 @@ check(waitReport?.contains("if case .reason = share.reportedWindowWait { return 
         && waitReport?.contains("share.windowWaiting reason=") == true
         && waitReport?.contains("sendWindowWait(share, reason: reason)") == true,
       "one waiting message per wait, and its reason in the log")
-let waitBack = body(coordinator, from: "private func reportWindowBack(", to: "/// Kind 225")
+let waitBack = body(coordinator, from: "private func reportWindowBack(", to: "/// Kind 226")
 check(waitBack?.contains("share.windowBack") == true
         && waitBack?.contains("sendWindowWait(share, reason: nil)") == true,
       "the return logs windowBack and tells the device once")
@@ -549,6 +549,31 @@ _ = keptSingle.begin(ViewerModeRequest(generation: keptSingleOffer.generation, m
                      at: 1)
 check(!keptSingle.retryNote(appRetryNote),
       "a dedicated single-window flow is never kept by the app note")
+
+// A dedicated single-window link delivers the shared window's wait and its return (#390): the
+// private send's allowlist is this policy, and `keptSingle` above is a real dedicated flow.
+let waitMessage = StreamMessage(kind: .sharedWindowWait, timestamp: 0, isKeyframe: false,
+                                payload: Wire.encode(SharedWindowWait(reason: .minimized)))
+let backMessage = StreamMessage(kind: .sharedWindowWait, timestamp: 0, isKeyframe: false,
+                                payload: Wire.encode(SharedWindowWait(reason: nil)))
+check(keptSingle.isDedicated
+        && DedicatedLinkPolicy.admits(waitMessage.kind, terminalConsent: false)
+        && Wire.decode(SharedWindowWait.self, from: waitMessage.payload)?.reason == .minimized
+        && DedicatedLinkPolicy.admits(backMessage.kind, terminalConsent: false)
+        && Wire.decode(SharedWindowWait.self, from: backMessage.payload)?.reason == nil,
+      "a dedicated link delivers the shared window's wait and its return")
+for kind: StreamMessageKind in [.windowList, .captureGeometry, .pong, .tick] {
+    check(DedicatedLinkPolicy.admits(kind, terminalConsent: false), "a dedicated link still delivers \(kind)")
+}
+check(!DedicatedLinkPolicy.admits(.input, terminalConsent: false)
+        && !DedicatedLinkPolicy.admits(.hostSettings, terminalConsent: true)
+        && !DedicatedLinkPolicy.admits(.terminalSession, terminalConsent: false)
+        && DedicatedLinkPolicy.admits(.terminalSession, terminalConsent: true),
+      "a dedicated link refuses what it never carries; its Terminal session needs consent")
+let dedicatedSend = body(server, from: "private func send(_ data: Data, to client: Client, isKeyframe: Bool = false",
+                         to: "let now = Date().timeIntervalSince1970")
+check(dedicatedSend?.contains("DedicatedLinkPolicy.admits(kind, terminalConsent: consent)") == true,
+      "the dedicated send's allowlist is the policy the check drives")
 
 let returnSource = body(coordinator, from: "private func resumeScopedShareFromBackground(",
                         to: "private func cancelBackgroundHold(")

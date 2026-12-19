@@ -13620,7 +13620,7 @@ extension StreamCoordinator {
         if case .reason = report { sendWindowWait(share, reason: nil) }
     }
 
-    /// Kind 225 to the exact recipient of the live share, under its generation.
+    /// Kind 226 to the exact recipient of the live share, under its generation.
     private func sendWindowWait(_ share: ScopedWindowShare, reason: SharedWindowWait.Reason?) {
         let message = StreamMessage(kind: .sharedWindowWait, timestamp: Date().timeIntervalSince1970,
                                     isKeyframe: false, payload: Wire.encode(SharedWindowWait(reason: reason)))

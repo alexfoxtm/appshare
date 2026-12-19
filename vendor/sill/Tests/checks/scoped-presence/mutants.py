@@ -16,8 +16,9 @@ CHECK = "scoped-presence"
 READ = ["Sources/SillHost/ScopedShare.swift", "Sources/SillHost/ScopedPublication.swift",
         "Sources/SillHost/StreamCoordinator.swift",
         "Sources/SillHost/StreamServer.swift", "Sources/SillHost/HostViewerModeSession.swift",
-        "Sources/SillHost/CatalogWindows.swift", "Sources/StreamProtocol/Switcher.swift",
+        "Sources/SillHost/CatalogWindows.swift", "Sources/SillHost/DedicatedLinkPolicy.swift", "Sources/StreamProtocol/Switcher.swift",
         "Sources/StreamProtocol/ScopedDivider.swift", "Sources/StreamProtocol/StreamMessage.swift",
+        "Sources/StreamProtocol/SharedWindowWait.swift",
         "Sources/StreamProtocol/Compatibility.swift", "Sources/StreamProtocol/MacTerminal.swift"]
 MUTANTS = [
     ("lookup timeout leaks a permission diagnosis", "Sources/SillHost/StreamCoordinator.swift",
@@ -43,6 +44,12 @@ MUTANTS = [
      "server.send(message, to: share.connection)"),
     ("the wait ignores its grant", "Sources/SillHost/StreamServer.swift",
      "allowsWindowWait(to: id, generation: generation) == true", "true"),
+    ("a dedicated link drops the window's wait", "Sources/SillHost/DedicatedLinkPolicy.swift",
+     ".windowList, .captureGeometry, .sharedWindowWait, .pong, .tick",
+     ".windowList, .captureGeometry, .pong, .tick"),
+    ("the dedicated send stops using the policy", "Sources/SillHost/StreamServer.swift",
+     "guard DedicatedLinkPolicy.admits(kind, terminalConsent: consent) else { return false }",
+     "guard kind == .windowList else { return false }"),
     ("waiting cancels the connection", "Sources/SillHost/StreamServer.swift",
      """                case .waiting:
                     // Kept, not cancelled: no picture passes while the window is off screen or
