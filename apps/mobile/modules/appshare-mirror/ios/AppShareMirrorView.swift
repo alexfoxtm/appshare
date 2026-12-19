@@ -1,5 +1,6 @@
 import ExpoModulesCore
 import UIKit
+import UniformTypeIdentifiers
 
 /// The native view that draws the picture and takes touches (§4.4). Its
 /// bounds are the pane. The native side owns the pinch: JavaScript is not in
@@ -30,6 +31,9 @@ final class AppShareMirrorView: ExpoView {
   /// The Select text still opened or closed: true takes the key strip away
   /// while nothing may reach the Mac.
   let onTextSelectionChange = EventDispatcher()
+  /// Files dropped on the picture: the owner of the send run they were copied
+  /// into, and how many were kept or refused (see MirrorDropReceiver).
+  let onDropFiles = EventDispatcher()
 
   var startAt: String = "fit" {
     didSet { if startAt != "fit" && startAt != "cover" && startAt != "auto" { startAt = "fit" } }
@@ -276,6 +280,7 @@ final class AppShareMirrorView: ExpoView {
       // cancel a pending tap instead of being swallowed by UIKit.
       isMultipleTouchEnabled = true
       installHardwareInput()
+      installDropInteraction()
       // A presentation is the mounted view lifetime, not one props update:
       // keep the registration while this view still owns it.
       let registration: UUID
@@ -1049,6 +1054,22 @@ final class AppShareMirrorView: ExpoView {
     hardware.cancel()
     hoverLink?.invalidate()
     hoverLink = nil
+  }
+
+  // MARK: - Dropping files
+
+  private var dropInteraction: UIDropInteraction?
+  /// The drop being copied right now: one at a time, so two drags never share
+  /// one owner or one store.
+  private var dropReceiver: MirrorDropReceiver?
+
+  /// Installed once per view lifetime. Kept through a detach: the interaction
+  /// is inert while the view has no window (the proposal is forbidden).
+  private func installDropInteraction() {
+    guard dropInteraction == nil else { return }
+    let interaction = UIDropInteraction(delegate: self)
+    addInteraction(interaction)
+    dropInteraction = interaction
   }
 
   /// The drawn picture's rectangle in this view, or nil when nothing is drawn.
@@ -2374,6 +2395,138 @@ final class AppShareMirrorView: ExpoView {
   private func cancelHoldTimer() {
     holdTimer?.invalidate()
     holdTimer = nil
+  }
+}
+
+// MARK: - Dropping files
+
+extension AppShareMirrorView: UIDropInteractionDelegate {
+  func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+    MirrorDrop.canHandle(session.items.map { $0.itemProvider.registeredTypeIdentifiers })
+  }
+
+  func dropInteraction(
+    _ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession
+  ) -> UIDropProposal {
+    MainActor.assumeIsolated {
+      let file = MirrorDrop.canHandle(session.items.map { $0.itemProvider.registeredTypeIdentifiers })
+      // One drop at a time: a second drag waits for the first copy to settle.
+      let copy = MirrorDrop.allowsCopy(file: file, attached: window != nil) && dropReceiver == nil
+      return UIDropProposal(operation: copy ? .copy : .forbidden)
+    }
+  }
+
+  func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+    MainActor.assumeIsolated {
+      guard dropReceiver == nil else { return }
+      let providers = session.items.map(\.itemProvider)
+      guard
+        let receiver = MirrorDropReceiver(
+          providers: providers,
+          completion: { [weak self] owner, added, refused in
+            guard let self else { return }
+            self.dropReceiver = nil
+            self.onDropFiles(["owner": owner, "added": added, "refused": refused])
+          })
+      else { return }
+      dropReceiver = receiver
+      receiver.start()
+    }
+  }
+}
+
+/// Copies the file items of one drop into a fresh send run and reports its
+/// owner. Every item is adopted once by the same store the picker fills; the
+/// run is parked in HomeFileCenter until the send screen opens it, and a close
+/// discards it. Text items are never loaded.
+@MainActor
+final class MirrorDropReceiver {
+  private let owner: Int
+  private let store: HomeFilePickStore
+  private let files: [(provider: NSItemProvider, type: String)]
+  private let completion: (Int, Int, Int) -> Void
+  private var settled = 0
+  private var added = 0
+  private var refused = 0
+  private var finished = false
+
+  init?(providers: [NSItemProvider], completion: @escaping (Int, Int, Int) -> Void) {
+    var files: [(provider: NSItemProvider, type: String)] = []
+    for provider in providers {
+      guard let type = MirrorDrop.fileType(in: provider.registeredTypeIdentifiers) else { continue }
+      files.append((provider, type))
+    }
+    guard !files.isEmpty else { return nil }
+    let kept = Array(files.prefix(HomeFilesLimits.maxFiles))
+    self.files = kept
+    self.refused = files.count - kept.count
+    self.completion = completion
+    let owner = HomeFileCenter.shared.mintOwner()
+    self.owner = owner
+    self.store = HomeFilePickStore(owner: String(owner))
+  }
+
+  func start() {
+    for file in files { load(file.provider, type: file.type, store: store) }
+  }
+
+  private func load(_ provider: NSItemProvider, type: String, store: HomeFilePickStore) {
+    if type == UTType.fileURL.identifier {
+      _ = provider.loadObject(ofClass: URL.self) { [weak self] url, _ in
+        guard let self else { return }
+        guard let url, url.isFileURL else {
+          Task { @MainActor in self.settle(kept: false) }
+          return
+        }
+        // The provider's file may be cloud-backed: read it under its security
+        // scope, coordinated, off the main thread.
+        let scoped = url.startAccessingSecurityScopedResource()
+        DispatchQueue.global(qos: .utility).async {
+          let coordinator = NSFileCoordinator()
+          var adopted = false
+          var error: NSError?
+          coordinator.coordinate(readingItemAt: url, options: [], error: &error) { readURL in
+            if case .success = store.adopt(
+              source: readURL, suggestedName: url.lastPathComponent, cancel: { store.isClosed })
+            {
+              adopted = true
+            }
+          }
+          if scoped { url.stopAccessingSecurityScopedResource() }
+          let kept = adopted
+          Task { @MainActor in self.settle(kept: kept) }
+        }
+      }
+    } else {
+      let suggested = provider.suggestedName
+      _ = provider.loadFileRepresentation(forTypeIdentifier: type) { [weak self] url, _ in
+        guard let self else { return }
+        // The provider's URL lives only inside this callback: copy it now.
+        guard let url,
+          case .success = store.adopt(
+            source: url, suggestedName: suggested ?? url.lastPathComponent,
+            cancel: { store.isClosed })
+        else {
+          Task { @MainActor in self.settle(kept: false) }
+          return
+        }
+        Task { @MainActor in self.settle(kept: true) }
+      }
+    }
+  }
+
+  private func settle(kept: Bool) {
+    guard !finished else { return }
+    settled += 1
+    if kept { added += 1 } else { refused += 1 }
+    guard settled == files.count else { return }
+    finished = true
+    if added > 0 {
+      HomeFileCenter.shared.stage(owner: owner, picks: store)
+    } else {
+      store.close()
+    }
+    completion(owner, added, refused)
   }
 }
 
