@@ -40,6 +40,7 @@ const reactTests = [
   "src/features/terminal/NativeTerminalSurface.test.tsx",
   "src/features/files/FileTreeBrowser.test.tsx",
   "src/features/layout/AdaptiveWorkspaceLayout.test.tsx",
+  "src/features/layout/inspector-panes.test.tsx",
   "src/features/terminal/TerminalAccessory.test.tsx",
   "src/features/terminal/useTerminalExitNavigation.test.tsx",
   "src/components/ui/DuoRail.test.tsx",
