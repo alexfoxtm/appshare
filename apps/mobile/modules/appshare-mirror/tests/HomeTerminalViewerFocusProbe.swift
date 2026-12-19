@@ -55,8 +55,8 @@ private struct HomeTerminalViewerFocusProbe {
     expect(
       terminal.contains("nativeCellHeight"),
       "the renderer must expose its measured cell height")
-    // The readable text margin is the renderer's own leading inset, forwarded
-    // by the host: not a symmetric padding and not a wrapper-only offset.
+    // The readable text margins are the renderer's own per-side insets,
+    // forwarded by the host: not a symmetric padding and not a wrapper-only offset.
     expect(
       view.contains("terminal.contentInsetLeft = CGFloat"),
       "the host must forward the leading text inset to the renderer")
@@ -88,6 +88,12 @@ private struct HomeTerminalViewerFocusProbe {
     expect(
       module.contains("view.contentInsetLeft = value"),
       "the leading text inset prop must reach the host")
+    expect(
+      view.contains("terminal.contentInsetTop = CGFloat"),
+      "the host must forward the top text inset to the renderer")
+    expect(
+      terminal.contains("viewportTop?.constant = max(0, contentInsetTop)"),
+      "the renderer must keep the text margin on its top side")
     print(
       "PASS home terminal viewer focus: no auto reopen, responder dropped, explicit key kept, cell reported"
     )

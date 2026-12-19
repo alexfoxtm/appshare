@@ -1003,9 +1003,10 @@ function HomeTerminalSession({
   useTerminalKeepAwake(showNative && ((viewer && phase === "opening") || (interactive && ready)));
 
   // The Android canvas clips 8 dp at each vertical edge of its own bounds; the
-  // iOS viewport draws flush. A row budget that ignores it counts cells nobody
-  // can see.
-  const nativeInset = Platform.OS === "android" ? TERMINAL_NATIVE_EDGE_INSET * 2 : 0;
+  // iOS viewport keeps its readable margin above the first row inside theirs.
+  // A row budget that ignores either counts cells nobody can see.
+  const nativeInset =
+    Platform.OS === "android" ? TERMINAL_NATIVE_EDGE_INSET * 2 : TERMINAL_TEXT_EDGE_INSET;
   // The native grid floor is two complete rows on both platforms, so the
   // header and accessory may never eat into it. The accessory goes first, then
   // the header's spare band, so a short Galaxy window keeps a live shell and a
@@ -1112,6 +1113,7 @@ function HomeTerminalSession({
       // The wrapper reserves the window's safe area and the rail; the renderer
       // keeps its own readable margin inside that, on every posture (#443).
       contentInsetLeft: TERMINAL_TEXT_EDGE_INSET,
+      contentInsetTop: TERMINAL_TEXT_EDGE_INSET,
       masked,
       onStatus: handleStatus,
     });
@@ -1278,8 +1280,8 @@ function HomeTerminalSession({
   // is momentarily suspended), otherwise the home indicator; plus the key row.
   const bottom = keyboardInset + (showAccessory ? TERMINAL_ACCESSORY_HEIGHT : 0);
   // The wrapper reserves the window's safe area on each side and the rail on
-  // the right; the renderer keeps its readable text margin inside that (see
-  // contentInsetLeft), so no platform needs a margin of its own here.
+  // the right; the renderer keeps its readable text margins inside that (see
+  // contentInsetLeft/contentInsetTop), so no platform needs a margin of its own here.
   // In book posture the key row stays on the same page as the grid: a crease
   // through the middle of a key run is not a usable control. A tabletop pane
   // spans the width, so it leaves these insets alone.

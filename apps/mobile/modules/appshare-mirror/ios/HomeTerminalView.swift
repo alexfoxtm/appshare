@@ -135,6 +135,14 @@ final class HomeTerminalView: ExpoView {
     }
   }
 
+  /// The readable margin above the first text row, in points. Same rule as the
+  /// leading inset: the renderer keeps it on its own viewport, never the wrapper.
+  var contentInsetTop: Double = 0 {
+    didSet {
+      terminal.contentInsetTop = CGFloat(contentInsetTop.isFinite ? max(0, contentInsetTop) : 0)
+    }
+  }
+
   /// Whether a route currently shows this session. False gates input, IME and
   /// accessibility only: the owner stays admitted, the view stays attached and
   /// the shell keeps running while another route covers it.

@@ -22,6 +22,12 @@ export type HomeTerminalHostState = Readonly<{
    */
   contentInsetLeft: number;
   /**
+   * The readable margin the renderer keeps above its first row, in points.
+   * Same rule as the leading inset: the native surface owns it, so the first
+   * row is never clipped by the glass.
+   */
+  contentInsetTop: number;
+  /**
    * The route's rect is empty or split off this pane, or the native grid's minimum complete
    * rows do not fit. The frame stays the last usable one so native is untouched, but its cells
    * are covered and input, IME and accessibility are suspended until a fresh measurement.
@@ -105,6 +111,7 @@ export function HomeTerminalHost() {
           theme={current.theme}
           fontSize={current.fontSize}
           contentInsetLeft={current.contentInsetLeft}
+          contentInsetTop={current.contentInsetTop}
           style={{ flex: 1 }}
         />
         {current.masked ? (
