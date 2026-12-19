@@ -1199,9 +1199,9 @@ final class AppShareMirrorView: ExpoView {
           let stroke = session.beginControlStroke(from: self, registration: callbackRegistration) else { return }
     for event in events {
       switch event {
-      case let .pointer(action, fraction):
+      case let .pointer(action, fraction, tap):
         notePointerPress(action)
-        stroke.send(.pointer(action: action, x: fraction.x, y: fraction.y))
+        stroke.send(.pointer(action: action, x: fraction.x, y: fraction.y), tapRelease: tap)
         if action == "rightUp" {
           if session.inputMode == .touchpad { trackpad.mouseReleased(at: fraction) }
           touchFeedback.secondaryTap(at: fraction)
