@@ -125,6 +125,16 @@ final class HomeTerminalView: ExpoView {
     didSet { applyStyle() }
   }
 
+  /// The readable margin before the first text column, in points. Applied
+  /// inside the renderer (not as wrapper padding), so the drawn text, the
+  /// cursor and every coordinate read share one origin. Each side is its own
+  /// inset; a non-finite or negative value is no inset at all.
+  var contentInsetLeft: Double = 0 {
+    didSet {
+      terminal.contentInsetLeft = CGFloat(contentInsetLeft.isFinite ? max(0, contentInsetLeft) : 0)
+    }
+  }
+
   /// Whether a route currently shows this session. False gates input, IME and
   /// accessibility only: the owner stays admitted, the view stays attached and
   /// the shell keeps running while another route covers it.

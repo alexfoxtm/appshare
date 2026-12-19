@@ -121,6 +121,9 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   private static let verticalScrollStepMultiplier: CGFloat = 1.15
 
   private let terminalViewport = VTTerminalViewport()
+  /// The viewport's leading constraint: the host's text margin lives here so
+  /// the renderer's own grid, cursor and coordinate reads all start from it.
+  private var viewportLeading: NSLayoutConstraint?
 
   private let inputField = TerminalInputField()
   private let focusTapGesture = UITapGestureRecognizer()
@@ -233,6 +236,17 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
     didSet {
       guard oldValue != sharedGrid else { return }
       resizeSurface()
+    }
+  }
+
+  /// The readable margin before the first text column, in points. The viewport
+  /// is inset on its leading side only, so the grid fit, the cursor and every
+  /// coordinate read share the same origin; the other sides keep their own.
+  public var contentInsetLeft: CGFloat = 0 {
+    didSet {
+      guard oldValue != contentInsetLeft else { return }
+      viewportLeading?.constant = max(0, contentInsetLeft)
+      setNeedsLayout()
     }
   }
 
@@ -370,8 +384,10 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
     addSubview(terminalViewport)
     addSubview(inputField)
 
+    let viewportLeading = terminalViewport.leadingAnchor.constraint(equalTo: leadingAnchor)
+    self.viewportLeading = viewportLeading
     NSLayoutConstraint.activate([
-      terminalViewport.leadingAnchor.constraint(equalTo: leadingAnchor),
+      viewportLeading,
       terminalViewport.trailingAnchor.constraint(equalTo: trailingAnchor),
       terminalViewport.topAnchor.constraint(equalTo: topAnchor),
       terminalViewport.bottomAnchor.constraint(equalTo: bottomAnchor),

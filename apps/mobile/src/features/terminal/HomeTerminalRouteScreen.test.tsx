@@ -1894,8 +1894,8 @@ it("keeps the keyboard trigger and the grid stable when the corner row cannot fi
 it("fills the screen edge to edge on a folded and an unfolded phone", async () => {
   // The cover and the inner display differ only in width: the grid still owns
   // the whole safe column, the corner key row below it is Terminal-colored
-  // chrome rather than a gray band over the screen background, and iOS keeps
-  // one readable text margin (Android's canvas already insets itself).
+  // chrome rather than a gray band over the screen background, and the native
+  // surface keeps one readable text margin of its own.
   for (const width of [412, 800]) {
     reset();
     mocks.window.width = width;
@@ -1906,8 +1906,10 @@ it("fills the screen edge to edge on a folded and an unfolded phone", async () =
       const slot = [...screen.container.querySelectorAll<HTMLElement>("div")].find(
         (element) => element.style.marginRight !== "" && element.style.paddingBottom !== "",
       )!;
-      expect(slot.style.marginLeft, `${width} dp left gutter`).toBe(isAndroid ? "0px" : "8px");
+      expect(slot.style.marginLeft, `${width} dp left gutter`).toBe("0px");
       expect(slot.style.marginRight, `${width} dp right gutter`).toBe("0px");
+      // The readable margin belongs to the renderer itself, in every posture.
+      expect(mocks.surfaceProps?.contentInsetLeft, `${width} dp text inset`).toBe(10);
       const row = screen.container.querySelector('[aria-label="Show keyboard"]')
         ?.parentElement as HTMLElement | null;
       expect(row?.style.minHeight, `${width} dp key row`).toBe("48px");
@@ -1918,5 +1920,30 @@ it("fills the screen edge to edge on a folded and an unfolded phone", async () =
     } finally {
       await screen.dispose();
     }
+  }
+});
+
+it("reserves each safe-area side on the wrapper and the text margin in the surface", async () => {
+  // The three window obstructions are separate sources: the capsule side, the
+  // Duo rail side and the home indicator each keep their own edge, never one
+  // symmetric padding, and the renderer adds its readable margin inside them.
+  reset();
+  mocks.safe.left = 59;
+  mocks.safe.right = 84;
+  mocks.safe.bottom = 34;
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const slot = [...screen.container.querySelectorAll<HTMLElement>("div")].find(
+      (element) => element.style.marginRight !== "" && element.style.paddingBottom !== "",
+    )!;
+    expect(slot.style.marginLeft).toBe("59px");
+    expect(slot.style.marginRight).toBe("84px");
+    expect(slot.style.paddingBottom).toBe("34px");
+    // Text and selection start from the renderer's own inset, not the wrapper.
+    expect(mocks.surfaceProps?.contentInsetLeft).toBe(10);
+  } finally {
+    await screen.dispose();
   }
 });

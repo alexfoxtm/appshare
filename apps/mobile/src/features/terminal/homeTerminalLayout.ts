@@ -39,6 +39,14 @@ export function terminalRowHeight(fontSize: number, nativeCellHeight?: number | 
 export const TERMINAL_NATIVE_EDGE_INSET = 8;
 
 /**
+ * The readable margin the renderer keeps between the first text column and
+ * the leading edge of its own bounds. It is applied inside the native surface
+ * (never as wrapper padding), so cells, cursor and every coordinate read share
+ * one origin; each side is its own inset, never a symmetric padding.
+ */
+export const TERMINAL_TEXT_EDGE_INSET = 10;
+
+/**
  * Rows a native Terminal grid never goes below. iOS admits a fit only at
  * `HomeTerminalLimits.minRows` and Android coerces its measured rows to the
  * same floor, so a budget of one row is a grid neither renderer can show.

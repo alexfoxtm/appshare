@@ -59,6 +59,7 @@ import {
   terminalRowHeight,
   TERMINAL_MINIMUM_ROWS,
   TERMINAL_NATIVE_EDGE_INSET,
+  TERMINAL_TEXT_EDGE_INSET,
 } from "./homeTerminalLayout";
 import { getMobileTerminalTheme } from "./terminalTheme";
 import { useTerminalKeepAwake } from "./terminalKeepAwake";
@@ -1108,6 +1109,9 @@ function HomeTerminalSession({
       theme,
       fontSize,
       frame: hostFrame,
+      // The wrapper reserves the window's safe area and the rail; the renderer
+      // keeps its own readable margin inside that, on every posture (#443).
+      contentInsetLeft: TERMINAL_TEXT_EDGE_INSET,
       masked,
       onStatus: handleStatus,
     });
@@ -1273,10 +1277,9 @@ function HomeTerminalSession({
   // Clear every bottom obstruction once: the IME while it is up (even if input
   // is momentarily suspended), otherwise the home indicator; plus the key row.
   const bottom = keyboardInset + (showAccessory ? TERMINAL_ACCESSORY_HEIGHT : 0);
-  // The iOS viewport draws its first cell at x = 0; Android's canvas already
-  // keeps 8 dp clear on every edge. Give both the same readable margin inside
-  // the safe area (#413).
-  const edgeMargin = Platform.OS === "ios" ? TERMINAL_NATIVE_EDGE_INSET : 0;
+  // The wrapper reserves the window's safe area on each side and the rail on
+  // the right; the renderer keeps its readable text margin inside that (see
+  // contentInsetLeft), so no platform needs a margin of its own here.
   // In book posture the key row stays on the same page as the grid: a crease
   // through the middle of a key run is not a usable control. A tabletop pane
   // spans the width, so it leaves these insets alone.
@@ -1343,8 +1346,9 @@ function HomeTerminalSession({
             flex: 1,
             paddingBottom: bottom,
             // The background still runs to the edge, so the margin shows no
-            // gray band; only the first text column moves in.
-            marginLeft: insets.left + edgeMargin,
+            // gray band; the renderer's own text inset keeps the first column
+            // off the glass.
+            marginLeft: insets.left,
             marginRight: railRight,
           }}
         >
