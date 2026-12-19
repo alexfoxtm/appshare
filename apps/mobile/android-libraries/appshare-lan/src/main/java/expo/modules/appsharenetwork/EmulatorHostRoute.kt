@@ -3,6 +3,7 @@ package expo.modules.appsharenetwork
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Build
+import expo.modules.appsharelan.BuildConfig
 import java.io.File
 
 /**
@@ -56,8 +57,8 @@ internal object EmulatorHostRoute {
 
   /** Null unless the debug emulator gate is on and the file holds a port. */
   fun read(context: Context): Route? {
-    val debug = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-    if (!enabled(debug, Build.FINGERPRINT, Build.HARDWARE, qemu())) return null
+    val debuggable = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+    if (!enabled(BuildConfig.DEBUG && debuggable, Build.FINGERPRINT, Build.HARDWARE, qemu())) return null
     val file = File(context.getExternalFilesDir(null), FILE)
     return try {
       if (!file.isFile) null else parse(file.readText())
@@ -73,4 +74,15 @@ internal object EmulatorHostRoute {
   } catch (_: Exception) {
     ""
   }
+}
+
+/** The one admission rule for the static host route, kept pure for tests. */
+internal object EnrollmentPolicy {
+  /**
+   * Enrollment may take any Mac that shows a code. A Saved Mac is shown only
+   * when the advertised tag is the exact recognition tag of one current saved
+   * owner; a stale or foreign tag yields no route.
+   */
+  fun hostRouteAccepted(enrolling: Boolean, tag: String, saved: List<LanOwner>): Boolean =
+    enrolling || LanDiscoverySeam.matchSaved(tag, saved) != null
 }

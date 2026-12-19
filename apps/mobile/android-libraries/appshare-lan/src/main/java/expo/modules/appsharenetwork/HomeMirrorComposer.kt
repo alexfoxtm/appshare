@@ -50,7 +50,7 @@ private object HomeMirrorComposer {
         val nsd = application.getSystemService(NsdManager::class.java) ?: return@prepare null
         HomeMirrorRoute(
           connectivity, nsd, Handler(Looper.getMainLooper()), inputs.owners, inputs.identityIfPresent,
-          inputs.fallback,
+          inputs.fallback, hostRoute = { EmulatorHostRoute.read(application) },
         )
       }
     }

@@ -173,7 +173,9 @@ internal object AndroidLanBrowse {
             val owners = browser.store.currentOwners().filter { it.isCurrent }
             browser.updateOwners(owners, observed)
             deliver(browser.session.snapshotPairedCandidates(owners).mapNotNull { candidate ->
-              val row = browser.rows[candidate.serviceName] ?: return@mapNotNull null
+              val row = browser.rows[candidate.serviceName]
+                ?: browser.rows[HOST_KEY]?.takeIf { it.accepted?.serviceName == candidate.serviceName }
+                ?: return@mapNotNull null
               val hit = row.accepted ?: return@mapNotNull null
               val owner = LanDiscoverySeam.matchSaved(hit.tag, owners) ?: return@mapNotNull null
               if (candidate.interfaceIndex != observed.interfaceIndex ||
@@ -379,10 +381,8 @@ internal object AndroidLanBrowse {
      */
     @TargetApi(34)
     private fun injectHostRoute(route: ObservedNet) {
-      if (!enrolling) return
       val host = hostRoute() ?: return
       val request = ResolveRequest(host.name, LanBrowseSeam.SERVICE_TYPE)
-      if (!session.onFound(generation, endpoint(request, route))) return
       val resolved = endpoint(request, route).copy(
         hostLiteral = EmulatorHostRoute.HOST,
         port = host.port,
@@ -392,11 +392,18 @@ internal object AndroidLanBrowse {
       val hit = LanBrowseSeam.normalizeEndpoint(resolved)
       val canonical = hit != null && hit.tag.length == 16 &&
         B64u.decode(hit.tag)?.let { it.size == 12 && B64u.encode(it) == hit.tag } == true
-      if (hit == null || !canonical || !session.onResolved(generation, resolved)) return
+      if (hit == null || !canonical) return
+      // Enrollment may take any Mac that shows a code; a Saved Mac must be
+      // recognized by the exact tag of one current saved owner.
+      if (!EnrollmentPolicy.hostRouteAccepted(enrolling, hit.tag, store.currentOwners().filter { it.isCurrent })) return
+      if (!session.onFound(generation, endpoint(request, route))) return
+      if (!session.onResolved(generation, resolved)) return
       rows[HOST_KEY] = Row(request).also { row ->
         row.accepted = hit
-        row.nearby = LanEnrollment.Service(hit, connectivity, route.network, route.interfaceIndex) {
-          routeIsCurrent(route)
+        if (enrolling) {
+          row.nearby = LanEnrollment.Service(hit, connectivity, route.network, route.interfaceIndex) {
+            routeIsCurrent(route)
+          }
         }
       }
     }

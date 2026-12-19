@@ -70,4 +70,21 @@ class EmulatorHostRouteTest {
     assertEquals(saved.macID, LanDiscoverySeam.matchSaved(route.txt.getValue("r"), listOf(saved))?.macID)
     assertNull(LanDiscoverySeam.matchSaved("AAAAAAAAAAAAAAAA", listOf(saved)))
   }
+
+  // Saved-Mac Mirror / Terminal / Files (enrolling = false) gets the host
+  // route only for a tag that matches a current saved owner.
+  @Test
+  fun savedMacHostRouteOnlyAcceptsMatchingTag() {
+    val key = ByteArray(32) { 0x42 }
+    val tag = RecognitionTag.make(key, byteArrayOf(1, 2, 3, 4, 5, 6))
+    val pin = ByteArray(32) { 0x24 }
+    val saved = LanOwner(
+      macID = sill.protocol.MacId.make(pin), name = "Mac Studio",
+      fingerprint = pin, recognitionKey = key, nodeID = "node-a",
+    )
+    assertTrue(EnrollmentPolicy.hostRouteAccepted(enrolling = true, tag = tag, saved = emptyList()))
+    assertTrue(EnrollmentPolicy.hostRouteAccepted(enrolling = false, tag = tag, saved = listOf(saved)))
+    assertFalse(EnrollmentPolicy.hostRouteAccepted(enrolling = false, tag = "AAAAAAAAAAAAAAAA", saved = listOf(saved)))
+    assertFalse(EnrollmentPolicy.hostRouteAccepted(enrolling = false, tag = tag, saved = emptyList()))
+  }
 }
