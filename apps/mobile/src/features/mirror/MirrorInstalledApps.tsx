@@ -39,6 +39,8 @@ export function MirrorInstalledApps(props: {
   readonly rowWidth: number;
   /** A chip is a window filter, so an app with a chip has no installed row. */
   readonly hidden: boolean;
+  /** One list refresh after an app opened (or was already open), so its window can appear. */
+  readonly onOpened: () => void;
 }) {
   const gt = useGT();
   const [phase, setPhase] = useState<CatalogPhase>("idle");
@@ -85,7 +87,12 @@ export function MirrorInstalledApps(props: {
     setOpeningId(app.id);
     setNote(null);
     void open({ offerId, choiceId: app.id })
-      .then((result) => setNote({ choiceId: app.id, result }))
+      .then((result) => {
+        setNote({ choiceId: app.id, result });
+        // The chooser's list is frozen: an app that opened, or was already
+        // open, only shows its window after one refresh. A refusal does not.
+        if (result.outcome !== "couldNotOpen") props.onOpened();
+      })
       .catch(() => setNote({ choiceId: app.id, result: { outcome: "couldNotOpen" } }))
       .finally(() => {
         openingRef.current = false;

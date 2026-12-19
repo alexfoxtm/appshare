@@ -1006,6 +1006,40 @@ it("asks for installed apps from the header and opens one by opaque id only", as
   expect(ui.button("Open an app")).toBeNull();
 });
 
+it("refreshes the list once per open, and never for a refusal", async () => {
+  const restarts = { count: 0 };
+  const outcomes: InstalledAppOpenResult[] = [];
+  current = session({
+    restartWindow: () => {
+      restarts.count += 1;
+    },
+  });
+  harness.nativeModule.requestInstalledApps = async () => [{ id: "c1", app: "Safari" }];
+  harness.nativeModule.openInstalledApp = async (opts) => {
+    harness.openAsks.push(opts);
+    return outcomes.shift() ?? { outcome: "couldNotOpen" };
+  };
+  await using ui = await renderStage();
+  await ui.press("Open an app");
+
+  // The opened app's window is not in the frozen list: one refresh asks again.
+  outcomes.push({ outcome: "opened" });
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  expect(restarts.count).toBe(1);
+  expect(ui.text()).toContain("Opened on your Mac.");
+
+  // Already open still means the window may be missing from the list.
+  outcomes.push({ outcome: "alreadyOpen" });
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  expect(restarts.count).toBe(2);
+
+  // A refusal changes nothing on the Mac, so nothing refreshes.
+  outcomes.push({ outcome: "couldNotOpen" });
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  expect(restarts.count).toBe(2);
+  expect(ui.text()).toContain("Couldn’t open Safari.");
+});
+
 it("keeps the Open an app header when the catalog comes back empty", async () => {
   harness.nativeModule.requestInstalledApps = async (opts) => {
     harness.installedAsks.push(opts);

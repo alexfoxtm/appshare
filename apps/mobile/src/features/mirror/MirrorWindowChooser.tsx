@@ -46,11 +46,10 @@ function rowLabel(choice: WindowChoice, title: string): string {
 }
 
 /**
- * A row's fixed 40 pt slot: the Mac's app icon with its window still drawn
- * aspect-fit over it, or the window symbol until one paints. Both share the
- * slot while they decode, so it is never blank. The slot asks once for its
- * own still while it is drawn; a still another row arrives with never touches
- * this one.
+ * A row's fixed 40 pt slot: the app icon with its still drawn aspect-fit
+ * over it, or the window symbol until one paints; both share the slot while
+ * they decode, so it is never blank. It asks once for its own still while
+ * drawn, and another row's still never touches this one.
  */
 function WindowIconSlot(props: {
   readonly artwork: WindowArtworkStore;
@@ -524,6 +523,7 @@ export function MirrorWindowChooser(props: {
           hidden={app !== null}
           fontScale={props.fontScale}
           offerId={installedListable ? props.artworkOfferId : null}
+          onOpened={props.onRestart}
           query={query}
           rowWidth={rowWidth}
         />
