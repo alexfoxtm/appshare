@@ -20,7 +20,7 @@ const scrollHandlers = vi.hoisted(() => ({
     onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
     onContentSizeChange?: (width: number, height: number) => void;
     onScroll?: (event: { nativeEvent: { contentOffset: { x: number; y: number } } }) => void;
-    contentContainerStyle?: { paddingRight?: number };
+    contentContainerStyle?: { paddingLeft?: number; paddingRight?: number };
     style?: { flexGrow?: number; flexShrink?: number };
   },
 }));
@@ -110,7 +110,7 @@ vi.mock("react-native", () => ({
   ScrollView: (props: {
     children?: ReactNode;
     horizontal?: boolean;
-    contentContainerStyle?: { paddingRight?: number };
+    contentContainerStyle?: { paddingLeft?: number; paddingRight?: number };
     style?: { flexGrow?: number; flexShrink?: number };
     onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
     onContentSizeChange?: (width: number, height: number) => void;
@@ -134,10 +134,39 @@ vi.mock("../../components/ui/AppText", () => ({
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/GlassSurface", () => ({
-  GlassSurface: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  GlassSurface: ({
+    children,
+    accessibilityRole,
+    accessibilityLabel,
+    className,
+    fallbackClassName,
+    style,
+  }: {
+    children: ReactNode;
+    accessibilityRole?: string;
+    accessibilityLabel?: string;
+    className?: string;
+    fallbackClassName?: string;
+    style?: React.CSSProperties;
+  }) => (
+    <div
+      role={accessibilityRole}
+      aria-label={accessibilityLabel}
+      data-class={[fallbackClassName, className].filter(Boolean).join(" ")}
+      style={style}
+    >
+      {children}
+    </div>
+  ),
 }));
 
 import { MirrorKeyStrip } from "./MirrorChromeSurface";
+
+// The native menu is a view the platform draws; its JS module is not a web
+// dependency, so tests stand in a passthrough that keeps its trigger.
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: ({ children }: { children?: ReactNode }) => <>{children}</>,
+}));
 
 const RECT = { x: 0, y: 496, width: 712, height: 48 };
 
@@ -356,6 +385,22 @@ test("a narrow row keeps the toggle off the keys, pads the last key and fades th
     const lastKeyRight = content - endOffset - pad;
     expect(lastKeyRight).toBe(viewport - 18);
     expect(lastKeyRight).toBeLessThan(viewport);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("keeps the rail's side clear: leading in book posture, trailing in flat", async () => {
+  const screen = setup();
+  try {
+    // Book: the rail is on the leading edge, so the FIRST key needs the room.
+    await screen.mount({ railClearance: { left: 56, right: 0 } });
+    expect(scrollHandlers.props.contentContainerStyle?.paddingLeft).toBe(56);
+    expect(scrollHandlers.props.contentContainerStyle?.paddingRight).toBe(18);
+    // Flat: the rail is trailing, the row keeps its end pad plus the rail.
+    await screen.mount({ railClearance: { left: 0, right: 84 } });
+    expect(scrollHandlers.props.contentContainerStyle?.paddingLeft).toBe(0);
+    expect(scrollHandlers.props.contentContainerStyle?.paddingRight).toBe(18 + 84);
   } finally {
     await screen.dispose();
   }

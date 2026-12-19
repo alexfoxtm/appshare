@@ -369,7 +369,7 @@ describe("reserved bands and picture slot", () => {
     expect(merged.content.y + merged.content.height).toBe(840 - 20);
   });
 
-  test("Duo key strip stops at the side bar so the bar stays one column", () => {
+  test("Duo key strip spans the keyboard width; the rail floats over its end", () => {
     const window = { width: 1350, height: 900 };
     const safeArea = { top: 32, bottom: 20, left: 0, right: 56 };
     const chrome = deriveMirrorChrome(
@@ -389,8 +389,11 @@ describe("reserved bands and picture slot", () => {
         },
       }),
     );
-    expect(chrome.keysStrip).toEqual({ x: 0, y: 500 - 44, width: 1294, height: 44 });
-    expect(overlap(chrome.keysStrip!, chrome.sideBar!)).toBe(false);
+    // The row is as wide as the keyboard under it; the rail draws over the end,
+    // so the row's content keeps a trailing pad for the rail instead of stopping
+    // short of it and leaving a bare gap.
+    expect(chrome.keysStrip).toEqual({ x: 0, y: 500 - 44, width: 1350, height: 44 });
+    expect(overlap(chrome.keysStrip!, chrome.sideBar!)).toBe(true);
     // The column runs behind the IME; its items stop at the safe floor.
     expect(chrome.sideBar).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
     expect(chrome.sideBarItems).toEqual({ x: 1294, y: 32, width: 56, height: 848 });

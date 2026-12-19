@@ -9,7 +9,7 @@ import { resolvedKeyboardTop } from "./mirrorInsets.ts";
 import { bookControlsSide, type MirrorHinge, type MirrorRect } from "./mirrorLayout.ts";
 import { deriveSharedTopBand } from "../../lib/reserved-regions.ts";
 import { deriveWindowSizeClass } from "../../lib/window-size-class";
-import type { DuoRailRegion } from "../../lib/duoRail.ts";
+import { duoStatusBottom, type DuoRailRegion } from "../../lib/duoRail.ts";
 
 /** The chrome classes the spec resolves from platform + hinge + form. */
 export type MirrorChromeDevice = "galaxy" | "ipad" | "iphone" | "duo";
@@ -487,15 +487,29 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     // never reserved, so the picture runs to the window edge under it. Every other
     // edge keeps its own inset, one side at a time. A frame whose bounds are not
     // this window is stale and is ignored.
-    const stageSafe =
+    const stageMetrics =
       input.metrics !== null &&
       input.metrics !== undefined &&
       Math.abs(input.metrics.width - w) <= 0.5 &&
       Math.abs(input.metrics.height - h) <= 0.5
-        ? input.metrics.safeArea
-        : safe;
+        ? input.metrics
+        : null;
+    const stageSafe = stageMetrics?.safeArea ?? safe;
     const top = clampNonNegative(stageSafe.top);
     const bottom = clampNonNegative(stageSafe.bottom);
+    // The status pill shares the bar's band, so the rail starts under the pill's
+    // own reported frame instead of the bare safe inset it may reach past.
+    const railTop = Math.min(
+      h,
+      duoStatusBottom({
+        width: w,
+        height: h,
+        safeArea: stageSafe,
+        rightBarInsets: stageMetrics?.rightBarInsets,
+        reservedRegions: stageMetrics?.reservedRegions,
+        edge: verticalBarEdge === "left" ? "left" : "right",
+      }),
+    );
     const left = Math.min(w, clampNonNegative(stageSafe.left));
     const right = Math.max(left, w - clampNonNegative(stageSafe.right));
     const bar: MirrorRect =
@@ -515,9 +529,6 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
         else pictureRight = foldLeft;
       }
     }
-    // The key row is a control, not the picture: it still stops at the bar.
-    const contentLeft = Math.max(left, pictureLeft);
-    const contentRight = Math.min(right, pictureRight);
     // A horizontal crease is the laptop posture: the picture keeps to the upper pane. The
     // stage passes that hinge only while the split is on or the crease is bent.
     const hingeTop =
@@ -527,32 +538,29 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
         ? hinge.rect.y - HINGE_CLEARANCE
         : null;
     const keyStripHeight = android ? 48 : 44;
-    const stripWidth = Math.max(0, contentRight - contentLeft);
     let keysStrip: MirrorRect | null = null;
-    let contentBottom = Math.min(
-      resolvedKeyboardTop({
-        windowHeight: h,
-        safeArea: { top: 0, right: 0, bottom, left: 0 },
-        keyboardHeight: keyboard,
-      }),
-      hingeTop ?? Number.POSITIVE_INFINITY,
-    );
+    // The picture keeps the whole free height under the IME and the key row:
+    // both float over it like the rail, so only a laptop hinge shortens it.
+    // Fitting the picture into the keyboard-reduced slot is what squeezed a
+    // 16:9 stream to ~75% width with black side bands.
+    const pictureBottom = Math.min(h - bottom, hingeTop ?? Number.POSITIVE_INFINITY);
+    // The key row spans the keyboard's width. The rail floats over its end, so
+    // the row's content keeps a trailing pad the width of the rail instead of
+    // stopping short of it.
     if (keyboard > 0) {
       const stripY = h - Math.max(keyboard, bottom) - keyStripHeight;
       if (stripY >= top) {
-        keysStrip = { x: contentLeft, y: stripY, width: stripWidth, height: keyStripHeight };
-        contentBottom = Math.min(contentBottom, stripY - CHROME_GAP);
+        keysStrip = { x: 0, y: stripY, width: w, height: keyStripHeight };
       }
     } else if (input.keysOpen === true) {
       const stripY = h - Math.max(bottom, 8) - keyStripHeight;
-      keysStrip = { x: contentLeft, y: stripY, width: stripWidth, height: keyStripHeight };
-      contentBottom = Math.min(contentBottom, stripY - CHROME_GAP);
+      keysStrip = { x: 0, y: stripY, width: w, height: keyStripHeight };
     }
     // One inset on both ends of the free axis (the deeper one) centres the
     // stream, so a Fit picture keeps equal bands. Hung from the top inset it
     // sits high whenever the floor inset is the deeper one (the Duo's home
     // indicator against its status area).
-    const contentTop = Math.min(contentBottom, Math.max(top, bottom));
+    const contentTop = Math.min(pictureBottom, Math.max(top, bottom));
     return {
       device,
       vertical: true,
@@ -567,15 +575,15 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       sideBar: bar,
       sideBarItems: {
         x: bar.x,
-        y: top,
+        y: railTop,
         width: bar.width,
-        height: Math.max(0, h - top - bottom),
+        height: Math.max(0, h - railTop - bottom),
       },
       content: {
         x: pictureLeft,
         y: contentTop,
         width: Math.max(0, pictureRight - pictureLeft),
-        height: Math.max(0, contentBottom - contentTop),
+        height: Math.max(0, pictureBottom - contentTop),
       },
       topBarScoped: false,
       fold: null,
@@ -1205,4 +1213,32 @@ export function matchRequestSize(
     return null;
   }
   return { width: rect.width, height: rect.height };
+}
+
+/** The room the key row keeps clear on each side, in the strip's own points. */
+export type MirrorKeyRowClearance = {
+  readonly left: number;
+  readonly right: number;
+};
+
+/**
+ * The key row's content clearance around the floating rail. The rail's side is
+ * the one it actually draws on - the trailing edge in flat posture, the leading
+ * edge in book - so the first (or last) key can always be scrolled out from
+ * under it. The row itself stays as wide as the keyboard.
+ */
+export function mirrorKeyRowClearance(input: {
+  readonly strip: MirrorRect | null;
+  readonly rail: MirrorRect | null;
+}): MirrorKeyRowClearance {
+  const strip = input.strip;
+  const rail = input.rail;
+  if (strip === null || rail === null || strip.width <= 0 || rail.width <= 0) {
+    return { left: 0, right: 0 };
+  }
+  const stripCenter = strip.x + strip.width / 2;
+  const railCenter = rail.x + rail.width / 2;
+  return railCenter < stripCenter
+    ? { left: Math.max(0, rail.x + rail.width - strip.x), right: 0 }
+    : { left: 0, right: Math.max(0, strip.x + strip.width - rail.x) };
 }

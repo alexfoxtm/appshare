@@ -2,18 +2,14 @@
 // @vitest-environment jsdom
 
 /**
- * Regression pins for the Neon rail and menus (rail spec §3–§5): exact item set and order per
- * device grammar, one menu order on both platforms, grant gating that disables Keyboard and
- * Input but never removes them, outside-tap dismissal claiming the touch once, and the system
- * side bar's geometry.
- * Behaviour pins only; a red pin is a spec change needing sign-off or a real regression.
+ * Regression pins for the Neon rail (spec §3–§5): the exact item set and order per
+ * device grammar, grant gating that disables but never removes, and the bar's
+ * geometry. A red pin is a spec change needing sign-off or a real regression.
  */
 
-import { act, type ComponentProps, type ReactNode } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vite-plus/test";
-
-import type { HostSettings, MirrorAudio } from "../../../modules/appshare-mirror/src/index.ts";
 
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
 
@@ -146,17 +142,32 @@ vi.mock("../../components/ui/GlassSurface", () => ({
     children,
     style,
     className,
+    fallbackClassName,
+    accessibilityRole,
+    accessibilityLabel,
     testID,
   }: {
     children?: ReactNode;
     style?: unknown;
     className?: string;
+    fallbackClassName?: string;
+    accessibilityRole?: string;
+    accessibilityLabel?: string;
     testID?: string;
   }) => (
-    <div data-testid={testID} data-class={className} data-style={JSON.stringify(style ?? null)}>
+    <div
+      role={accessibilityRole}
+      aria-label={accessibilityLabel}
+      data-testid={testID}
+      data-class={[fallbackClassName, className].filter(Boolean).join(" ")}
+      data-style={JSON.stringify(style ?? null)}
+    >
       {children}
     </div>
   ),
+}));
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: ({ children }: { children?: ReactNode }) => <>{children}</>,
 }));
 vi.mock("../../components/ui/RowPressable", () => ({
   RowPressable: ({
@@ -204,6 +215,26 @@ vi.mock("../../components/ui/Toolbar", () => ({
       Spacer: (props: { readonly flexible?: boolean }) => (
         <span data-spacer={props.flexible ? "flexible" : "fixed"} />
       ),
+      Menu: Object.assign(
+        (props: {
+          readonly accessibilityLabel?: string;
+          readonly title?: string;
+          readonly children?: ReactNode;
+        }) => (
+          <>
+            <button aria-label={props.accessibilityLabel ?? props.title} />
+            {props.children}
+          </>
+        ),
+        {
+          Action: (props: { readonly children?: ReactNode; readonly onPress?: () => void }) => (
+            <button onClick={props.onPress}>{props.children}</button>
+          ),
+        },
+      ),
+      MenuAction: (props: { readonly children?: ReactNode; readonly onPress?: () => void }) => (
+        <button onClick={props.onPress}>{props.children}</button>
+      ),
     },
   ),
 }));
@@ -211,8 +242,6 @@ vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => nul
 
 import { MirrorDismissLayer, MirrorKeyStrip, MirrorTopBar } from "./MirrorChromeSurface";
 import { MirrorSystemBar } from "./MirrorSystemBar";
-import { MirrorOverflowMenu } from "./MirrorOverflowMenu";
-import { MirrorOverflowMenu as MirrorOverflowMenuIos } from "./MirrorOverflowMenu.ios";
 import { deriveMirrorChrome } from "./mirrorChrome.ts";
 
 const noop = () => {};
@@ -250,8 +279,8 @@ const railActions = {
   onOpenDisplay: noop,
   onDisconnect: noop,
   onHelp: noop,
-  onOverflow: noop,
   helpVisible: true,
+  menu: [{ key: "reset", label: "Reset zoom", onPress: noop }],
 };
 
 const fullKeyboard = { checked: false, disabled: false, onToggle: noop };
@@ -269,7 +298,7 @@ test("the rail keeps its exact item set and order per device grammar", async () 
         <MirrorSystemBar {...railActions} shown keyboard={fullKeyboard} inputMode={fullInputMode} />
       ),
       // Disconnect leads at the top, the session actions follow, then Keyboard
-      // and More close the rail at the foot (#399's one shared order).
+      // and More close the rail at the foot.
       expected: [
         "Disconnect",
         "Open display options",
@@ -323,7 +352,7 @@ test("the Match offer joins the system bar only when the stage offers it", async
   );
   try {
     // Right after Display: the offer shares that display, it is not a mode.
-    // Keyboard and More stay at the foot (#399's one shared order).
+    // Keyboard and More stay at the foot.
     expect(withMatch.labels()).toEqual([
       "Disconnect",
       "Open display options",
@@ -365,327 +394,12 @@ test("the system side bar is one trailing group with no spacer items", async () 
   }
 });
 
-/** The Mac's kind 16 settings, as the Quality row summarizes them. */
-const settings: HostSettings = {
-  supported: true,
-  bitrate: 15_000_000,
-  maxFPS: 60,
-  captureScale: 2,
-  stream: { width: 1512, height: 982, fps: 60, mbps: 15 },
-  away: null,
-  pinnedBitrate: null,
-  pinnedMaxFPS: null,
-  pinnedCaptureScale: null,
-  pendingBitrate: null,
-  pendingMaxFPS: null,
-  pendingCaptureScale: null,
-  presets: [4_000_000, 15_000_000, 25_000_000],
-  maxFPSChoices: [30, 60],
-  captureScaleChoices: [1, 2],
-};
-
-/** One choice row's props, shared by the base fixture and the conditional rows. */
-const scalingRow = {
-  mode: "fit" as const,
-  scale: 1,
-  fitLabel: "Fit screen",
-  fillDisabled: false,
-  enabled: true,
-  onSelect: noop,
-};
-
-const qualityRow = { settings, busy: false, disabled: false, note: null, onChange: noop };
-
-/** The Mac's audio readback: two independent feature states, one revision. */
-function audioRow(sound: MirrorAudio["sound"], mic: MirrorAudio["mic"]): MirrorAudio {
-  return { revision: "audio-1", sound, mic };
-}
-
-/**
- * Every conditional root row the stage can pass in one valid screen-share
- * state: Window (a window is offered), Gather, the dedicated Resolution
- * control, both audio features and Reset zoom.
- */
-const everyRow = {
-  onOpenWindow: noop,
-  gatherOnMatch: { value: true, onChange: noop },
-  resolution: { value: 1920 as const, onChange: noop },
-  audio: { state: audioRow("on", "off"), onChange: noop },
-  scaling: { ...scalingRow, onReset: noop },
-};
-
-type MenuProps = ComponentProps<typeof MirrorOverflowMenu>;
-
-function menuProps(extra: Partial<MenuProps> = {}): MenuProps {
-  return {
-    rect: { x: 98, y: 120, width: 280, height: 440 },
-    page: "root",
-    onPage: noop,
-    onClose: noop,
-    onEscape: noop,
-    input: { mode: "touchpad", enabled: true, onChange: noop },
-    scaling: scalingRow,
-    quality: qualityRow,
-    frameRate: { value: 60, disabled: false, onChange: noop },
-    keys: { open: false, available: true, onToggle: noop },
-    spaces: { value: "2 / 4", row: <span>Space rows</span> },
-    split: { value: true, onChange: noop },
-    help: noop,
-    ...extra,
-  };
-}
-
-/** Root rows in draw order: menu rows plus the inline choice groups. */
-function menuOrder(container: HTMLElement): string[] {
-  return [
-    ...container.querySelectorAll('[role="menuitem"],[role="radiogroup"],[role="switch"]'),
-  ].map((element) => element.getAttribute("aria-label")!);
-}
-
-function picked(container: HTMLElement, title: string): string[] {
-  const group = container.querySelector(`[role="radiogroup"][aria-label="${title}"]`);
-  if (group === null) return [];
-  return [...group.querySelectorAll('button[role="radio"]')]
-    .filter((segment) => segment.getAttribute("aria-checked") === "true")
-    .map((segment) => segment.getAttribute("aria-label")!);
-}
-
-function rowValue(container: HTMLElement, label: string): string | null {
-  return (
-    container
-      .querySelector(`button[role="menuitem"][aria-label="${label}"]`)
-      ?.getAttribute("aria-valuetext") ?? null
-  );
-}
-
-function expectDeduped(container: HTMLElement, variant: string, expected: readonly string[]): void {
-  expect(new Set(expected).size, `${variant} fixture repeats a row`).toBe(expected.length);
-  // Display belongs to the rail: More never offers a second way in.
-  expect(expected, `${variant} display`).not.toContain("Display");
-  // Input and Frame rate are each one control: a choice group, never a row too.
-  for (const title of ["Input", "Frame rate"]) {
-    expect(
-      container.querySelectorAll(`[aria-label="${title}"]`).length,
-      `${variant} ${title} drawn twice`,
-    ).toBeLessThanOrEqual(1);
-  }
-}
-
-test("the overflow menu keeps its rows, order and current values per platform", async () => {
-  const baseOrder = [
-    "Spaces",
-    "Keys",
-    "Gestures & help",
-    "Input",
-    "Scaling",
-    "Split at fold",
-    "Quality",
-    "Frame rate",
-  ];
-  // Each scenario is a state the stage can really pass: screen-only rows
-  // (Resolution) need a screen share, Gather needs an offered screen, Reset
-  // needs a zoomed picture, and a window share hides the device frame rate
-  // when the Mac owns it.
-  const scenarios = [
-    {
-      name: "base",
-      props: menuProps(),
-      expected: baseOrder,
-      values: {
-        Quality: "Balanced · 15 Mbps",
-        Keys: "Off",
-        Spaces: "2 / 4",
-        "Split at fold": "On",
-      },
-      picks: { Scaling: ["Fit screen"], Input: ["Trackpad"], "Frame rate": ["60 fps"] },
-    },
-    {
-      name: "every conditional row",
-      props: menuProps(everyRow),
-      expected: [
-        "Window",
-        "Spaces",
-        "Keys",
-        "Gestures & help",
-        "Input",
-        "Mac audio",
-        "Use phone mic on the Mac",
-        "Gather windows on Match",
-        "Scaling",
-        "Reset zoom",
-        "Split at fold",
-        "Quality",
-        "Frame rate",
-        "Resolution",
-      ],
-      values: {
-        "Mac audio": "On",
-        "Use phone mic on the Mac": "Off",
-      },
-      picks: { Resolution: ["1080p"], "Frame rate": ["60 fps"] },
-    },
-    {
-      name: "window share: the rail owns Input and the Mac owns Frame rate",
-      props: menuProps({
-        onOpenWindow: noop,
-        input: undefined,
-        frameRate: { value: "auto", disabled: true, onChange: noop },
-        quality: { ...qualityRow, fields: true, changeField: noop },
-      }),
-      expected: [
-        "Window",
-        "Spaces",
-        "Keys",
-        "Gestures & help",
-        "Scaling",
-        "Split at fold",
-        "Quality",
-      ],
-      values: { Quality: "Balanced · 15 Mbps" },
-      picks: { Scaling: ["Fit screen"] },
-    },
-    {
-      name: "audio pending and unavailable",
-      props: menuProps({ audio: { state: audioRow("pending", "unavailable"), onChange: noop } }),
-      expected: [
-        "Spaces",
-        "Keys",
-        "Gestures & help",
-        "Input",
-        "Mac audio",
-        "Scaling",
-        "Split at fold",
-        "Quality",
-        "Frame rate",
-      ],
-      values: { "Mac audio": "Cancel request" },
-      picks: {},
-    },
-    {
-      name: "no optional rows",
-      props: menuProps({
-        quality: null,
-        frameRate: null,
-        input: undefined,
-        keys: null,
-        spaces: null,
-        split: null,
-        help: null,
-      }),
-      expected: ["Scaling"],
-      values: {},
-      picks: {},
-    },
-  ];
-  const variants = [
-    {
-      name: "android",
-      node: (props: MenuProps) => <MirrorOverflowMenu {...props} />,
-    },
-    {
-      name: "ios",
-      node: (props: MenuProps) => <MirrorOverflowMenuIos {...props} />,
-    },
-  ];
-  for (const scenario of scenarios) {
-    for (const variant of variants) {
-      const view = await render(variant.node(scenario.props));
-      try {
-        const where = `${variant.name} ${scenario.name}`;
-        expect(menuOrder(view.container), `${where} order`).toEqual(scenario.expected);
-        expectDeduped(view.container, where, scenario.expected);
-        for (const [label, value] of Object.entries(scenario.values))
-          expect(rowValue(view.container, label), `${where} ${label}`).toBe(value);
-        for (const [title, choice] of Object.entries(scenario.picks))
-          expect(picked(view.container, title), `${where} ${title}`).toEqual(choice);
-      } finally {
-        await view.dispose();
-      }
-    }
-  }
-});
-
-test("Quality separates Mac settings from device screen preferences", async () => {
-  const page = (extra: Record<string, unknown>) =>
-    menuProps({
-      page: "quality" as const,
-      quality: {
-        settings,
-        busy: false,
-        disabled: false,
-        note: null,
-        onChange: noop,
-        fields: true,
-        changeField: noop,
-      },
-      ...extra,
-    });
-
-  const screen = await render(
-    <MirrorOverflowMenu {...page({ resolution: { value: 1920, onChange: noop } })} />,
-  );
-  try {
-    expect(screen.container.textContent).toContain("Mac frame rate (all devices)");
-    expect(screen.container.textContent).toContain("Mac capture scale (all devices)");
-    expect(screen.container.querySelector('[role="radiogroup"]')).toBeNull();
-    expect(screen.container.textContent).not.toContain("Resolution");
-  } finally {
-    await screen.dispose();
-  }
-
-  // A window share disables the device cap and keeps both Mac fields.
-  const windowShare = await render(
-    <MirrorOverflowMenu
-      {...page({ frameRate: { value: "auto", disabled: true, onChange: noop } })}
-    />,
-  );
-  try {
-    expect(windowShare.container.textContent).toContain("Frame rate");
-    expect(windowShare.container.textContent).toContain("Resolution");
-  } finally {
-    await windowShare.dispose();
-  }
-
-  // Without a root Frame rate row, the page's field is the only control.
-  const fieldOnly = await render(<MirrorOverflowMenu {...page({ frameRate: null })} />);
-  try {
-    expect(fieldOnly.container.textContent).toContain("Frame rate");
-  } finally {
-    await fieldOnly.dispose();
-  }
-});
-
-test("before sharing, the root keeps the only Frame rate control", async () => {
-  const view = await render(
-    <MirrorOverflowMenu
-      {...menuProps({
-        page: "quality" as const,
-        quality: {
-          settings,
-          busy: false,
-          disabled: false,
-          note: null,
-          onChange: noop,
-          fields: true,
-          changeField: noop,
-        },
-      })}
-    />,
-  );
-  try {
-    expect(view.container.textContent).not.toContain("Frame rate");
-  } finally {
-    await view.dispose();
-  }
-});
-
-test("without a grant Keyboard and Input disable but stay and Keys is absent; a grant enables them", async () => {
+test("without a grant Keyboard and Input disable but stay; a grant enables them", async () => {
   const onKeyboard = vi.fn();
   const onInput = vi.fn();
-  const onKeys = vi.fn();
   const onKey = vi.fn();
 
-  // Without a grant: every input surface is drawn, disabled, and refuses.
+  // Without a grant: every rail control is drawn, disabled, and refuses.
   const locked = await render(
     <>
       <MirrorSystemBar
@@ -694,35 +408,14 @@ test("without a grant Keyboard and Input disable but stay and Keys is absent; a 
         keyboard={{ checked: false, disabled: true, onToggle: onKeyboard }}
         inputMode={{ mode: "directTouch", disabled: true, onSelect: onInput }}
       />
-      <MirrorOverflowMenu
-        {...menuProps({
-          input: { mode: "directTouch", enabled: false, onChange: onInput },
-          keys: { open: false, available: false, onToggle: onKeys },
-        })}
-      />
       <MirrorKeyStrip rect={{ x: 0, y: 748, width: 390, height: 48 }} disabled onPress={onKey} />
     </>,
   );
   try {
-    // Present but disabled on the bar…
     const keyboard = locked.button("Show keyboard")!;
     expect(keyboard.disabled).toBe(true);
     const railToggle = locked.button("Switch to Trackpad")!;
     expect(railToggle.disabled).toBe(true);
-    // …present but disabled in the menu…
-    const segments = [
-      ...locked.container.querySelectorAll(
-        '[role="radiogroup"][aria-label="Input"] button[role="radio"]',
-      ),
-    ] as HTMLButtonElement[];
-    expect(segments.length).toBeGreaterThan(0);
-    for (const segment of segments) expect(segment.disabled).toBe(true);
-    // …and Keys is absent: no key control means no dead row to press.
-    const keysRow = locked.container.querySelector(
-      'button[role="menuitem"][aria-label="Keys"]',
-    ) as HTMLButtonElement | null;
-    expect(keysRow).toBeNull();
-    // …and the key strip draws its keys disabled instead of hiding them.
     const stripKeys = [
       ...locked.container.querySelectorAll('[aria-label="Key row"] button'),
     ] as HTMLButtonElement[];
@@ -734,7 +427,6 @@ test("without a grant Keyboard and Input disable but stay and Keys is absent; a 
     });
     expect(onKeyboard).not.toHaveBeenCalled();
     expect(onInput).not.toHaveBeenCalled();
-    expect(onKeys).not.toHaveBeenCalled();
     expect(onKey).not.toHaveBeenCalled();
   } finally {
     await locked.dispose();
@@ -749,12 +441,6 @@ test("without a grant Keyboard and Input disable but stay and Keys is absent; a 
         keyboard={{ checked: false, disabled: false, onToggle: onKeyboard }}
         inputMode={{ mode: "directTouch", disabled: false, onSelect: onInput }}
       />
-      <MirrorOverflowMenu
-        {...menuProps({
-          input: { mode: "directTouch", enabled: true, onChange: onInput },
-          keys: { open: false, available: true, onToggle: onKeys },
-        })}
-      />
       <MirrorKeyStrip
         rect={{ x: 0, y: 748, width: 390, height: 48 }}
         disabled={false}
@@ -765,27 +451,11 @@ test("without a grant Keyboard and Input disable but stay and Keys is absent; a 
   try {
     expect(granted.button("Show keyboard")!.disabled).toBe(false);
     expect(granted.button("Switch to Trackpad")!.disabled).toBe(false);
-    const keysRow = granted.container.querySelector(
-      'button[role="menuitem"][aria-label="Keys"]',
-    ) as HTMLButtonElement | null;
-    expect(keysRow).not.toBeNull();
-    expect(keysRow!.disabled).toBe(false);
-    const segments = [
-      ...granted.container.querySelectorAll(
-        '[role="radiogroup"][aria-label="Input"] button[role="radio"]',
-      ),
-    ] as HTMLButtonElement[];
-    expect(segments.length).toBeGreaterThan(0);
-    for (const segment of segments) expect(segment.disabled).toBe(false);
     await act(async () => {
       granted.button("Show keyboard")!.click();
-      keysRow!.click();
+      granted.button("Switch to Trackpad")!.click();
     });
     expect(onKeyboard).toHaveBeenCalledTimes(1);
-    expect(onKeys).toHaveBeenCalledTimes(1);
-    await act(async () =>
-      segments.find((s) => s.getAttribute("aria-label") === "Trackpad")!.click(),
-    );
     expect(onInput).toHaveBeenCalledWith("touchpad");
   } finally {
     await granted.dispose();
@@ -887,8 +557,16 @@ test("the system side bar floats and the picture keeps off the fold", () => {
       expect(chrome.content.x, entry.posture).toBe(12);
       expect(right, entry.posture).toBe(width);
     }
+    // The IME floats over the picture like the bar does: the picture keeps the
+    // free height and only the key row docks above the IME.
     expect(chrome.content.y + chrome.content.height, entry.posture).toBeLessThanOrEqual(
-      height - Math.max(20, entry.ime),
+      height - 20,
     );
+    if (entry.ime > 0) {
+      expect(chrome.keysStrip, entry.posture).not.toBeNull();
+      expect(chrome.keysStrip!.y + chrome.keysStrip!.height, entry.posture).toBeLessThanOrEqual(
+        height - entry.ime,
+      );
+    }
   }
 });

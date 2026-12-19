@@ -16,6 +16,8 @@ vi.mock("./Toolbar", () => {
     readonly tintColor?: string;
     readonly variant?: string;
     readonly visibilityPriority?: string;
+    readonly separateBackground?: boolean;
+    readonly children?: ReactNode;
   }) => (
     <button
       aria-label={props.accessibilityLabel}
@@ -23,20 +25,27 @@ vi.mock("./Toolbar", () => {
       data-variant={props.variant}
       data-tint={props.tintColor}
       data-priority={props.visibilityPriority}
+      data-separate={String(props.separateBackground)}
       disabled={props.disabled}
       onClick={props.onPress}
-    />
+    >
+      {props.children}
+    </button>
   );
   const Menu = (props: {
     readonly accessibilityLabel?: string;
     readonly title?: string;
     readonly icon?: unknown;
+    readonly inline?: boolean;
+    readonly separateBackground?: boolean;
     readonly children?: ReactNode;
   }) => (
     <div
-      data-menu={props.accessibilityLabel}
+      data-menu={props.accessibilityLabel ?? props.title}
       data-title={props.title}
       data-icon={String(props.icon)}
+      data-inline={String(props.inline)}
+      data-separate={String(props.separateBackground)}
     >
       {props.children}
     </div>
@@ -45,9 +54,17 @@ vi.mock("./Toolbar", () => {
     readonly children?: ReactNode;
     readonly icon?: unknown;
     readonly disabled?: boolean;
+    readonly isOn?: boolean;
+    readonly destructive?: boolean;
     readonly onPress?: () => void;
   }) => (
-    <button data-menu-action={String(props.icon)} disabled={props.disabled} onClick={props.onPress}>
+    <button
+      data-menu-action={String(props.icon)}
+      data-state={props.isOn === undefined ? undefined : String(props.isOn)}
+      data-destructive={props.destructive === true ? "true" : undefined}
+      disabled={props.disabled}
+      onClick={props.onPress}
+    >
       {props.children}
     </button>
   );
@@ -161,6 +178,24 @@ test("a menu slot draws a system menu with its rows, and keeps its place in the 
               disabled: true,
               onPress: () => chosen.push("larger"),
             },
+            {
+              key: "theme",
+              label: "Theme",
+              actions: [
+                {
+                  key: "theme:dark",
+                  label: "Dark",
+                  checked: true,
+                  onPress: () => chosen.push("dark"),
+                },
+                {
+                  key: "theme:light",
+                  label: "Light",
+                  checked: false,
+                  onPress: () => chosen.push("light"),
+                },
+              ],
+            },
           ],
         },
       ]}
@@ -172,16 +207,28 @@ test("a menu slot draws a system menu with its rows, and keeps its place in the 
     const menu = toolbar.querySelector<HTMLElement>("[data-menu]")!;
     expect(menu.getAttribute("data-menu")).toBe("Terminal options");
     expect(menu.getAttribute("data-title")).toBe("Text size");
+    // Every rail control is its own native glass target, never one merged
+    // capsule; the system still owns the material.
+    for (const target of [...toolbar.children] as HTMLElement[]) {
+      expect(target.getAttribute("data-separate")).toBe("true");
+    }
     // The menu sits between close and keyboard, like any other action.
     const slots = [...toolbar.children].map(
       (child) => child.getAttribute("aria-label") ?? child.getAttribute("data-menu"),
     );
     expect(slots).toEqual(["Back", "Terminal options", "Keyboard"]);
     const rows = [...menu.querySelectorAll("button")];
-    expect(rows.map((row) => row.textContent)).toEqual(["Smaller text", "Larger text"]);
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "Smaller text",
+      "Larger text",
+      "Dark",
+      "Light",
+    ]);
     expect(rows[1]!.disabled).toBe(true);
+    expect(rows.map((row) => row.dataset.state)).toEqual([undefined, undefined, "true", "false"]);
     act(() => rows[0]!.click());
-    expect(chosen).toEqual(["smaller"]);
+    act(() => rows[3]!.click());
+    expect(chosen).toEqual(["smaller", "light"]);
   } finally {
     await view.dispose();
   }

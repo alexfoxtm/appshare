@@ -7,17 +7,14 @@
 import { describe, expect, test } from "vite-plus/test";
 
 import {
-  deriveAnchorPane,
   deriveInactivePanelPadding,
   deriveInactivePanelSlot,
   deriveMirrorLayout,
-  deriveMirrorMenuRect,
   derivePopoverSlot,
   deriveRailPickerBounds,
   floatingCapsuleBottom,
   galaxyPictureSpansWindow,
   isDeckPanelReachable,
-  MIRROR_MENU_MIN_HEIGHT,
   splitAtFoldRenders,
   type MirrorLayoutInput,
   type MirrorRect,
@@ -1097,86 +1094,6 @@ describe("inactive panel padding", () => {
     });
     expect(padding.top).toBe(318);
     expect(padding.bottom).toBe(0);
-  });
-});
-
-describe("anchored menu beside the Duo rail", () => {
-  test("uses the full height beside a low More button on the unfolded Duo", () => {
-    const menu = deriveMirrorMenuRect({
-      safeArea: { top: 0, bottom: 34, left: 0, right: 84 },
-      anchor: { x: 881, y: 422, width: 44, height: 44 },
-      railX: 867,
-      bottom: 635,
-    });
-    expect(menu.rect).toEqual({ x: 579, y: 195, width: 280, height: 440 });
-  });
-
-  test("keeps the whole card inward of the rail in the free area above the IME", () => {
-    // Compact Duo landscape: the key strip ends the free area at y 148.
-    const menu = deriveMirrorMenuRect({
-      safeArea: { top: 0, bottom: 21, left: 0, right: 59 },
-      anchor: { x: 735, y: 95, width: 44, height: 44 },
-      railX: 729,
-      bottom: 148,
-    });
-    expect(menu.cramped).toBe(false);
-    // Ends one 8 pt gap before the rail, never over it.
-    expect(menu.rect.x + menu.rect.width).toBe(729 - 8);
-    expect(menu.rect.y).toBeGreaterThanOrEqual(8);
-    expect(menu.rect.y + menu.rect.height).toBeLessThanOrEqual(148);
-    expect(menu.rect.height).toBeGreaterThanOrEqual(MIRROR_MENU_MIN_HEIGHT);
-  });
-
-  test("asks for the IME instead of a sliver, and never enters the key strip", () => {
-    // The sideways cover with a 306 pt IME: the old anchor math left 23 pt.
-    const tight = deriveMirrorMenuRect({
-      safeArea: { top: 0, bottom: 34, left: 84, right: 0 },
-      anchor: { x: 628, y: 55, width: 44, height: 44 },
-      railX: 622,
-      bottom: 108,
-    });
-    expect(tight.cramped).toBe(true);
-    // The contiguous free area, not the 23 pt anchor sliver.
-    expect(tight.rect.height).toBe(100);
-    expect(tight.rect.y + tight.rect.height).toBeLessThanOrEqual(108);
-
-    // A roomy side must still be clamped to the side actually used.
-    const below = deriveMirrorMenuRect({
-      safeArea: { top: 0, bottom: 34, left: 0, right: 84 },
-      anchor: { x: 817, y: 237, width: 44, height: 44 },
-      railX: 811,
-      bottom: 469,
-    });
-    expect(below.rect.y + below.rect.height).toBeLessThanOrEqual(469);
-  });
-});
-
-describe("menu anchor pane", () => {
-  test("keeps More on the upper pane of a tabletop fold", () => {
-    const hinge = {
-      orientation: "horizontal" as const,
-      bent: true,
-      rect: { x: 0, y: 420, width: 712, height: 8 },
-    };
-    const anchor = { x: 652, y: 28, width: 44, height: 52 };
-    const pane = deriveAnchorPane({
-      window: { width: 712, height: 844 },
-      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
-      anchor,
-      hinge,
-    });
-    expect(pane.y).toBe(24);
-    expect(pane.y + pane.height).toBe(412);
-    const menu = deriveMirrorMenuRect({
-      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
-      anchor,
-      railX: 712,
-      bottom: 828,
-      bounds: pane,
-    });
-    expect(menu.rect.y).toBeGreaterThanOrEqual(24);
-    expect(menu.rect.y + menu.rect.height).toBeLessThanOrEqual(412);
-    expect(menu.rect.height).toBeLessThanOrEqual(324);
   });
 });
 

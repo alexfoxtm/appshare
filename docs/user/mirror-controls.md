@@ -18,7 +18,7 @@ One row across the top: the **display name** (opens the window chooser), **Disco
 
 ## Overflow menu (⋯)
 
-One anchored panel, never a centered dialog. Every row shows its current value; direct toggles and radio rows carry a checkmark, and rows with more options carry a chevron into a submenu that replaces the panel — the **Back** header steps out one level.
+One native menu anchored to the **⋯** button, never a centered dialog. Every row shows its current value; toggles and choices carry a checkmark, and rows with more options open a nested submenu.
 
 - **Window** — switch which shared window or display you're watching.
 - **Spaces** — jump to another Space on the Mac.
