@@ -36,6 +36,9 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { ListRowLayout } from "../../components/ui/ListRowLayout";
+import { ListSection } from "../../components/ui/ListSection";
+import { RowPressable } from "../../components/ui/RowPressable";
 import {
   home,
   readLocalNetworkAccess,
@@ -50,6 +53,14 @@ import { confirmForgetSavedMac, forgetSavedMacResultText } from "./forgetSavedMa
 import { rePairRequiredMessage } from "./pairing";
 import { QuickActionGlyph } from "./QuickActionGlyph";
 import { SavedMacActionsMenu, type SavedMacMenuAction } from "./SavedMacActionsMenu";
+import {
+  SAVED_MAC_ACTION_GROUPS,
+  savedMacActionInput,
+  savedMacActions,
+  type SavedMacAction,
+  type SavedMacActionId,
+  type SavedMacActionInput,
+} from "./savedMacActions";
 import { SetupChecklistSection } from "./SetupChecklistSection";
 import {
   beginView,
@@ -446,6 +457,23 @@ function SavedMacRow(props: {
 
   const saved = props.row.state === "saved";
   const busy = useMacBusy(props.row.macId);
+  const actionList = savedMacActions(
+    savedMacActionInput({
+      tab: props.tab,
+      busy,
+      viewable: props.viewable,
+      canSendFiles: props.canSendFiles,
+      hasFavoriteToggle: props.onToggleFavorite !== undefined,
+      favorite: props.favorite,
+      state: props.row.state,
+      source: props.row.source,
+    }),
+  );
+  const openAction = actionList.find((action) => action.id === "open");
+  const terminalAction = actionList.find((action) => action.id === "terminal");
+  const sendFilesAction = actionList.find((action) => action.id === "send-files");
+  const favoriteAction = actionList.find((action) => action.id === "favorite");
+  const forgetAction = actionList.find((action) => action.id === "forget");
   const onlineNow = isOnlineNow(props.row, props.onlinePeers);
   const status = saved
     ? busy
@@ -460,14 +488,10 @@ function SavedMacRow(props: {
     props.row.source === "network" ? gt`Manage this Mac in AppShare Network.` : null;
   const unavailableNotice =
     saved && props.viewable === false ? gt`Viewing is unavailable in this build.` : null;
-  const rowEnabled = props.canView || props.anyOpen;
-  const primaryAction = busy
-    ? gt`In use`
-    : props.tab === "windows"
-      ? gt`Choose a window`
-      : gt`Start screen mirror`;
+  const rowEnabled = openAction !== undefined || props.anyOpen;
+  const primaryAction = openAction ? openAction.label : gt`Start screen mirror`;
   const accessibleName = [
-    props.canView ? primaryAction + " · " + spokenLabel : spokenLabel,
+    openAction ? primaryAction + " · " + spokenLabel : spokenLabel,
     networkNotice,
     unavailableNotice,
   ]
@@ -475,10 +499,8 @@ function SavedMacRow(props: {
     .join(" ");
 
   const accessibilityActions: PressableProps["accessibilityActions"] = [
-    ...(props.canSendFiles && props.canView
-      ? [{ name: "send-files", label: gt`Send files…` }]
-      : []),
-    ...(props.canRemove ? [{ name: "delete", label: gt`Forget` }] : []),
+    ...(sendFilesAction ? [{ name: "send-files", label: sendFilesAction.label }] : []),
+    ...(forgetAction ? [{ name: "delete", label: forgetAction.label }] : []),
     ...(props.showActions ? [{ name: "more", label: gt`More actions` }] : []),
   ];
   const pressableProps: PressableProps = {
@@ -486,15 +508,15 @@ function SavedMacRow(props: {
     accessible: true,
     accessibilityLabel: accessibleName,
     accessibilityValue: { text: status },
-    accessibilityRole: props.canView ? "button" : "text",
+    accessibilityRole: openAction ? "button" : "text",
     accessibilityState: {
       busy,
-      disabled: !rowEnabled && !props.canRemove && !props.showActions,
+      disabled: !rowEnabled && forgetAction === undefined && !props.showActions,
     },
     onAccessibilityAction: (event) => {
-      if (props.canSendFiles && props.canView && event.nativeEvent.actionName === "send-files")
+      if (sendFilesAction && event.nativeEvent.actionName === "send-files")
         props.onSendFiles(props.row);
-      else if (props.canRemove && event.nativeEvent.actionName === "delete") props.onForget(true);
+      else if (forgetAction && event.nativeEvent.actionName === "delete") props.onForget(true);
       else if (props.showActions && event.nativeEvent.actionName === "more") props.onShowActions();
     },
     onLongPress: props.showActions ? props.onShowActions : undefined,
@@ -502,9 +524,8 @@ function SavedMacRow(props: {
     onPress: rowEnabled ? rowPress.onPress : undefined,
   };
 
-  // Terminal needs a real transport as well as a viewable Mac; the star is a
-  // display preference and stays available on its own.
-  const canTerminal = props.canView && props.row.source !== "legacy";
+  // The star is a display preference and stays available on its own, even
+  // when neither launch action is.
   const favoriteTint =
     props.variant === "grid"
       ? props.favorite
@@ -515,7 +536,7 @@ function SavedMacRow(props: {
         : props.palette.muted;
   const actionTint = props.variant === "grid" ? "#ffffff" : props.palette.muted;
 
-  const displayButton = props.canView ? (
+  const displayButton = openAction ? (
     <SavedMacActionButton
       variant={props.variant}
       token={actionToken(props.tab === "windows" ? "display-screen" : "display-window")}
@@ -534,11 +555,11 @@ function SavedMacRow(props: {
     />
   ) : null;
 
-  const terminalButton = canTerminal ? (
+  const terminalButton = terminalAction ? (
     <SavedMacActionButton
       variant={props.variant}
       token={actionToken("terminal")}
-      label={gt`Open Terminal`}
+      label={terminalAction.label}
       spokenLabel={spokenLabel}
       name={{ ios: "terminal", android: "terminal" }}
       tint={actionTint}
@@ -546,23 +567,22 @@ function SavedMacRow(props: {
     />
   ) : null;
 
-  const favoriteButton =
-    saved && props.onToggleFavorite ? (
-      <SavedMacActionButton
-        variant={props.variant}
-        token={actionToken(props.favorite ? "unfavorite" : "favorite")}
-        label={props.favorite ? gt`Remove from Favorites` : gt`Add to Favorites`}
-        spokenLabel={spokenLabel}
-        name={
-          props.favorite
-            ? { ios: "star.fill", android: "star" }
-            : { ios: "star", android: "star_border" }
-        }
-        tint={favoriteTint}
-        selected={props.favorite}
-        onPress={pressFavorite}
-      />
-    ) : null;
+  const favoriteButton = favoriteAction ? (
+    <SavedMacActionButton
+      variant={props.variant}
+      token={actionToken(props.favorite ? "unfavorite" : "favorite")}
+      label={favoriteAction.label}
+      spokenLabel={spokenLabel}
+      name={
+        props.favorite
+          ? { ios: "star.fill", android: "star" }
+          : { ios: "star", android: "star_border" }
+      }
+      tint={favoriteTint}
+      selected={props.favorite}
+      onPress={pressFavorite}
+    />
+  ) : null;
 
   const actionCount = (displayButton ? 1 : 0) + (terminalButton ? 1 : 0) + (favoriteButton ? 1 : 0);
   const actionGroup =
@@ -934,27 +954,20 @@ function SavedMacsFilteredEmpty(props: {
 }
 
 /**
- * The split's detail column: the selected Mac, then every way into it. The
- * screen and the windows are both offered so the column answers either press.
+ * The split's detail column: the selected Mac, then the same action list every
+ * other surface offers, in the same order and grouping. It draws no artwork
+ * and no section header of its own: the row already shows both, and each action
+ * names itself.
  */
 function SavedMacDetail(props: {
   readonly row: Row;
   readonly label: string;
   readonly ordinal: string | null;
-  readonly tab: SavedMacsTab;
-  readonly favorite: boolean;
   readonly onlinePeers: ReadonlySet<string> | null;
-  readonly canView: boolean;
-  readonly canRemove: boolean;
-  readonly canSendFiles: boolean;
   readonly viewable: boolean | null;
   readonly palette: SavedMacsPalette;
-  readonly onViewScreen: () => void;
-  readonly onViewWindow: () => void;
-  readonly onOpenTerminal: () => void;
-  readonly onSendFiles: () => void;
-  readonly onToggleFavorite?: () => void;
-  readonly onForget: () => void;
+  readonly actions: readonly SavedMacAction[];
+  readonly onAction: (id: SavedMacActionId) => void;
 }) {
   const gt = useGT();
   const saved = props.row.state === "saved";
@@ -969,21 +982,8 @@ function SavedMacDetail(props: {
     props.row.source === "network" ? gt`Manage this Mac in AppShare Network.` : null;
   const unavailableNotice =
     saved && props.viewable === false ? gt`Viewing is unavailable in this build.` : null;
-  const canTerminal = props.canView && props.row.source !== "legacy";
   return (
-    <View
-      style={{
-        gap: 14,
-        borderRadius: 14,
-        borderWidth: 1,
-        borderColor: props.palette.hairline,
-        backgroundColor: props.palette.background,
-        padding: 16,
-      }}
-    >
-      <DeviceArtwork
-        style={{ width: "100%", aspectRatio: 3 / 2, borderRadius: 10, overflow: "hidden" }}
-      />
+    <View style={{ gap: 14 }}>
       <View style={{ gap: 3 }}>
         <Text
           numberOfLines={2}
@@ -999,72 +999,29 @@ function SavedMacDetail(props: {
           <Text style={{ fontSize: 14, color: props.palette.muted }}>{unavailableNotice}</Text>
         ) : null}
       </View>
-      {props.canView ? (
-        <View style={{ gap: 8 }}>
-          <Text
-            accessibilityRole="header"
-            style={{
-              fontSize: 13,
-              fontWeight: "700",
-              textTransform: "uppercase",
-              color: props.palette.muted,
-            }}
-          >
-            {gt`Windows`}
-          </Text>
-          <Button
-            fullWidth
-            icon={props.tab === "windows" ? "macwindow" : "desktopcomputer"}
-            label={props.tab === "windows" ? gt`Choose a window` : gt`Start screen mirror`}
-            onPress={props.tab === "windows" ? props.onViewWindow : props.onViewScreen}
-          />
-          <Button
-            fullWidth
-            tone="secondary"
-            icon={props.tab === "windows" ? "desktopcomputer" : "macwindow"}
-            label={props.tab === "windows" ? gt`Mirror whole screen` : gt`Choose a window`}
-            onPress={props.tab === "windows" ? props.onViewScreen : props.onViewWindow}
-          />
-        </View>
-      ) : null}
-      <View style={{ gap: 8 }}>
-        {canTerminal ? (
-          <Button
-            fullWidth
-            tone="secondary"
-            icon="terminal"
-            label={gt`Open Terminal`}
-            onPress={props.onOpenTerminal}
-          />
-        ) : null}
-        {props.canView && props.canSendFiles ? (
-          <Button
-            fullWidth
-            tone="secondary"
-            icon="square.and.arrow.up"
-            label={gt`Send files…`}
-            onPress={props.onSendFiles}
-          />
-        ) : null}
-        {saved && props.onToggleFavorite ? (
-          <Button
-            fullWidth
-            tone="secondary"
-            icon={props.favorite ? "star.fill" : "star"}
-            label={props.favorite ? gt`Remove from Favorites` : gt`Add to Favorites`}
-            onPress={props.onToggleFavorite}
-          />
-        ) : null}
-        {props.canRemove ? (
-          <Button
-            fullWidth
-            tone="danger"
-            icon="trash"
-            label={gt`Forget`}
-            onPress={props.onForget}
-          />
-        ) : null}
-      </View>
+      {SAVED_MAC_ACTION_GROUPS.map((group) => {
+        const actions = props.actions.filter((action) => action.group === group);
+        if (actions.length === 0) return null;
+        return (
+          <ListSection key={group}>
+            {actions.map((action, index) => (
+              <RowPressable
+                key={action.id}
+                accessibilityRole="button"
+                accessibilityLabel={action.label}
+                onPress={() => props.onAction(action.id)}
+                className={index > 0 ? "border-t border-border-subtle" : undefined}
+              >
+                <ListRowLayout
+                  icon={action.icon}
+                  label={action.label}
+                  tone={action.destructive ? "danger" : "default"}
+                />
+              </RowPressable>
+            ))}
+          </ListSection>
+        );
+      })}
     </View>
   );
 }
@@ -1207,57 +1164,44 @@ function SavedMacsContent(props: {
     return identity?.ordinal ? `${label} · ${identity.ordinal}` : label;
   };
 
-  // Every way in the row has, in the same order and with the same guards as
-  // the inline buttons and the swipe. Forget keeps its confirmation.
-  const actionsFor = (row: Row, fullLabel: string): SavedMacMenuAction[] => {
-    const actions: SavedMacMenuAction[] = [];
-    const canView = props.viewable === true && row.state === "saved";
-    if (canView) {
-      actions.push({
-        id: "primary",
-        label: isMacBusy(row.macId)
-          ? gt`In use`
-          : props.tab === "windows"
-            ? gt`Choose a window`
-            : gt`Start screen mirror`,
-        run: () => (props.tab === "windows" ? props.onViewWindow(row) : props.onViewScreen(row)),
-      });
-      // The alternate display action is the row's other visible button, so it
-      // is always on screen when it applies and the menu does not repeat it.
-      if (row.source !== "legacy") {
-        actions.push({
-          id: "terminal",
-          label: gt`Open Terminal`,
-          run: () => props.onOpenTerminal(row),
-        });
-        if (props.canSendFiles) {
-          actions.push({
-            id: "send-files",
-            label: gt`Send files…`,
-            run: () => props.onSendFiles(row),
-          });
-        }
-      }
+  // What a row can do right now, in one place: the inline buttons, the More
+  // menu and the split detail all read these same flags.
+  const actionInputFor = (row: Row, busy: boolean): SavedMacActionInput =>
+    savedMacActionInput({
+      tab: props.tab,
+      busy,
+      viewable: props.viewable,
+      canSendFiles: props.canSendFiles,
+      hasFavoriteToggle: props.onToggleFavorite !== undefined,
+      favorite: props.favorites.has(deviceFavoriteKey(row)),
+      state: row.state,
+      source: row.source,
+    });
+
+  // One runner for every action, so a menu row and a detail row can never
+  // disagree about what an action does. Forget keeps its confirmation.
+  const runAction = (row: Row, id: SavedMacActionId) => {
+    switch (id) {
+      case "open":
+        return props.tab === "windows" ? props.onViewWindow(row) : props.onViewScreen(row);
+      case "terminal":
+        return props.onOpenTerminal(row);
+      case "send-files":
+        return props.onSendFiles(row);
+      case "favorite":
+        return toggleFavorite(row);
+      case "forget":
+        return props.onForget(row, fullLabelOf(row), true);
     }
-    if (row.state === "saved" && props.onToggleFavorite) {
-      actions.push({
-        id: "favorite",
-        label: props.favorites.has(deviceFavoriteKey(row))
-          ? gt`Remove from Favorites`
-          : gt`Add to Favorites`,
-        run: () => toggleFavorite(row),
-      });
-    }
-    if (row.source !== "network") {
-      actions.push({
-        id: "forget",
-        label: gt`Forget`,
-        destructive: true,
-        run: () => props.onForget(row, fullLabel, true),
-      });
-    }
-    return actions;
   };
+
+  const menuActionsFor = (row: Row): SavedMacMenuAction[] =>
+    savedMacActions(actionInputFor(row, isMacBusy(row.macId))).map((action) => ({
+      id: action.id,
+      label: action.label,
+      destructive: action.destructive,
+      run: () => runAction(row, action.id),
+    }));
 
   const renderRow = (row: Row, index: number) => {
     const key = rowKey(row);
@@ -1265,7 +1209,7 @@ function SavedMacsContent(props: {
     const label = identity?.name ?? row.name;
     const ordinal = identity?.ordinal ?? null;
     const fullLabel = fullLabelOf(row);
-    const actions = actionsFor(row, fullLabel);
+    const actions = menuActionsFor(row);
     return (
       <SavedMacRow
         key={key}
@@ -1325,7 +1269,7 @@ function SavedMacsContent(props: {
   // oxlint-disable-next-line react/refs -- renderRow only stores row nodes from ref callbacks, which React calls after mount
   const renderedRows = props.filtered.map(renderRow);
   // oxlint-disable-next-line react/refs -- the menu actions run on press; the row-node ref is read then, not here
-  const actionItems = actionRow ? actionsFor(actionRow, fullLabelOf(actionRow)) : [];
+  const actionItems = actionRow ? menuActionsFor(actionRow) : [];
 
   const collection =
     props.filtered.length === 0 ? (
@@ -1358,25 +1302,17 @@ function SavedMacsContent(props: {
       </View>
     );
 
+  const selectedBusy = useMacBusy(selectedRow?.macId ?? "");
   const detail = selectedRow ? (
     <SavedMacDetail
       row={selectedRow}
       label={labels.get(selectedRow.macId)?.name ?? selectedRow.name}
       ordinal={labels.get(selectedRow.macId)?.ordinal ?? null}
-      tab={props.tab}
-      favorite={props.favorites.has(deviceFavoriteKey(selectedRow))}
       onlinePeers={props.onlinePeers}
-      canView={props.viewable === true && selectedRow.state === "saved"}
-      canRemove={selectedRow.source !== "network"}
-      canSendFiles={props.canSendFiles}
       viewable={props.viewable}
       palette={palette}
-      onViewScreen={() => props.onViewScreen(selectedRow)}
-      onViewWindow={() => props.onViewWindow(selectedRow)}
-      onOpenTerminal={() => props.onOpenTerminal(selectedRow)}
-      onSendFiles={() => props.onSendFiles(selectedRow)}
-      onToggleFavorite={props.onToggleFavorite ? () => toggleFavorite(selectedRow) : undefined}
-      onForget={() => props.onForget(selectedRow, fullLabelOf(selectedRow), true)}
+      actions={savedMacActions(actionInputFor(selectedRow, selectedBusy))}
+      onAction={(id) => runAction(selectedRow, id)}
     />
   ) : (
     <View
