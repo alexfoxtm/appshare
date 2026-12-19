@@ -106,6 +106,10 @@ private struct SendFileRecipientPicker: View {
     @State private var selectedID: ObjectIdentifier?
     /// Whether a list has been read; only the first may preselect a sole device.
     @State private var loaded = false
+    /// Re-reads the list every second while the window stays open: a device that connects, says it
+    /// receives files, or leaves changes it with no click (the status menu refreshes itself the same
+    /// way while it shows). `.common` keeps its beat while the device pop-up is open.
+    @State private var liveRefresh = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     private var selectedRecipient: ScopedRecipientChoice? {
         recipients.first { $0.id == selectedID }
@@ -136,7 +140,7 @@ private struct SendFileRecipientPicker: View {
             .controlSize(.large)
 
             if recipients.isEmpty {
-                Text("Connect a paired device that supports file receiving, then click Refresh.")
+                Text("Connect a paired device that supports file receiving.")
                     .font(.callout)
                     .foregroundStyle(AppShareAppearance.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -170,12 +174,19 @@ private struct SendFileRecipientPicker: View {
         .background(AppShareAppearance.canvas)
         .environment(\.colorScheme, .dark)
         .onAppear(perform: refresh)
+        .onReceive(liveRefresh) { _ in refresh() }
     }
 
+    /// Reads the recipients on opening, once a second while open, and from Refresh. Writes only what
+    /// differs, so a second with no device change changes nothing.
     private func refresh() {
-        recipients = coordinator.fileTransferRecipients
+        let next = coordinator.fileTransferRecipients
         let firstLook = !loaded
         loaded = true
-        selectedID = PickerRetention.retained(selectedID, choices: recipients.map(\.id), firstLook: firstLook)
+        let selection = PickerRetention.retained(selectedID, choices: next.map(\.id), firstLook: firstLook)
+        guard next.map(\.id) != recipients.map(\.id) || next.map(\.label) != recipients.map(\.label)
+                || selection != selectedID else { return }
+        recipients = next
+        selectedID = selection
     }
 }

@@ -78,6 +78,32 @@ func failureCase() {
           "failure: Send File keeps its recipient through the shared rule and names it fully at Send")
 }
 
+// live: the Send File window stays open while devices come and go, so the list is read again after
+// the first look: an exact pick survives, a late sole device is listed but never preselected, and a
+// device that leaves clears the pick instead of handing it to another.
+func liveCase() {
+    let goneObject = NSObject(), keptObject = NSObject()
+    let gone = ObjectIdentifier(goneObject)
+    let kept = ObjectIdentifier(keptObject)
+    var picked: ObjectIdentifier? = PickerRetention.retained(nil, choices: [], firstLook: true)
+    check(picked == nil, "live: an empty first look picks nothing")
+    picked = PickerRetention.retained(picked, choices: [kept], firstLook: false)
+    check(picked == nil, "live: a device that connects after the first look is listed, not preselected")
+    picked = kept
+    picked = PickerRetention.retained(picked, choices: [gone, kept], firstLook: false)
+    check(picked == kept, "live: another device connecting keeps the pick")
+    picked = PickerRetention.retained(picked, choices: [gone], firstLook: false)
+    check(picked == nil, "live: the picked device leaving clears it rather than picking the other")
+
+    // The window must read the list again while it is open, and its empty state must not send
+    // people to Refresh for a device that is already connected.
+    let file = (try? String(contentsOfFile: "Sources/SillMenuBar/SendFileWindow.swift", encoding: .utf8)) ?? ""
+    check(file.contains("onReceive") || file.contains("onChange"),
+          "live: Send File re-reads the list while its window is open")
+    check(!file.contains("then click Refresh"),
+          "live: its empty state does not ask for a Refresh to see a device")
+}
+
 // busy: the chooser stays open while another share starts and ends, so Share Window follows it and
 // a refusal never shows a note from an earlier share.
 func busyCase() {
@@ -144,7 +170,8 @@ func refreshCase() {
 
 mainCase()
 failureCase()
+liveCase()
 busyCase()
 refreshCase()
 if failures > 0 { exit(1) }
-print("picker choice holds for the main path, the failure path and a share that starts while the chooser is open")
+print("picker choice holds for the main path, the failure path, a live list and a share that starts while the chooser is open")
