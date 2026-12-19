@@ -12,8 +12,8 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts";
 import Constants from "expo-constants";
 import { AsyncResult } from "effect/reactivity";
-import { useCallback, useMemo, useRef, useState } from "react";
-import { View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AccessibilityInfo, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -23,6 +23,7 @@ import { copyTextWithHaptic, tryCopyTextWithHaptic } from "../../lib/copyTextWit
 import { createAppObservabilityReportExport } from "../observability/appReportExport";
 
 const HOP_MARK = { ok: "✓", failed: "✕", unchecked: "–" } as const;
+const COPIED_LABEL_MS = 2_000;
 
 /** Same model as the web Settings row; null while connected, off, or not failed. */
 export function useConnectionDiagnosis(
@@ -67,38 +68,62 @@ export function ConnectionDiagnosisDetails(props: {
   const gt = useGT();
   const { diagnosis } = props;
   const diagnosticsText = connectionDiagnosisText(props.hostLabel, diagnosis);
-  const diagnosticsTextRef = useRef(diagnosticsText);
   const [exportFailure, setExportFailure] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const exporter = useMemo(
     () =>
       createAppObservabilityReportExport({
         write: async (reportText) => {
-          const copied = await tryCopyTextWithHaptic(
-            `${diagnosticsTextRef.current}\n\n${reportText}`,
-            { target: "connection-diagnostics" },
-          );
-          if (!copied) throw new Error("Couldn't copy the observability report.");
+          const copiedText = await tryCopyTextWithHaptic(`${diagnosticsText}\n\n${reportText}`, {
+            target: "connection-diagnostics",
+          });
+          if (!copiedText) throw new Error("Couldn't copy the observability report.");
         },
       }),
+    [diagnosticsText],
+  );
+  // The Copied label is backed by a timer the component owns while mounted; unmounting drops it.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the Copied reset timer when the details unmount
+  useEffect(
+    () => () => {
+      if (copiedTimer.current !== null) clearTimeout(copiedTimer.current);
+    },
     [],
   );
   const copyDiagnostics = useCallback(() => {
-    diagnosticsTextRef.current = diagnosticsText;
     setExportFailure(null);
     void exporter.exportReport().then((state) => {
       setExportFailure(state.failure);
-      // A failed export still leaves the person the diagnostics they asked for.
       if (state.failure !== null) {
-        copyTextWithHaptic(diagnosticsTextRef.current, { target: "connection-diagnostics" });
+        // A failed export still leaves the person the diagnostics they asked for.
+        copyTextWithHaptic(diagnosticsText, { target: "connection-diagnostics" });
+        return;
       }
+      // A press during an export joins it instead of confirming a copy that has not finished.
+      if (state.exporting) return;
+      setCopied(true);
+      AccessibilityInfo.announceForAccessibility(gt`Copied`);
+      if (copiedTimer.current !== null) clearTimeout(copiedTimer.current);
+      copiedTimer.current = setTimeout(() => {
+        copiedTimer.current = null;
+        setCopied(false);
+      }, COPIED_LABEL_MS);
     });
-  }, [diagnosticsText, exporter]);
+  }, [diagnosticsText, exporter, gt]);
   return (
     <View className="gap-3">
       <View className="gap-0.5">
         {diagnosis.hops.map((hop) => (
           <Text
             key={hop.hop}
+            accessibilityLabel={
+              hop.result === "failed"
+                ? gt`${{ hop: hop.label }} · Failed`
+                : hop.result === "unchecked"
+                  ? gt`${{ hop: hop.label }} · Not checked`
+                  : gt`${{ hop: hop.label }} · Passed`
+            }
             className={cn(
               "text-sm",
               hop.result === "failed" ? "text-danger-foreground" : "text-foreground-muted",
@@ -117,7 +142,9 @@ export function ConnectionDiagnosisDetails(props: {
           <T>What to try</T>
         </Text>
         {diagnosis.steps.map((step, index) => (
-          <Text key={step} className="text-sm text-foreground-muted">
+          // Steps are static strings that may repeat; the row's position is its only identity.
+          // oxlint-disable-next-line react/no-array-index-key -- repeated step text leaves the index as the only stable key
+          <Text key={index} className="text-sm text-foreground-muted">
             {`${index + 1}. ${step}`}
           </Text>
         ))}
@@ -125,7 +152,11 @@ export function ConnectionDiagnosisDetails(props: {
       <Text selectable className="font-mono text-xs text-foreground-muted">
         {diagnosis.facts.map(([label, value]) => `${label}: ${value}`).join("\n")}
       </Text>
-      <Button label={gt`Copy diagnostics`} icon="doc.on.doc" onPress={copyDiagnostics} />
+      <Button
+        label={copied ? gt`Copied` : gt`Copy diagnostics`}
+        icon="doc.on.doc"
+        onPress={copyDiagnostics}
+      />
       {exportFailure ? (
         <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
           {exportFailure}
