@@ -539,7 +539,7 @@ it("draws one Frame rate while a window share cannot use the device's", async ()
     expect(ui.text()).not.toContain("Screen shares only.");
     await ui.press("Quality");
     expect(ui.text()).toContain("Frame rate");
-    expect(ui.row("Auto. The Mac's now: 60 fps")).not.toBeNull();
+    expect(ui.row("Auto. Frame rate on the Mac: 60 fps")).not.toBeNull();
     await ui.press("Back");
 
     // A Mac without the field rows leaves the disabled device row and reason.

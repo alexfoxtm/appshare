@@ -148,7 +148,7 @@ export function MirrorQualitySection(props: {
               ? gt`Auto`
               : scope
                 ? gt`Auto (${{ currentName }})`
-                : gt`Auto. The Mac's now: ${{ currentName }}`
+                : gt`Auto. ${{ setting: title }} on the Mac: ${{ value: currentName }}`
           }
           subtitle={
             scope || currentName === null

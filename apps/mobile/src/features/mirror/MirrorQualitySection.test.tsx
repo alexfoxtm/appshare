@@ -241,16 +241,37 @@ it("offers frame rate and resolution as separate rows, each Auto by default", as
       "Low, 4 Mbps",
       "Balanced, 15 Mbps",
       "High, 25 Mbps",
-      "Auto. The Mac's now: 60 fps",
+      "Auto. Frame rate on the Mac: 60 fps",
       "60 fps",
       "120 fps",
-      "Auto. The Mac's now: Retina",
+      "Auto. Resolution on the Mac: Retina",
       "Retina",
       "Standard",
     ]);
-    expect(ui.button("Auto. The Mac's now: 60 fps")!.getAttribute("aria-selected")).toBe("true");
+    expect(ui.button("Auto. Frame rate on the Mac: 60 fps")!.getAttribute("aria-selected")).toBe(
+      "true",
+    );
     expect(ui.button("120 fps")!.getAttribute("aria-selected")).toBe("false");
-    expect(ui.button("Auto. The Mac's now: Retina")!.getAttribute("aria-selected")).toBe("true");
+    expect(ui.button("Auto. Resolution on the Mac: Retina")!.getAttribute("aria-selected")).toBe(
+      "true",
+    );
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("keeps the bare Auto when the Mac reports no current value", async () => {
+  const ui = setup();
+  try {
+    // HostSettings always carries a value; this covers the defensive branch.
+    await ui.render({
+      fields: true,
+      onChangeField: () => {},
+      settings: { ...settings, maxFPS: null, captureScale: null } as unknown as HostSettings,
+    });
+    expect(
+      ui.buttons().filter((button) => button.getAttribute("aria-label") === "Auto"),
+    ).toHaveLength(2);
   } finally {
     await ui.dispose();
   }
@@ -266,7 +287,7 @@ it("sends one field per pick and shows the Mac's answer", async () => {
     });
     await act(async () => ui.button("120 fps")!.click());
     await act(async () => ui.button("Standard")!.click());
-    await act(async () => ui.button("Auto. The Mac's now: 60 fps")!.click());
+    await act(async () => ui.button("Auto. Frame rate on the Mac: 60 fps")!.click());
     expect(picks).toEqual([
       ["maxFPS", 120],
       ["captureScale", 1],
@@ -281,9 +302,13 @@ it("sends one field per pick and shows the Mac's answer", async () => {
       note: "The Mac kept Retina; Standard is not supported.",
     });
     expect(ui.button("120 fps")!.getAttribute("aria-selected")).toBe("true");
-    expect(ui.button("Auto. The Mac's now: 120 fps")!.getAttribute("aria-selected")).toBe("false");
+    expect(ui.button("Auto. Frame rate on the Mac: 120 fps")!.getAttribute("aria-selected")).toBe(
+      "false",
+    );
     expect(ui.button("Standard")!.getAttribute("aria-selected")).toBe("false");
-    expect(ui.button("Auto. The Mac's now: Retina")!.getAttribute("aria-selected")).toBe("true");
+    expect(ui.button("Auto. Resolution on the Mac: Retina")!.getAttribute("aria-selected")).toBe(
+      "true",
+    );
   } finally {
     await ui.dispose();
   }
@@ -402,7 +427,9 @@ it("never marks a row the Mac stopped offering as selected", async () => {
         maxFPSChoices: [60, 120],
       },
     });
-    expect(ui.button("Auto. The Mac's now: 90 fps")!.getAttribute("aria-selected")).toBe("true");
+    expect(ui.button("Auto. Frame rate on the Mac: 90 fps")!.getAttribute("aria-selected")).toBe(
+      "true",
+    );
     expect(ui.button("90 fps, not offered")!.getAttribute("aria-selected")).toBe("false");
   } finally {
     await ui.dispose();
