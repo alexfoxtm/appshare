@@ -155,7 +155,8 @@ export function TerminalAccessory({
       case "ctrl":
         return gt`Control key`;
       case "alt":
-        return gt`Option key`;
+        // A Mac calls this key Option; every other host shows ALT.
+        return hostPlatform === "mac" ? gt`Option key` : gt`Alt key`;
       case "clear":
         return gt`Clear`;
       default:
@@ -250,6 +251,9 @@ export function TerminalAccessory({
                     onPress(action);
                   }}
                   onPressIn={
+                    // A latched modifier is one-shot for a hold too: the route
+                    // consumes it on the first repeat, exactly as on one tap.
+                    // (The Mirror pins it because it applies modifiers itself.)
                     repeatable ? () => hold.start(() => onPressRef.current(action)) : undefined
                   }
                   onPressOut={repeatable ? hold.stop : undefined}

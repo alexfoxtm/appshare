@@ -210,11 +210,13 @@ it("names the modifiers and Clear, and keeps the latched modifier selected", asy
     expect(screen.button("Command key").getAttribute("aria-selected")).toBe("true");
     expect(screen.button("Control key").getAttribute("aria-selected")).toBe("false");
     expect(screen.hasButton("Clear")).toBe(true);
-    // Another host swaps the second modifier: Control then Option.
+    // Another host swaps the second modifier: Control then Alt, never the
+    // Mac's Option name.
     await screen.mount({ hostPlatform: "windows", pendingModifier: null });
     expect(screen.hasButton("Command key")).toBe(false);
     expect(screen.button("Control key").getAttribute("aria-selected")).toBe("false");
-    expect(screen.button("Option key")).toBeTruthy();
+    expect(screen.button("Alt key")).toBeTruthy();
+    expect(screen.hasButton("Option key")).toBe(false);
   } finally {
     await screen.dispose();
   }
@@ -313,6 +315,30 @@ test("keys other than the arrows never repeat", async () => {
     expect(onPress).toHaveBeenCalledTimes(1);
     await advance(2000);
     expect(onPress).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test("a latched modifier rides only the first repeat, never re-latched mid-hold", async () => {
+  vi.useFakeTimers();
+  const onPress = vi.fn();
+  const screen = setup();
+  try {
+    await screen.mount({ onPress, pendingModifier: "ctrl" });
+    const left = screen.button("Arrow left key");
+    await pressIn(left);
+    await advance(400 + 83 * 2);
+    expect(onPress).toHaveBeenCalledTimes(3);
+    // The latch is one-shot: the route consumes it on the first send (see
+    // takeTerminalModifier), so the repeats are plain arrows and the
+    // accessory never re-arms the modifier on its own.
+    for (const [action] of onPress.mock.calls) {
+      expect(action).toMatchObject({ kind: "send", key: "left" });
+    }
+    await release(left);
+    expect(onPress).toHaveBeenCalledTimes(3);
   } finally {
     await screen.dispose();
     vi.useRealTimers();
