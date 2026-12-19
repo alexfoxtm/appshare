@@ -1,17 +1,33 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { DEFAULT_TERMINAL_ID, type ProjectScript } from "@t3tools/contracts";
 
 import { getTerminalLabel } from "@t3tools/shared/terminalLabels";
 
+import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
 import { menuActionsFromAppBarItems } from "../../components/ui/menuActionItems";
 import {
+  buildTerminalOptionsMenu,
   buildThreadTerminalMenu,
   nextOpenTerminalId,
   previousLiveTerminalId,
   terminalCloseMenuItem,
   type TerminalMenuSession,
 } from "./terminalMenu";
+
+const harness = vi.hoisted(() => ({
+  platform: "ios" as "ios" | "android",
+}));
+
+// The options menu must not branch on the device. If it ever imports Platform,
+// this mock makes the difference visible to the parity test below.
+vi.mock("react-native", () => ({
+  Platform: {
+    get OS() {
+      return harness.platform;
+    },
+  },
+}));
 
 function makeMenuSession(input: {
   readonly terminalId: string;
@@ -55,35 +71,92 @@ describe("previousLiveTerminalId", () => {
 });
 
 describe("terminalCloseMenuItem", () => {
-  it("is offered only where the toolbar has no trash action", () => {
+  it("is offered on every device, since the menu is the only close action", () => {
     const onPress = () => {};
-    expect(terminalCloseMenuItem({ offered: false, canOperate: true, onPress })).toBeNull();
-    const item = terminalCloseMenuItem({ offered: true, canOperate: true, onPress });
+    const item = terminalCloseMenuItem({ canOperate: true, onPress });
     expect(item).toMatchObject({ id: "terminal-close", title: "Close terminal", icon: "trash" });
   });
 
   it("is destructive and follows the operate permission", () => {
-    const denied = terminalCloseMenuItem({ offered: true, canOperate: false, onPress: () => {} });
-    if (!denied || "items" in denied) throw new Error("expected an action item");
+    const denied = terminalCloseMenuItem({ canOperate: false, onPress: () => {} });
+    if ("items" in denied) throw new Error("expected an action item");
     expect(denied.destructive).toBe(true);
     expect(denied.disabled).toBe(true);
-    const allowed = terminalCloseMenuItem({ offered: true, canOperate: true, onPress: () => {} });
-    if (!allowed || "items" in allowed) throw new Error("expected an action item");
+    const allowed = terminalCloseMenuItem({ canOperate: true, onPress: () => {} });
+    if ("items" in allowed) throw new Error("expected an action item");
     expect(allowed.disabled).toBe(false);
   });
 
-  it("runs the same close handler the toolbar uses", () => {
+  it("runs the close handler", () => {
     let closes = 0;
     const item = terminalCloseMenuItem({
-      offered: true,
       canOperate: true,
       onPress: () => {
         closes += 1;
       },
     });
-    if (!item || "items" in item) throw new Error("expected an action item");
+    if ("items" in item) throw new Error("expected an action item");
     item.onPress();
     expect(closes).toBe(1);
+  });
+});
+
+describe("buildTerminalOptionsMenu", () => {
+  const fontMenu: AppBarMenuItem = {
+    id: "text-size",
+    title: "Text size",
+    icon: "textformat.size",
+    inline: true,
+    items: [
+      { id: "font-decrease", title: "A- 11.0 pt", onPress: () => {} },
+      { id: "font-increase", title: "A+ 13.0 pt", onPress: () => {} },
+    ],
+  };
+
+  const build = () =>
+    buildTerminalOptionsMenu({
+      canOperate: true,
+      fontMenu,
+      sessions: [
+        makeMenuSession({ terminalId: DEFAULT_TERMINAL_ID, status: "running" }),
+        makeMenuSession({ terminalId: "term-2", status: "exited" }),
+      ],
+      terminalId: DEFAULT_TERMINAL_ID,
+      workspaceRoot: "/Users/alex/appshare",
+      status: { status: "running", hasRunningSubprocess: false },
+      onSelectTerminal: () => {},
+      onOpenNewTerminal: () => {},
+      onCloseTerminal: () => {},
+    });
+
+  const summary = (menu: ReturnType<typeof build>) => ({
+    title: menu.title,
+    status: menu.status,
+    actions: menuActionsFromAppBarItems(menu.items).map((action) => ({
+      id: action.id,
+      title: action.title,
+    })),
+  });
+
+  it("offers the same items, labels and order on iOS and Android", () => {
+    harness.platform = "ios";
+    const ios = summary(build());
+    harness.platform = "android";
+    const android = summary(build());
+    try {
+      expect(android).toEqual(ios);
+      expect(ios.title).toBe("Terminal options");
+      expect(ios.actions.map((action) => action.id)).toEqual([
+        "text-size",
+        `terminal-session:${DEFAULT_TERMINAL_ID}`,
+        "terminal-session:term-2",
+        "terminal-new",
+        "terminal-close",
+      ]);
+      expect(ios.actions.at(-1)?.title).toBe("Close terminal");
+    } finally {
+      harness.platform = "ios";
+    }
   });
 });
 

@@ -169,19 +169,16 @@ export function projectScriptMenuIcon(icon: ProjectScript["icon"]) {
 }
 
 /**
- * The Terminal options menu's Close terminal entry. iOS has no toolbar trash
- * action, so the menu is the only way to end the session there; Android keeps
- * the action button and must not offer the same command twice.
+ * The Terminal options menu's Close terminal entry. It is the only way to end
+ * the session on every device, so no platform gets a separate toolbar action.
  */
 export function terminalCloseMenuItem(
   input: {
-    readonly offered: boolean;
     readonly canOperate: boolean;
     readonly onPress: () => void;
   },
   resolve: MessageResolver = m,
-): AppBarMenuItem | null {
-  if (!input.offered) return null;
+): AppBarMenuItem {
   return {
     id: "terminal-close",
     title: resolve(msg("Close terminal")),
@@ -189,6 +186,73 @@ export function terminalCloseMenuItem(
     destructive: true,
     disabled: !input.canOperate,
     onPress: input.onPress,
+  };
+}
+
+export interface TerminalOptionsMenuInput {
+  readonly canOperate: boolean;
+  readonly fontMenu: AppBarMenuItem;
+  readonly sessions: ReadonlyArray<TerminalMenuSession>;
+  readonly terminalId: string;
+  readonly workspaceRoot: string | null;
+  readonly status: {
+    readonly status: TerminalMenuSession["status"];
+    readonly hasRunningSubprocess?: boolean;
+  };
+  readonly onSelectTerminal: (terminalId: string) => void;
+  readonly onOpenNewTerminal: () => void;
+  readonly onCloseTerminal: () => void;
+}
+
+/**
+ * The Terminal options menu, built the same way on every device. Placement may
+ * follow the layout, but the items, their labels and their order may not.
+ */
+export function buildTerminalOptionsMenu(
+  props: TerminalOptionsMenuInput,
+  resolve: MessageResolver = m,
+): AppBarMenu {
+  const folder = basename(props.workspaceRoot);
+  return {
+    title: resolve(msg("Terminal options")),
+    icon: "terminal",
+    status: getTerminalStatusLabel(props.status, resolve),
+    items: [
+      props.fontMenu,
+      ...props.sessions.map((session) => ({
+        id: `terminal-session:${session.terminalId}`,
+        title: session.displayLabel,
+        icon: "terminal",
+        subtitle: [
+          getTerminalStatusLabel(
+            {
+              status: session.status,
+              hasRunningSubprocess: session.hasRunningSubprocess,
+            },
+            resolve,
+          ),
+          basename(session.cwd),
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        selected: session.terminalId === props.terminalId,
+        onPress: () => props.onSelectTerminal(session.terminalId),
+      })),
+      {
+        id: "terminal-new",
+        disabled: !props.canOperate,
+        title: resolve(msg("Open new terminal")),
+        icon: "plus",
+        subtitle: folder
+          ? resolve(msg`Start another shell in ${folder}`)
+          : resolve(msg("Start another shell in this workspace")),
+        onPress: props.onOpenNewTerminal,
+      },
+      terminalCloseMenuItem(
+        { canOperate: props.canOperate, onPress: props.onCloseTerminal },
+        resolve,
+      ),
+    ],
   };
 }
 

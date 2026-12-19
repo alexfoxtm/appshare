@@ -322,11 +322,14 @@ it("a failing server is announced with its diagnosis, retry attempt and freeze n
   }
 });
 
-it("Reconnect and Remove name the server on both platforms", () => {
+it("Save, Reconnect and Remove are the same shared controls on both platforms", () => {
   for (const platform of ["ios", "android"] as const) {
     harness.platform = platform;
     const ui = setup(environment(), true);
     try {
+      // One Save label, in sentence case, on both platforms.
+      expect(ui.button("Save")).not.toBeNull();
+      expect(ui.button("SAVE")).toBeNull();
       expect(ui.button("Reconnect Mac Studio")).not.toBeNull();
       expect(ui.button("Remove Mac Studio")).not.toBeNull();
     } finally {

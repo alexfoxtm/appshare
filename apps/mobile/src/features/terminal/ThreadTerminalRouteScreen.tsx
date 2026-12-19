@@ -69,13 +69,12 @@ import {
   type PendingTerminalLaunch,
 } from "./terminalLaunchContext";
 import {
-  basename,
   buildTerminalMenuSessions,
+  buildTerminalOptionsMenu,
   getTerminalStatusLabel,
   nextOpenTerminalId,
   previousLiveTerminalId,
   resolveTerminalSessionLabel,
-  terminalCloseMenuItem,
   type TerminalMenuSession,
 } from "./terminalMenu";
 import {
@@ -112,11 +111,17 @@ function TerminalHeader(props: {
   const gt = useGT();
   const resolveMessage = useMessages();
   const fontMenu = useTerminalFontMenu(props);
-  const closeMenuItem = terminalCloseMenuItem(
+  const optionsMenu = buildTerminalOptionsMenu(
     {
-      offered: Platform.OS === "ios",
       canOperate: props.canOperateTerminal,
-      onPress: props.onCloseTerminal,
+      fontMenu,
+      sessions: props.sessions,
+      terminalId: props.terminalId,
+      workspaceRoot: props.workspaceRoot,
+      status: props.status,
+      onSelectTerminal: props.onSelectTerminal,
+      onOpenNewTerminal: props.onOpenNewTerminal,
+      onCloseTerminal: props.onCloseTerminal,
     },
     resolveMessage,
   );
@@ -129,65 +134,7 @@ function TerminalHeader(props: {
         accessibilityLabel: gt`Back to chat`,
         icon: "chevron.left",
       }}
-      actions={
-        Platform.OS === "android" && props.isEnvironmentReady
-          ? [
-              {
-                accessibilityLabel: gt`Close terminal`,
-                icon: "trash",
-                // Tabler's trash is 18 units tall; the terminal glyph beside it is 16.
-                iconScale: 16 / 18,
-                destructive: true,
-                disabled: !props.canOperateTerminal,
-                onPress: props.onCloseTerminal,
-              },
-            ]
-          : undefined
-      }
-      menus={
-        props.isEnvironmentReady
-          ? [
-              {
-                title: gt`Terminal options`,
-                icon: "terminal",
-                status: getTerminalStatusLabel(props.status, resolveMessage),
-                items: [
-                  fontMenu,
-                  ...props.sessions.map((session) => ({
-                    id: `terminal-session:${session.terminalId}`,
-                    title: session.displayLabel,
-                    icon: "terminal",
-                    subtitle: [
-                      getTerminalStatusLabel(
-                        {
-                          status: session.status,
-                          hasRunningSubprocess: session.hasRunningSubprocess,
-                        },
-                        resolveMessage,
-                      ),
-                      basename(session.cwd),
-                    ]
-                      .filter(Boolean)
-                      .join(" · "),
-                    selected: session.terminalId === props.terminalId,
-                    onPress: () => props.onSelectTerminal(session.terminalId),
-                  })),
-                  {
-                    id: "terminal-new",
-                    disabled: !props.canOperateTerminal,
-                    title: gt`Open new terminal`,
-                    icon: "plus",
-                    subtitle: basename(props.workspaceRoot)
-                      ? gt`Start another shell in ${{ folder: basename(props.workspaceRoot) }}`
-                      : gt`Start another shell in this workspace`,
-                    onPress: props.onOpenNewTerminal,
-                  },
-                  ...(closeMenuItem ? [closeMenuItem] : []),
-                ],
-              },
-            ]
-          : undefined
-      }
+      menus={props.isEnvironmentReady ? [optionsMenu] : undefined}
     />
   );
 }
