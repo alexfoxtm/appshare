@@ -177,6 +177,9 @@ export function MirrorWindowChooser(props: {
   // Kept here, not in the installed section: the refresh an open starts
   // remounts that section, and the note must outlive it.
   const [openedNote, setOpenedNote] = useState<string | null>(null);
+  // A pick owns the share: an open answer that lands later must not restart
+  // it. The ref, not a prop, because the in-flight open holds an old render.
+  const pickedRef = useRef(false);
   // The window this chooser is opening, kept from the press itself with the
   // icon already on the phone: the list is withdrawn once the choice is sent,
   // and the wait still shows which window is coming.
@@ -471,6 +474,7 @@ export function MirrorWindowChooser(props: {
                   accessibilityLabel={rowLabel(row.choice, row.title)}
                   disabled={props.disconnecting}
                   onPress={() => {
+                    pickedRef.current = true;
                     setPickedUri(windowArtworkUri(artwork.pictures(), choices, row.choice));
                     props.onChoose(row.choice.id);
                   }}
@@ -527,6 +531,7 @@ export function MirrorWindowChooser(props: {
           fontScale={props.fontScale}
           offerId={installedListable ? props.artworkOfferId : null}
           onOpened={(note) => {
+            if (pickedRef.current) return;
             setOpenedNote(note);
             props.onRestart();
           }}

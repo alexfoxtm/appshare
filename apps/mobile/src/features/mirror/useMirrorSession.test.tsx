@@ -3065,7 +3065,7 @@ it("keeps the accepted window start when a choice is rejected and retries", asyn
   await harness.dispose();
 });
 
-it("leaves a chosen window share up when a late open answer asks for a restart", async () => {
+it("still restarts a chosen window that shows no picture (Try again)", async () => {
   const harness = setup();
   const { api } = harness;
   await harness.ready();
@@ -3092,17 +3092,17 @@ it("leaves a chosen window share up when a late open answer asks for a restart",
   await act(async () => api.gates.windowShare.resolve());
   expect(harness.latest().share).toEqual(api.live.share);
 
-  // Open an app resolves late and asks the chooser for a refresh. The picked
-  // window owns the share: the retry is refused before any teardown.
-  const calls = [...api.calls];
+  // A chosen window that shows no picture is the Try again case: the retry
+  // must still tear the start down and reopen the chooser. The chooser,
+  // not this path, is what ignores a late Open an app answer.
   const attemptCalls = [...api.attemptCalls];
   await act(async () => {
-    await harness.latest().restartWindow();
+    void harness.latest().restartWindow();
   });
-  expect(harness.latest().restarting).toBe(false);
-  expect(harness.latest().share).toEqual(api.live.share);
-  expect(api.calls).toEqual(calls);
-  expect(api.attemptCalls).toEqual(attemptCalls);
+  expect(harness.latest().restarting).toBe(true);
+  expect(api.attemptCalls).toEqual([...attemptCalls, "stopSharing:attempt-a"]);
+  await act(async () => api.gates.stopSharing.resolve());
+  await act(async () => api.gates.disconnect.resolve());
   await harness.dispose();
 });
 

@@ -1071,6 +1071,35 @@ it("keeps the Opened note through the restart’s pending state", async () => {
   expect(ui.text()).not.toContain("No windows are available");
 });
 
+it("ignores an open answer that lands after a window was picked", async () => {
+  const restarts = { count: 0 };
+  let releaseOpen: (() => void) | undefined;
+  current = session({
+    restartWindow: () => {
+      restarts.count += 1;
+    },
+  });
+  harness.nativeModule.requestInstalledApps = async () => [{ id: "c1", app: "Safari" }];
+  harness.nativeModule.openInstalledApp = async () => {
+    await new Promise<void>((resolve) => {
+      releaseOpen = resolve;
+    });
+    return { outcome: "opened" };
+  };
+  await using ui = await renderStage();
+  await ui.press("Open an app");
+  await ui.press("Safari, no open window. Opens on your Mac.");
+
+  // The person picks a window while the open is still in flight.
+  await ui.press("Safari, Pull request #294");
+  expect(harness.picked).toEqual(["w1"]);
+  await act(async () => {
+    releaseOpen?.();
+  });
+  // The picked share owns the chooser: the late answer restarts nothing.
+  expect(restarts.count).toBe(0);
+});
+
 it("keeps the Open an app header when the catalog comes back empty", async () => {
   harness.nativeModule.requestInstalledApps = async (opts) => {
     harness.installedAsks.push(opts);
