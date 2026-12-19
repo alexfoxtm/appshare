@@ -16,6 +16,7 @@ import type {
   WindowChoice,
   WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
+import { WINDOW_LIST_TIMEOUT_MS } from "./mirrorOffers";
 import { MirrorStage } from "./MirrorStage";
 
 // The native menu is a view the platform draws; its JS module is not a web
@@ -28,6 +29,7 @@ const harness = vi.hoisted(() => ({
   width: 390,
   height: 844,
   fontScale: 1,
+  platform: "ios" as "ios" | "android",
   keyboardHeight: 0,
   picked: [] as string[],
   cancelled: 0,
@@ -530,6 +532,7 @@ beforeEach(() => {
   harness.width = 390;
   harness.height = 844;
   harness.fontScale = 1;
+  harness.platform = "ios";
   harness.keyboardHeight = 0;
   harness.picked = [];
   harness.cancelled = 0;
@@ -719,7 +722,7 @@ it("keeps the search claim while a restart keeps the chooser open", async () => 
     },
   });
   await ui.rerender();
-  expect(ui.text()).toContain("Loading windows…");
+  expect(ui.text()).toContain("Looking for open Mac windows…");
   expect(ui.field()).toBeNull();
   expect(keyStrip()).toBeNull();
   // The restart clears, the chooser closes, and the Mac key row returns.
@@ -803,7 +806,7 @@ it("refreshes from a pull, one request at a time", async () => {
   expect(restarts.count).toBe(1);
 });
 
-it("replaces a failed or empty list with Try again", async () => {
+it("replaces a failed list with Try again and an empty one with its own actions", async () => {
   const restarts = { count: 0 };
   current = session({
     error: "Couldn’t load the window list.",
@@ -825,8 +828,15 @@ it("replaces a failed or empty list with Try again", async () => {
     },
   });
   await ui.rerender();
-  expect(ui.button("Try again")).not.toBeNull();
-  await ui.press("Try again");
+  // The empty state speaks for itself and owns its two actions; no third
+  // Try again competes with them.
+  expect(ui.text()).toContain("No open windows on your Mac");
+  expect(ui.button("Try again")).toBeNull();
+  expect(ui.button("Open an App…")).not.toBeNull();
+  await ui.press("Share Full Screen");
+  expect(harness.cancelled).toBe(1);
+  // A pull still refreshes the empty list.
+  await ui.press("Pull to refresh");
   expect(restarts.count).toBe(2);
 });
 
@@ -846,6 +856,64 @@ it("offers Try again and pull to refresh when the Mac denies the window list", a
   await ui.press("Pull to refresh");
   expect(restarts.count).toBe(2);
 });
+
+it.each(["ios", "android"] as const)(
+  "opens the installed-app catalog from the empty state's primary action on %s",
+  async (platform) => {
+    harness.platform = platform;
+    harness.nativeModule.requestInstalledApps = async (opts) => {
+      harness.installedAsks.push(opts);
+      return [];
+    };
+    current = session({ pendingOffer: { ...offerA, choices: [] } });
+    await using ui = await renderStage();
+    expect(ui.text()).toContain("No open windows on your Mac");
+    await ui.press("Open an App…");
+    expect(harness.installedAsks).toEqual([{ offerId: "offer-a" }]);
+  },
+);
+
+it.each(["ios", "android"] as const)(
+  "bounds the wait on %s, then offers Retry and Share Full Screen",
+  async (platform) => {
+    harness.platform = platform;
+    vi.useFakeTimers();
+    try {
+      let restarts = 0;
+      current = session({
+        pendingOffer: undefined,
+        restartWindow: () => {
+          restarts += 1;
+        },
+        sources: {
+          screen: { offered: true, canControl: false, displays: [] },
+          window: { offered: false },
+        },
+      });
+      await using ui = await renderStage();
+      expect(ui.text()).toContain("Looking for open Mac windows…");
+      expect(ui.button("Retry")).toBeNull();
+      expect(ui.button("Share Full Screen")).toBeNull();
+
+      await act(async () => {
+        vi.advanceTimersByTime(WINDOW_LIST_TIMEOUT_MS);
+      });
+      expect(ui.text()).toContain("The Mac is taking longer than usual to answer.");
+      await ui.press("Share Full Screen");
+      expect(harness.cancelled).toBe(1);
+
+      // Retry re-arms the bounded wait instead of stacking a second block.
+      await act(async () => {
+        vi.advanceTimersByTime(WINDOW_LIST_TIMEOUT_MS);
+      });
+      await ui.press("Retry");
+      expect(restarts).toBe(1);
+      expect(ui.button("Retry")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("offers Try again after the shared window closed", async () => {
   const restarts = { count: 0 };
@@ -1173,8 +1241,8 @@ it("keeps the Opened note through the restart’s pending state", async () => {
   });
   await ui.rerender();
   expect(ui.text()).toContain("Opened on your Mac.");
-  expect(ui.text()).toContain("Loading windows…");
-  expect(ui.text()).not.toContain("No windows are available");
+  expect(ui.text()).toContain("Looking for open Mac windows…");
+  expect(ui.text()).not.toContain("No open windows on your Mac");
 });
 
 it("ignores an open answer that lands after a window was picked", async () => {
@@ -1382,13 +1450,13 @@ it("keeps the Opened note when the refreshed list comes back empty", async () =>
   });
   await ui.rerender();
   expect(ui.text()).toContain("Opened on your Mac.");
-  expect(ui.text()).toContain("No windows are available");
-  expect(ui.button("Try again")).not.toBeNull();
-  expect(ui.button("Open an app")).not.toBeNull();
+  expect(ui.text()).toContain("No open windows on your Mac");
+  expect(ui.button("Try again")).toBeNull();
+  expect(ui.button("Open an app")).toBeNull();
 
   // The refreshed offer's installed section still opens an app, and its
   // custom note replaces the old one with one more refresh.
-  await ui.press("Open an app");
+  await ui.press("Open an App…");
   expect(harness.installedAsks).toEqual([{ offerId: "offer-a" }, { offerId: "offer-b" }]);
   await ui.press("Safari, no open window. Opens on your Mac.");
   expect(restarts.count).toBe(2);

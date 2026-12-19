@@ -7,7 +7,13 @@
 import { describe, expect, test } from "vite-plus/test";
 
 import type { WindowChoice, WindowOffer } from "../../../modules/appshare-mirror/src/index.ts";
-import { windowListCopy, windowListState, type WindowListState } from "./mirrorOffers.ts";
+import {
+  WINDOW_LIST_TIMEOUT_MS,
+  windowListCopy,
+  windowListRecovery,
+  windowListState,
+  type WindowListState,
+} from "./mirrorOffers.ts";
 
 const choice: WindowChoice = { id: "w1", app: "Safari", title: "Start Page", kind: "window" };
 
@@ -83,6 +89,22 @@ describe("windowListState", () => {
     },
   ])("$name", ({ offer, facts, expected }) => {
     expect(windowListState(offer, facts)).toBe(expected);
+  });
+});
+
+describe("windowListRecovery", () => {
+  test("a pending list waits until the bounded timeout", () => {
+    expect(windowListRecovery("pending", 0)).toBe("waiting");
+    expect(windowListRecovery("pending", WINDOW_LIST_TIMEOUT_MS - 1)).toBe("waiting");
+    expect(windowListRecovery("pending", WINDOW_LIST_TIMEOUT_MS)).toBe("retry");
+  });
+
+  test("an empty list owns its actions and a terminal state retries", () => {
+    expect(windowListRecovery("empty", 0)).toBe("empty");
+    expect(windowListRecovery("denied", 0)).toBe("retry");
+    expect(windowListRecovery("failed", 0)).toBe("retry");
+    expect(windowListRecovery("closed", 0)).toBe("retry");
+    expect(windowListRecovery("choices", 0)).toBe("none");
   });
 });
 

@@ -2566,7 +2566,7 @@ it("shows the Mac's own note when it refused with one", async () => {
 });
 
 const requestWindow = "Choose a window";
-const waiting = "Loading windows…";
+const waiting = "Looking for open Mac windows…";
 const macOffer: Sources = {
   screen: { offered: true, canControl: false, displays: [] },
   window: { offered: false, devicePicker: true },
@@ -2908,7 +2908,7 @@ it("names a ready empty window list in the chooser and stops the spinner", async
   await using chooser = await openWindowChooser();
   const { ui, chooserSpinner } = chooser;
   await act(async () => ui.emit(offerWith("ready")));
-  expect(ui.container.textContent).toContain("No windows are available.");
+  expect(ui.container.textContent).toContain("No open windows on your Mac");
   expect(ui.container.textContent).not.toContain(waiting);
   expect(chooserSpinner()).toBeNull();
 });

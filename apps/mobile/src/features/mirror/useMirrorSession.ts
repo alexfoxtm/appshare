@@ -788,6 +788,17 @@ export function useMirrorSession(
     asked: boolean;
   } | null>(null);
   const [windowAsk, setWindowAsk] = useState<number | null>(null);
+  /**
+   * The Full Screen target a window chooser replaced. Cancel, an empty list or
+   * the bounded timeout restores it instead of stranding the person on a dead
+   * window panel. Cleared once a window is actually shared.
+   */
+  const returnToScreenRef = useRef<{ displayId?: string; label?: string } | null>(null);
+  /** The next reopen shares the remembered Full Screen instead of a window. */
+  const restoreScreenRef = useRef(false);
+  /** One switch into the window list, raised from the Share Source press. */
+  const [windowSwitchAsk, setWindowSwitchAsk] = useState(0);
+  const handledWindowSwitchRef = useRef(0);
   /** A window start that ended without a pick: its dead end keeps Try again. */
   const [windowFailure, setWindowFailure] = useState<string | null>(null);
   const windowFailureRef = useRef<string | null>(null);
@@ -1972,6 +1983,9 @@ export function useMirrorSession(
     [mayAct],
   );
 
+  // A live Full Screen share may open the window list too: the switch keeps
+  // its target and restores it if the list is empty or the person cancels.
+  const liveScreenShare = snapshot.share?.phase === "sharing" && snapshot.share.target === "screen";
   const canRequestWindow =
     active &&
     !acting &&
@@ -1980,14 +1994,15 @@ export function useMirrorSession(
     snapshot.connection?.phase === "connected" &&
     snapshot.connection.macId === macId &&
     !!renderedOwner &&
-    (snapshot.share === null || snapshot.share.phase === "none") &&
     snapshot.sources?.unavailable === undefined &&
-    snapshot.sources !== null &&
-    hasWindowPicker(snapshot.sources) &&
-    snapshot.sources.screen.canControl === false &&
-    snapshot.sources.screen.canSelectSpaces !== true &&
-    snapshot.sources.screen.spacesOwnership === undefined &&
-    getOptionalAppShareMirrorView() !== null;
+    getOptionalAppShareMirrorView() !== null &&
+    (liveScreenShare ||
+      ((snapshot.share === null || snapshot.share.phase === "none") &&
+        snapshot.sources !== null &&
+        hasWindowPicker(snapshot.sources) &&
+        snapshot.sources.screen.canControl === false &&
+        snapshot.sources.screen.canSelectSpaces !== true &&
+        snapshot.sources.screen.spacesOwnership === undefined));
 
   const shareRoute = useCallback(
     async (
@@ -2001,6 +2016,28 @@ export function useMirrorSession(
       if (shareRef.current || teardownRef.current || macWindowRef.current) return null;
       const macWindow = selection.target === "macWindow";
       if (macWindow && (!canRequestWindow || Object.keys(selection).length !== 1)) return null;
+      // The wire has no list-without-switching request: a window list only
+      // arrives after a `mode: "windows"` viewer-mode request (kind 216), and
+      // that request replaces the running picture (MirrorSession.shareMacWindow).
+      // Keep the display so Cancel, an empty list or the timeout can go
+      // straight back to it, and reopen the route through the one restart path.
+      if (macWindow && liveScreenShare) {
+        const screenShare =
+          snapshot.share?.phase === "sharing" && snapshot.share.target === "screen"
+            ? snapshot.share
+            : null;
+        const displayId =
+          shownScreen?.id ?? snapshot.sources?.screen.currentDisplayId ?? screenShare?.displayId;
+        const label =
+          shownScreen?.label ??
+          snapshot.sources?.screen.displays.find((display) => display.id === displayId)?.name;
+        returnToScreenRef.current = {
+          ...(displayId !== undefined ? { displayId } : {}),
+          ...(label !== undefined ? { label } : {}),
+        };
+        setWindowSwitchAsk((ask) => ask + 1);
+        return { ok: true };
+      }
       const token = captureToken();
       const { owner } = token;
       const windowRevoked = () =>
@@ -2177,6 +2214,7 @@ export function useMirrorSession(
       retireDirectStart,
       retireWindow,
       isActionCurrent,
+      liveScreenShare,
       renderedOwner,
       shownScreen,
       snapshot.sources,
@@ -2307,6 +2345,12 @@ export function useMirrorSession(
       if (focus !== undefined) api.endRouteFocus(focus);
       const owner = token.owner;
       void api.stopSharingRoute(owner).catch(() => releaseAttempt(owner));
+      // The window list replaced a live Full Screen: leave it the same way
+      // the retry path does, by reconnecting and sharing that display again.
+      if (returnToScreenRef.current !== null) {
+        restoreScreenRef.current = true;
+        setWindowSwitchAsk((ask) => ask + 1);
+      }
       return;
     }
     if (restarting) {
@@ -2321,6 +2365,12 @@ export function useMirrorSession(
       sourcesRef.current = null;
       shareStateRef.current = null;
       setSnapshot((prev) => ({ ...prev, pendingWindow: null, share: null, sources: null }));
+    }
+    // Leaving a window list that replaced Full Screen goes back to it: the
+    // restart path reconnects and re-shares the remembered display.
+    if (returnToScreenRef.current !== null) {
+      restoreScreenRef.current = true;
+      setWindowSwitchAsk((ask) => ask + 1);
     }
   }, [
     macId,
@@ -2424,6 +2474,16 @@ export function useMirrorSession(
     snapshot.share,
   ]);
 
+  // The one switch into (or back out of) the window list runs through the
+  // restart path: it stops the old request, reopens the route and lets the ask
+  // below choose what to share next.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows a Share Source press that replaced a live Full Screen
+  useEffect(() => {
+    if (windowSwitchAsk === 0 || handledWindowSwitchRef.current === windowSwitchAsk) return;
+    handledWindowSwitchRef.current = windowSwitchAsk;
+    void restartWindow();
+  }, [restartWindow, windowSwitchAsk]);
+
   // Ask again only on the reconnected route's fresh offer; the restart's op
   // fences every answer. A definitive offer without the window picker is the
   // Mac's refusal, said once instead of looped.
@@ -2432,6 +2492,33 @@ export function useMirrorSession(
     const ask = windowAskRef.current;
     if (ask === null || ask.op !== windowAsk || ask.asked) return;
     if (windowRestartRef.current?.phase !== "running" || !mayAct()) return;
+    // The list replaced a live Full Screen and was left: the reconnected
+    // route shares that display again instead of asking for a window.
+    const restore = restoreScreenRef.current ? returnToScreenRef.current : null;
+    if (restore !== null) {
+      // The reconnected owner must be the rendered one: the token below is
+      // captured from this render, and the old link's owner would be refused.
+      if (renderedOwner !== attemptRef.current) return;
+      restoreScreenRef.current = false;
+      ask.asked = true;
+      void shareRoute({ target: "screen", displayId: restore.displayId }, restore.label).then(
+        (result) => {
+          if (windowRestartOp.current !== ask.op) return;
+          windowAskRef.current = null;
+          setWindowAsk(null);
+          if (result === null || !result.ok) {
+            commitWindowRestart({
+              phase: "failed",
+              message: result?.message ?? m(msg("The window list closed.")),
+            });
+            return;
+          }
+          returnToScreenRef.current = null;
+          commitWindowRestart(null);
+        },
+      );
+      return;
+    }
     if (!canRequestWindow) {
       const publication = snapshot.sources;
       if (publication !== null && isDefinitiveOffer(publication) && !hasWindowPicker(publication)) {
@@ -2456,7 +2543,15 @@ export function useMirrorSession(
         commitWindowRestart({ phase: "failed", message: result.message });
       }
     });
-  }, [canRequestWindow, commitWindowRestart, mayAct, shareRoute, snapshot.sources, windowAsk]);
+  }, [
+    canRequestWindow,
+    commitWindowRestart,
+    mayAct,
+    renderedOwner,
+    shareRoute,
+    snapshot.sources,
+    windowAsk,
+  ]);
 
   // The new request owns the chooser as soon as it exists: the retry is over.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retires the retry when the native window request appears
@@ -2469,6 +2564,15 @@ export function useMirrorSession(
       commitWindowRestart(null);
     }
   }, [commitWindowRestart, snapshot.pendingWindow]);
+
+  // A shared window is the person's answer: the Full Screen target it replaced
+  // is spent and must not be restored by a later Cancel.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the Mac's share state, which arrives outside React
+  useEffect(() => {
+    if (snapshot.share?.phase === "sharing" && snapshot.share.target === "window") {
+      returnToScreenRef.current = null;
+    }
+  }, [snapshot.share]);
 
   const pendingOffer = snapshot.pendingWindow ? snapshot.sources?.window.offer : undefined;
   const chooseWindow = useCallback(
