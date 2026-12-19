@@ -822,27 +822,29 @@ export function MirrorStage(props: {
       }
     : undefined;
 
-  // Before consent, the switch changes only this viewer's preference.
+  // Before consent, the switch changes only this viewer's preference. The rail
+  // keeps the same controls in every mode (#413): a window share draws the
+  // switch disabled, because native interprets Touchpad only on a full-display
+  // grant (the More menu says a window share uses Direct Touch).
   const inputModeControlState = session.control.inputMode;
-  const inputModeControl =
-    capsuleSlotFree && !windowShareLive
-      ? {
-          mode: inputModeControlState?.mode ?? "directTouch",
-          pending: inputModeControlState?.pending ?? false,
-          disabled:
-            !showPicture ||
-            MirrorView === null ||
-            inputModeControlState === null ||
-            !inputModeControlState.canSelect,
-          onSelect: (mode: MirrorInputMode) => {
-            if (!mayBeginOpening(openingRef.current) || !props.isRouteActive()) return;
-            if (inputModeControlState === null || !inputModeControlState.canSelect) return;
-            void inputModeControlState.select(mode).then((message) => {
-              if (message !== null) setNotice(message);
-            });
-          },
-        }
-      : undefined;
+  const inputModeControl = capsuleSlotFree
+    ? {
+        mode: inputModeControlState?.mode ?? "directTouch",
+        pending: inputModeControlState?.pending ?? false,
+        disabled:
+          !showPicture ||
+          MirrorView === null ||
+          inputModeControlState === null ||
+          !inputModeControlState.canSelect,
+        onSelect: (mode: MirrorInputMode) => {
+          if (!mayBeginOpening(openingRef.current) || !props.isRouteActive()) return;
+          if (inputModeControlState === null || !inputModeControlState.canSelect) return;
+          void inputModeControlState.select(mode).then((message) => {
+            if (message !== null) setNotice(message);
+          });
+        },
+      }
+    : undefined;
   /** The input mode a recreated screen had, put back once the grant can take it. */
   const restoredInput = useRef<MirrorInputMode | null>(keepScreen ? keptScreen.input : null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the kept choice is restored through the native control presentation, which arrives after mount

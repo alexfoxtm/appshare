@@ -153,6 +153,64 @@ describe("reserved bands and picture slot", () => {
     expect(chrome.content.width).toBe(438);
   });
 
+  test("Duo folded portrait: the top bar shares the band with the status block", () => {
+    const window = { width: 466, height: 678 };
+    // The status bar hidden by the Mirror leaves a short safe top; the block
+    // still reaches below it and is the band that matters.
+    const safeArea = { top: 24, bottom: 34, left: 0, right: 0 };
+    const status = { kind: "occlusion" as const, x: 266, y: 0, width: 200, height: 82 };
+    const camera = { kind: "occlusion" as const, x: 399.67, y: 29.33, width: 37, height: 37 };
+    const chrome = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        duo: true,
+        window,
+        safeArea,
+        metrics: {
+          ...window,
+          safeArea,
+          hasHinge: true,
+          horizontalSizeClass: "compact",
+          verticalBarEdge: "none",
+          reservedRegions: [camera, status],
+        },
+      }),
+    );
+    expect(chrome.device).toBe("duo");
+    expect(chrome.topBar).not.toBeNull();
+    // The bar keeps the free end of the band: no control sits under the
+    // status block, and the page below clears the whole band.
+    expect(overlap(chrome.topBar!, status)).toBe(false);
+    expect(chrome.topBar!.x + chrome.topBar!.width).toBeLessThanOrEqual(status.x);
+    expect(chrome.topBar!.y).toBe(0);
+    expect(chrome.content.y).toBeGreaterThanOrEqual(status.height);
+  });
+
+  test("Duo folded portrait: a leading status block pushes the bar right", () => {
+    const window = { width: 466, height: 678 };
+    const safeArea = { top: 82, bottom: 34, left: 0, right: 0 };
+    const status = { kind: "occlusion" as const, x: 0, y: 0, width: 200, height: 82 };
+    const chrome = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        duo: true,
+        window,
+        safeArea,
+        metrics: {
+          ...window,
+          safeArea,
+          hasHinge: true,
+          horizontalSizeClass: "compact",
+          verticalBarEdge: "none",
+          reservedRegions: [status],
+        },
+      }),
+    );
+    expect(chrome.topBar).not.toBeNull();
+    expect(overlap(chrome.topBar!, status)).toBe(false);
+    expect(chrome.topBar!.x).toBeGreaterThanOrEqual(status.x + status.width);
+  });
+
   test("Duo portrait keeps the Keyboard toggle in the bar, never beside the key strip", () => {
     const window = { width: 900, height: 1350 };
     const safeArea = { top: 32, bottom: 20, left: 0, right: 0 };

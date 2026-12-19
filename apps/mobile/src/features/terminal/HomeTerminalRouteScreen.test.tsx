@@ -1895,8 +1895,9 @@ it("keeps the keyboard trigger and the grid stable when the corner row cannot fi
 
 it("fills the screen edge to edge on a folded and an unfolded phone", async () => {
   // The cover and the inner display differ only in width: the grid still owns
-  // the whole safe column, and the corner key row below it is Terminal-colored
-  // chrome rather than a gray band over the screen background.
+  // the whole safe column, the corner key row below it is Terminal-colored
+  // chrome rather than a gray band over the screen background, and iOS keeps
+  // one readable text margin (Android's canvas already insets itself).
   for (const width of [412, 800]) {
     reset();
     mocks.window.width = width;
@@ -1907,7 +1908,7 @@ it("fills the screen edge to edge on a folded and an unfolded phone", async () =
       const slot = [...screen.container.querySelectorAll<HTMLElement>("div")].find(
         (element) => element.style.marginRight !== "" && element.style.paddingBottom !== "",
       )!;
-      expect(slot.style.marginLeft, `${width} dp left gutter`).toBe("0px");
+      expect(slot.style.marginLeft, `${width} dp left gutter`).toBe(isAndroid ? "0px" : "8px");
       expect(slot.style.marginRight, `${width} dp right gutter`).toBe("0px");
       const row = screen.container.querySelector('[aria-label="Show keyboard"]')
         ?.parentElement as HTMLElement | null;
