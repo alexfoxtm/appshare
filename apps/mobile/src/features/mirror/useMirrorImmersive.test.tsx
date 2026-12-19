@@ -24,6 +24,9 @@ const appState = vi.hoisted(() => {
   };
 });
 const native = vi.hoisted(() => ({ setSystemBarsHidden: vi.fn() }));
+const nativeState = vi.hoisted(() => ({
+  module: "present" as "present" | "missing" | "outdated",
+}));
 
 vi.mock("react-native", () => ({
   Platform: {
@@ -45,7 +48,12 @@ vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ setOptions: writer.setOptions }),
 }));
 vi.mock("expo", () => ({
-  requireOptionalNativeModule: () => (platform.os === "android" ? native : null),
+  requireOptionalNativeModule: () => {
+    if (platform.os !== "android") return null;
+    if (nativeState.module === "missing") return null;
+    if (nativeState.module === "outdated") return {};
+    return native;
+  },
 }));
 
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
@@ -90,6 +98,7 @@ beforeEach(() => {
   platform.os = "ios";
   writer.setOptions.mockClear();
   native.setSystemBarsHidden.mockClear();
+  nativeState.module = "present";
   appState.currentState = "active";
   appState.listeners.clear();
 });
@@ -143,6 +152,51 @@ test("iOS never touches the Android bars", async () => {
   await harness.render(<BarsProbe hidden />);
   expect(native.setSystemBarsHidden).not.toHaveBeenCalled();
   await harness.dispose();
+});
+
+test.each([
+  ["no native module", "missing"],
+  ["an older build without setSystemBarsHidden", "outdated"],
+] as const)(
+  "Android without a usable bars controller (%s) leaves the window bars alone",
+  async (_label, module) => {
+    platform.os = "android";
+    nativeState.module = module;
+    const harness = setup();
+    await harness.render(<BarsProbe hidden />);
+    expect(native.setSystemBarsHidden).not.toHaveBeenCalled();
+    expect(appState.listeners.size).toBe(0);
+    await harness.dispose();
+    expect(native.setSystemBarsHidden).not.toHaveBeenCalled();
+  },
+);
+
+test.each(["background", "inactive"])(
+  "Android mounting while %s keeps the bars shown until active",
+  async (state) => {
+    platform.os = "android";
+    appState.currentState = state;
+    const harness = setup();
+    await harness.render(<BarsProbe hidden />);
+    expect(native.setSystemBarsHidden).toHaveBeenLastCalledWith(false);
+    await act(async () => appState.emit("active"));
+    expect(native.setSystemBarsHidden).toHaveBeenLastCalledWith(true);
+    await harness.dispose();
+  },
+);
+
+test("unmount stops following app state and restores the bars", async () => {
+  platform.os = "android";
+  const harness = setup();
+  await harness.render(<BarsProbe hidden />);
+  expect(appState.listeners.size).toBe(1);
+  native.setSystemBarsHidden.mockClear();
+  await harness.dispose();
+  expect(native.setSystemBarsHidden).toHaveBeenCalledTimes(1);
+  expect(native.setSystemBarsHidden).toHaveBeenLastCalledWith(false);
+  expect(appState.listeners.size).toBe(0);
+  appState.emit("background");
+  expect(native.setSystemBarsHidden).toHaveBeenCalledTimes(1);
 });
 
 const shown = { top: 59, bottom: 34, left: 0, right: 84 };
@@ -250,5 +304,27 @@ test("a new geometry drops the hold", async () => {
     />,
   );
   expect(records.at(-1)?.insets).toEqual({ top: 0, bottom: 21, left: 59, right: 59 });
+  await harness.dispose();
+});
+
+test("a keyboard height is not remembered as bar room through the hook", async () => {
+  const harness = setup();
+  await harness.render(
+    <HoldProbe
+      geometry="390x844"
+      insets={{ ...shown, bottom: 300 }}
+      metrics={null}
+      barsHidden={false}
+      keyboardOwnsBottom
+    />,
+  );
+  expect(records.at(-1)?.insets).toEqual({ ...shown, bottom: 300 });
+  await harness.render(
+    <HoldProbe geometry="390x844" insets={shown} metrics={null} barsHidden={false} />,
+  );
+  await harness.render(
+    <HoldProbe geometry="390x844" insets={{ ...hidden, bottom: 0 }} metrics={null} barsHidden />,
+  );
+  expect(records.at(-1)?.insets).toEqual({ top: 59, bottom: 34, left: 0, right: 84 });
   await harness.dispose();
 });
