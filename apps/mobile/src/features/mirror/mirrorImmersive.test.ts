@@ -121,6 +121,48 @@ test("a keyboard height is never remembered as bar room", () => {
   expect(heldMirrorInsets(hold, { ...hidden, bottom: 0 }, false).bottom).toBe(34);
 });
 
+test("a keyboard dismissed before the first bar report still records the bar's bottom", () => {
+  // The keyboard is up on the first observation: only its edge is known.
+  const keyboardUp = observeInsetHold(null, {
+    geometry: "390x844",
+    insets: { ...shown, bottom: 300 },
+    metrics: null,
+    barsHidden: false,
+    keyboardOwnsBottom: true,
+  });
+  // It closes with the navigation bar showing: only the bottom moves, and it
+  // must still be stored even though the hold's identity does not otherwise change.
+  const settled = observeInsetHold(keyboardUp, {
+    geometry: "390x844",
+    insets: shown,
+    metrics: null,
+    barsHidden: false,
+    keyboardOwnsBottom: false,
+  });
+  // The bars now hide: the bar's room is still remembered.
+  expect(heldMirrorInsets(settled, { ...hidden, bottom: 0 }, false).bottom).toBe(34);
+});
+
+test("a bottom that arrives after the first observation is stored", () => {
+  // The first report already has the bars hidden but no bottom inset yet.
+  const first = observeInsetHold(null, {
+    geometry: "390x844",
+    insets: { ...shown, bottom: 0 },
+    metrics: null,
+    barsHidden: true,
+    keyboardOwnsBottom: false,
+  });
+  // The navigation bar's room arrives later: only the bottom moves.
+  const later = observeInsetHold(first, {
+    geometry: "390x844",
+    insets: { ...shown, bottom: 48 },
+    metrics: null,
+    barsHidden: true,
+    keyboardOwnsBottom: false,
+  });
+  expect(heldMirrorInsets(later, { ...hidden, bottom: 0 }, false).bottom).toBe(48);
+});
+
 test("a repeat report keeps the hold's identity, so the effect does not loop", () => {
   const hold = observeInsetHold(null, {
     geometry: "390x844",

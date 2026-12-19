@@ -103,6 +103,7 @@ export function observeInsetHold(
       : previous.metrics;
   const unchanged =
     edges.top === previous.edges.top &&
+    edges.bottom === previous.edges.bottom &&
     edges.left === previous.edges.left &&
     edges.right === previous.edges.right &&
     metrics === previous.metrics &&
