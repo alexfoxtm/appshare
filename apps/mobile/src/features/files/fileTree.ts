@@ -96,28 +96,30 @@ function flattenNode(
   depth: number,
   expanded: ReadonlySet<string>,
   searchResultPaths: ReadonlySet<string> | null,
+  parentMatches = false,
 ): boolean {
   const isSearching = searchResultPaths !== null;
   const matches = searchResultPaths?.has(node.path) ?? false;
+  const kept = parentMatches || matches;
   let descendantMatches = false;
   const start = output.length;
   output.push({ node, depth });
 
   if (node.kind === "directory" && (expanded.has(node.path) || isSearching)) {
     for (const child of node.children) {
-      if (flattenNode(output, child, depth + 1, expanded, searchResultPaths)) {
+      if (flattenNode(output, child, depth + 1, expanded, searchResultPaths, kept)) {
         descendantMatches = true;
       }
     }
   }
 
-  const visible = !isSearching || matches || descendantMatches;
+  const visible = !isSearching || kept || descendantMatches;
   if (!visible) {
     output.length = start;
     return false;
   }
 
-  return matches || descendantMatches;
+  return kept || descendantMatches;
 }
 
 export function flattenFileTree(input: {

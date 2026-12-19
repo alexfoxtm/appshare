@@ -219,6 +219,57 @@ it("shows a failed subfolder's error, and Try Again reloads that folder", async 
   }
 });
 
+it("loads folders the search has not opened yet, and waits before saying no files were found", async () => {
+  const ui = setup();
+  const onLoadDirectory = vi.fn();
+  try {
+    await ui.render({
+      entries: [{ path: "photos", kind: "directory" }],
+      searchQuery: "one",
+      searchResultPaths: new Set(),
+      loadingDirectories: new Set(["photos"]),
+      onLoadDirectory,
+    });
+    expect(onLoadDirectory).toHaveBeenCalledWith("photos");
+    expect(ui.text()).not.toContain("No files found");
+
+    await ui.render({
+      entries: [
+        { path: "photos", kind: "directory" },
+        { path: "photos/one.png", kind: "file" },
+      ],
+      searchQuery: "one",
+      searchResultPaths: new Set(["photos/one.png"]),
+      onLoadDirectory,
+    });
+    expect(ui.button("one.png")).toBeTruthy();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("keeps a matched folder's loaded children in the search without touching expansion", async () => {
+  const ui = setup();
+  const setExpandedPaths = vi.fn();
+  try {
+    await ui.render({
+      entries: [
+        { path: "docs", kind: "directory" },
+        { path: "docs/readme.txt", kind: "file" },
+      ],
+      expandedPaths: new Set(["docs"]),
+      setExpandedPaths,
+      searchQuery: "docs",
+      searchResultPaths: new Set(["docs"]),
+    });
+    expect(ui.button("docs")).toBeTruthy();
+    expect(ui.button("readme.txt")).toBeTruthy();
+    expect(setExpandedPaths).not.toHaveBeenCalled();
+  } finally {
+    await ui.dispose();
+  }
+});
+
 it("keeps an empty folder that loaded fine empty, without an error", async () => {
   const ui = setup();
   try {

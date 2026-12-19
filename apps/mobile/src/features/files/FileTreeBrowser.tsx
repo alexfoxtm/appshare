@@ -181,6 +181,7 @@ export function FileTreeBrowser(props: {
     onPreviewFile,
     onSelectFile,
     loadingDirectories,
+    searchResultPaths,
     selectedPath: controlledSelectedPath,
   } = props;
   const pendingSelectionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -193,7 +194,7 @@ export function FileTreeBrowser(props: {
   const visibleNodes = flattenFileTree({
     nodes: tree,
     expanded: expandedPaths,
-    searchResultPaths: props.searchResultPaths,
+    searchResultPaths,
   });
 
   const { revealSelection } = props;
@@ -202,17 +203,19 @@ export function FileTreeBrowser(props: {
     revealSelection(controlledSelectedPath);
   }, [controlledSelectedPath, revealSelection]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests listings for expanded directories that are not yet loaded or pending
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests listings for expanded directories, and every directory while searching, that are not yet loaded or pending
   useEffect(() => {
+    const searching = searchResultPaths !== null;
     const visit = (nodes: ReadonlyArray<FileTreeNode>) => {
       for (const node of nodes) {
-        if (node.kind !== "directory" || !expandedPaths.has(node.path)) continue;
+        if (node.kind !== "directory") continue;
+        if (!searching && !expandedPaths.has(node.path)) continue;
         onLoadDirectory(node.path);
         visit(node.children);
       }
     };
     visit(tree);
-  }, [tree, expandedPaths, onLoadDirectory]);
+  }, [tree, expandedPaths, onLoadDirectory, searchResultPaths]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the pending selection timer on unmount
   useEffect(
@@ -345,7 +348,7 @@ export function FileTreeBrowser(props: {
                 />
               </View>
             </>
-          ) : props.isPending ? (
+          ) : props.isPending || (searchResultPaths !== null && loadingDirectories.size > 0) ? (
             <AppActivityIndicator size="small" />
           ) : (
             <>
