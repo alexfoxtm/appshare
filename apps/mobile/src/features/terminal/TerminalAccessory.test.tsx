@@ -210,6 +210,10 @@ it("names the modifiers and Clear, and keeps the latched modifier selected", asy
     expect(screen.button("Command key").getAttribute("aria-selected")).toBe("true");
     expect(screen.button("Control key").getAttribute("aria-selected")).toBe("false");
     expect(screen.hasButton("Clear")).toBe(true);
+    // Control is selected only when Control is the latched modifier.
+    await screen.mount({ pendingModifier: "ctrl" });
+    expect(screen.button("Control key").getAttribute("aria-selected")).toBe("true");
+    expect(screen.button("Command key").getAttribute("aria-selected")).toBe("false");
     // Another host swaps the second modifier: Control then Alt, never the
     // Mac's Option name.
     await screen.mount({ hostPlatform: "windows", pendingModifier: null });
@@ -217,6 +221,10 @@ it("names the modifiers and Clear, and keeps the latched modifier selected", asy
     expect(screen.button("Control key").getAttribute("aria-selected")).toBe("false");
     expect(screen.button("Alt key")).toBeTruthy();
     expect(screen.hasButton("Option key")).toBe(false);
+    // On a non-Mac host Alt carries the Meta latch and shows it selected.
+    await screen.mount({ hostPlatform: "windows", pendingModifier: "meta" });
+    expect(screen.button("Alt key").getAttribute("aria-selected")).toBe("true");
+    expect(screen.button("Control key").getAttribute("aria-selected")).toBe("false");
   } finally {
     await screen.dispose();
   }
@@ -295,6 +303,89 @@ test("a held arrow repeats after about 400 ms at about twelve a second until rel
     expect(onPress).toHaveBeenCalledTimes(6);
     await advance(2000);
     expect(onPress).toHaveBeenCalledTimes(6);
+  } finally {
+    await screen.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test("a cancelled hold stops repeating and leaves the next tap live", async () => {
+  vi.useFakeTimers();
+  const onPress = vi.fn();
+  const screen = setup();
+  try {
+    await screen.mount({ onPress });
+    const left = screen.button("Arrow left key");
+    await pressIn(left);
+    await advance(400);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    // RN cancels the gesture with a press-out and no press: the hold ends.
+    await act(async () => {
+      left.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    });
+    await advance(2000);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    // A cancelled hold left no suppression behind: the next quick tap sends once.
+    const right = screen.button("Arrow right key");
+    await pressIn(right);
+    await advance(200);
+    await release(right);
+    expect(onPress).toHaveBeenCalledTimes(2);
+    expect(onPress.mock.calls[1]?.[0]).toMatchObject({ key: "right" });
+    await advance(2000);
+    expect(onPress).toHaveBeenCalledTimes(2);
+  } finally {
+    await screen.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test("a new arrow hold ends the previous one", async () => {
+  vi.useFakeTimers();
+  const onPress = vi.fn();
+  const keys = () => onPress.mock.calls.map(([action]) => (action as { key: string }).key);
+  const screen = setup();
+  try {
+    await screen.mount({ onPress });
+    await pressIn(screen.button("Arrow left key"));
+    await advance(400);
+    expect(keys()).toEqual(["left"]);
+    // A second finger on another arrow retires the first hold before it repeats again.
+    const right = screen.button("Arrow right key");
+    await pressIn(right);
+    await advance(399);
+    expect(keys()).toEqual(["left"]);
+    await advance(1);
+    expect(keys()).toEqual(["left", "right"]);
+    await advance(83);
+    expect(keys()).toEqual(["left", "right", "right"]);
+    await release(right);
+    await advance(2000);
+    expect(keys()).toEqual(["left", "right", "right"]);
+  } finally {
+    await screen.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test("a running hold sends through the latest press callback", async () => {
+  vi.useFakeTimers();
+  const first = vi.fn();
+  const second = vi.fn();
+  const screen = setup();
+  try {
+    await screen.mount({ onPress: first });
+    const left = screen.button("Arrow left key");
+    await pressIn(left);
+    await advance(200);
+    await screen.mount({ onPress: second });
+    await advance(200);
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(second.mock.calls[0]?.[0]).toMatchObject({ key: "left" });
+    await release(left);
+    await advance(2000);
+    expect(second).toHaveBeenCalledTimes(1);
   } finally {
     await screen.dispose();
     vi.useRealTimers();
@@ -431,6 +522,36 @@ test("a screen reader keeps every key one press at a time", async () => {
     expect(onPress).toHaveBeenCalledTimes(1);
   } finally {
     reader.enabled = false;
+    await screen.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test("turning a screen reader on stops a running hold", async () => {
+  vi.useFakeTimers();
+  const onPress = vi.fn();
+  const screen = setup();
+  try {
+    await screen.mount({ onPress });
+    await act(async () => {});
+    const left = screen.button("Arrow left key");
+    await pressIn(left);
+    await advance(400);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      for (const listener of reader.listeners) listener(true);
+    });
+    await advance(2000);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    // The released hold was not also a tap; the next key stays one press.
+    await release(left);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    await pressIn(left);
+    await advance(2000);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    await release(left);
+    expect(onPress).toHaveBeenCalledTimes(2);
+  } finally {
     await screen.dispose();
     vi.useRealTimers();
   }
