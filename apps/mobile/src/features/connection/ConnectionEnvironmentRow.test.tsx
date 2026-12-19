@@ -211,6 +211,99 @@ it("a switched-off server is announced as Off", () => {
   expect(ui.row().getAttribute("aria-label")).toMatch(/\bOff\b/);
 });
 
+const announcementCases: ReadonlyArray<{
+  readonly name: string;
+  readonly diagnosis: { readonly headline: string } | null;
+  readonly connectionState: { readonly phase: string; readonly attempt: number };
+  readonly statusText: string;
+  readonly freeze: boolean;
+  readonly environment?: Partial<ConnectedEnvironmentSummary>;
+  readonly expected: string;
+}> = [
+  {
+    name: "an offline row announces its status",
+    diagnosis: null,
+    connectionState: { phase: "offline", attempt: 0 },
+    statusText: "Offline",
+    freeze: false,
+    expected: "Expand details for Mac Studio. Offline",
+  },
+  {
+    name: "a diagnosis replaces the status text",
+    diagnosis: { headline: "Couldn't reach Mac Studio" },
+    connectionState: { phase: "offline", attempt: 0 },
+    statusText: "Offline",
+    freeze: false,
+    expected: "Expand details for Mac Studio. Couldn't reach Mac Studio",
+  },
+  {
+    name: "an offline state does not announce a retry attempt",
+    diagnosis: { headline: "Couldn't reach Mac Studio" },
+    connectionState: { phase: "offline", attempt: 2 },
+    statusText: "Offline",
+    freeze: false,
+    expected: "Expand details for Mac Studio. Couldn't reach Mac Studio",
+  },
+  {
+    name: "a retry without an attempt is not announced",
+    diagnosis: { headline: "Couldn't reach Mac Studio" },
+    connectionState: { phase: "reconnecting", attempt: 0 },
+    statusText: "Offline",
+    freeze: false,
+    expected: "Expand details for Mac Studio. Couldn't reach Mac Studio",
+  },
+  {
+    name: "a retry attempt without a diagnosis leaves the status alone",
+    diagnosis: null,
+    connectionState: { phase: "reconnecting", attempt: 2 },
+    statusText: "Reconnecting...",
+    freeze: false,
+    expected: "Expand details for Mac Studio. Reconnecting...",
+  },
+  {
+    name: "a freeze notice is announced with the status",
+    diagnosis: null,
+    connectionState: { phase: "offline", attempt: 0 },
+    statusText: "Offline",
+    freeze: true,
+    expected:
+      "Expand details for Mac Studio. Offline. Mac Studio froze for 5s. AppShare on Mac Studio was too busy to answer.",
+  },
+  {
+    name: "an empty status falls back to the row action",
+    diagnosis: null,
+    connectionState: { phase: "offline", attempt: 0 },
+    statusText: "",
+    freeze: false,
+    expected: "Expand details for Mac Studio",
+  },
+  {
+    name: "a switched-off unsupported server announces its status instead of Off",
+    diagnosis: null,
+    connectionState: { phase: "offline", attempt: 0 },
+    statusText: "Client not supported",
+    freeze: false,
+    environment: { isEnabled: false, connectionState: "unsupported" },
+    expected: "Expand details for Mac Studio. Client not supported",
+  },
+];
+
+it.each(announcementCases)("$name", (testCase) => {
+  harness.diagnosis = testCase.diagnosis;
+  harness.connectionState = testCase.connectionState;
+  harness.statusText = testCase.statusText;
+  harness.freeze = testCase.freeze;
+  try {
+    using ui = setup(environment(testCase.environment));
+    expect(ui.row().getAttribute("aria-label")).toBe(testCase.expected);
+  } finally {
+    harness.diagnosis = null;
+    harness.connectionState = { phase: "offline", attempt: 0 };
+    harness.statusText = "Offline";
+    harness.freeze = false;
+  }
+});
+
 it("a failing server is announced with its diagnosis, retry attempt and freeze notice", () => {
   harness.diagnosis = { headline: "Couldn't reach Mac Studio" };
   harness.connectionState = { phase: "reconnecting", attempt: 2 };
