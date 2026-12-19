@@ -49,6 +49,8 @@ const harness = vi.hoisted(() => ({
   dimensions: { width: 375, height: 667, fontScale: 1, scale: 2 },
   rtl: false,
   translations: [] as number[],
+  /** Springs started: reduce motion on snaps with setValue instead. */
+  springs: 0,
   focused: true,
   navigation: {
     isFocused: () => harness.focused,
@@ -85,6 +87,11 @@ const harness = vi.hoisted(() => ({
   },
   /** The optional native module this build links; null is a build without it. */
   nativeModule: null as unknown,
+  /** Whether the reduce-motion ask waits for a settle; the pending promise is kept here. */
+  holdMotionAsk: false,
+  pendingMotionAsk: null as { reject: (error: unknown) => void } | null,
+  /** The section's reduceMotionChanged callback while it is mounted. */
+  motionListeners: [] as Array<(enabled: boolean) => void>,
 }));
 
 vi.mock("../../state/preferences", () => ({ saveMobilePreferences: {} }));
@@ -114,8 +121,21 @@ vi.mock("react-native", async () => {
   return {
     AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
     AccessibilityInfo: {
-      addEventListener: () => ({ remove: () => {} }),
-      isReduceMotionEnabled: async () => false,
+      addEventListener: (event: string, listener: (enabled: boolean) => void) => {
+        if (event !== "reduceMotionChanged") return { remove: () => {} };
+        harness.motionListeners.push(listener);
+        return {
+          remove: () => {
+            harness.motionListeners = harness.motionListeners.filter((entry) => entry !== listener);
+          },
+        };
+      },
+      isReduceMotionEnabled: () =>
+        harness.holdMotionAsk
+          ? new Promise<boolean>((_resolve, reject) => {
+              harness.pendingMotionAsk = { reject };
+            })
+          : Promise.resolve(false),
       setAccessibilityFocus: harness.focus,
       announceForAccessibility: harness.announce,
     },
@@ -135,6 +155,7 @@ vi.mock("react-native", async () => {
         React.createElement("div", null, props.children),
       spring: (_value: unknown, config: { readonly toValue?: number }) => ({
         start: () => {
+          harness.springs += 1;
           // Record the settle target so a test sees the direction the row opens.
           if (typeof config.toValue === "number") harness.translations.push(config.toValue);
         },
@@ -525,6 +546,7 @@ afterEach(() => {
   harness.dimensions.scale = 2;
   harness.rtl = false;
   harness.translations = [];
+  harness.springs = 0;
   harness.focused = true;
   harness.navigationListeners = {};
   harness.navigation.navigate.mockClear();
@@ -537,6 +559,9 @@ afterEach(() => {
   harness.onLayout = null;
   harness.panHandlers = {};
   harness.touchHeld = false;
+  harness.holdMotionAsk = false;
+  harness.pendingMotionAsk = null;
+  harness.motionListeners = [];
   harness.sheet = null;
   vi.mocked(home.forgetHomeMac).mockReset();
   vi.mocked(confirm).mockReset();
@@ -1374,6 +1399,83 @@ it("mirrors the swipe direction and translation in RTL for list and grid", async
       await section[Symbol.dispose]();
     }
   }
+});
+
+it("stays at reduce-motion off with no unhandled rejection when the motion ask rejects", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  const flush = async () => {
+    await act(async () => {
+      await Promise.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+    });
+  };
+  harness.rows = [studio];
+  harness.holdMotionAsk = true;
+  harness.translations = [];
+  let section: Awaited<ReturnType<typeof setup>> | null = null;
+  try {
+    section = await setup({ layout: "list" });
+    // The system will not answer: the section still renders and animates.
+    await flush();
+    expect(section.text()).toContain("Saved Macs");
+    await swipeRow(-60);
+    expect(harness.translations.at(-1)).toBe(-80);
+    expect(harness.motionListeners).toHaveLength(1);
+
+    // The rejection lands while mounted: no unhandled rejection escapes.
+    await act(async () => {
+      harness.pendingMotionAsk!.reject(new Error("unavailable"));
+      await flush();
+    });
+    expect(unhandled).toEqual([]);
+    expect(section.text()).toContain("Saved Macs");
+    await swipeRow(60);
+    expect(harness.translations.at(-1)).toBe(0);
+  } finally {
+    await section?.[Symbol.dispose]();
+    process.off("unhandledRejection", onUnhandled);
+  }
+  expect(harness.motionListeners).toHaveLength(0);
+
+  // A rejection that lands after unmount is quiet too.
+  harness.holdMotionAsk = true;
+  const unmounted = await setup({ layout: "list" });
+  expect(harness.motionListeners).toHaveLength(1);
+  const lateAsk = harness.pendingMotionAsk!;
+  await unmounted[Symbol.dispose]();
+  expect(harness.motionListeners).toHaveLength(0);
+  await act(async () => {
+    lateAsk.reject(new Error("unavailable"));
+    await flush();
+  });
+  expect(unhandled).toEqual([]);
+});
+
+it("a reduceMotionChanged event still updates the section after a rejected motion ask", async () => {
+  harness.rows = [studio];
+  harness.holdMotionAsk = true;
+  harness.translations = [];
+  using section = await setup({ layout: "list" });
+  await act(async () => {
+    harness.pendingMotionAsk!.reject(new Error("unavailable"));
+    await Promise.resolve();
+  });
+  harness.springs = 0;
+  await swipeRow(-40);
+  // The unanswered ask left the preference at reduce-motion off: the row springs open.
+  expect(harness.translations.at(-1)).toBe(-80);
+  expect(harness.springs).toBeGreaterThan(0);
+  const listener = harness.motionListeners.at(-1);
+  expect(listener).toBeDefined();
+  await act(async () => listener!(true));
+  // With reduce motion on, the row snaps back with no spring.
+  harness.springs = 0;
+  await swipeRow(-40);
+  expect(harness.springs).toBe(0);
 });
 
 it("keeps the row closed and never forgets when the drag opposes the reading direction", async () => {

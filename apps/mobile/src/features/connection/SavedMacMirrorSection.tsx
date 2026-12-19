@@ -110,9 +110,14 @@ function useReduceMotion() {
     const subscription = AccessibilityInfo.addEventListener("reduceMotionChanged", (enabled) => {
       if (mounted) setReduceMotion(enabled);
     });
-    void AccessibilityInfo.isReduceMotionEnabled().then((enabled) => {
-      if (mounted) setReduceMotion(enabled);
-    });
+    void AccessibilityInfo.isReduceMotionEnabled().then(
+      (enabled) => {
+        if (mounted) setReduceMotion(enabled);
+      },
+      () => {
+        // Unanswered preference stays at reduce-motion off, with no notice.
+      },
+    );
     return () => {
       mounted = false;
       subscription.remove();
