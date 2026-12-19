@@ -1,6 +1,6 @@
-// mic-trust: MicrophoneGrant against an IdentityStore fake. One grant per pairing identity, kept in
-// the trust list; the first arm asks, later ones do not; revoke keeps the pairing; old lists decode
-// and re-encode unchanged.
+// mic-trust: MicrophoneGrant against an IdentityStore fake. Pairing is the microphone permission
+// (#488); the stored grant is kept but never gates an arm; revoke keeps the pairing; old lists
+// decode and re-encode unchanged.
 import Foundation
 import Security
 
