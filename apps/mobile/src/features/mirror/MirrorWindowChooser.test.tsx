@@ -52,6 +52,8 @@ const harness = vi.hoisted(() => ({
   openAsks: [] as { offerId: string; choiceId: string }[],
   /** Every Image render, so a test can count which slots drew again. */
   imageRenders: [] as { uri: string; contentFit?: string }[],
+  /** The arguments the stage passed to the session hook on its latest render. */
+  sessionArgs: [] as unknown[],
 }));
 
 const choice = (id: string, app: string, title: string, detail?: string): WindowChoice => ({
@@ -143,7 +145,10 @@ function session(overrides: Record<string, unknown> = {}) {
 let current = session();
 
 vi.mock("./useMirrorSession", () => ({
-  useMirrorSession: () => current,
+  useMirrorSession: (...args: unknown[]) => {
+    harness.sessionArgs = args;
+    return current;
+  },
 }));
 vi.mock("./useMirrorKeyboard", () => ({
   useMirrorKeyboard: () => ({
@@ -431,12 +436,13 @@ const stageProps = {
   onClose: () => {},
 };
 
-async function renderStage() {
+async function renderStage(initialProps: { resuming?: boolean } = {}) {
+  let props = initialProps;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   const root = createRoot(container);
   await act(async () => {
-    root.render(<MirrorStage {...stageProps} />);
+    root.render(<MirrorStage {...stageProps} {...props} />);
   });
   const button = (label: string) =>
     container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
@@ -496,9 +502,10 @@ async function renderStage() {
         input.dispatchEvent(new Event("input", { bubbles: true }));
       });
     },
-    async rerender() {
+    async rerender(next: { resuming?: boolean } = props) {
+      props = next;
       await act(async () => {
-        root.render(<MirrorStage {...stageProps} />);
+        root.render(<MirrorStage {...stageProps} {...props} />);
       });
     },
     async [Symbol.asyncDispose]() {
@@ -521,6 +528,7 @@ beforeEach(() => {
   harness.installedAsks = [];
   harness.openAsks = [];
   harness.imageRenders = [];
+  harness.sessionArgs = [];
   // The same object all along: the facade resolves the native module once.
   harness.nativeModule.getWindowArtwork = async () => harness.heldArtwork;
   harness.nativeModule.addListener = (name, listener) => {
@@ -578,6 +586,14 @@ it("keeps the chooser hidden only while a returning window is being resolved", a
   current = session({ windowResuming: false });
   await ui.rerender();
   expect(ui.text()).toContain("Choose a window");
+});
+
+it("forwards the returning press flag to the session hook", async () => {
+  await using ui = await renderStage({ resuming: true });
+  expect(harness.sessionArgs[11]).toBe(true);
+
+  await ui.rerender({ resuming: false });
+  expect(harness.sessionArgs[11]).toBe(false);
 });
 
 it("draws every window filter chip at the 44 pt target and keeps the pick marked", async () => {
@@ -758,6 +774,23 @@ it("replaces a failed or empty list with Try again", async () => {
   await ui.rerender();
   expect(ui.button("Try again")).not.toBeNull();
   await ui.press("Try again");
+  expect(restarts.count).toBe(2);
+});
+
+it("offers Try again and pull to refresh when the Mac denies the window list", async () => {
+  const restarts = { count: 0 };
+  current = session({
+    pendingOffer: { ...offerA, phase: "denied", choices: [] },
+    restartWindow: () => {
+      restarts.count += 1;
+    },
+  });
+  await using ui = await renderStage();
+  expect(ui.text()).toContain("The Mac did not allow window sharing.");
+  expect(ui.button("Refresh")).toBeNull();
+  await ui.press("Try again");
+  expect(restarts.count).toBe(1);
+  await ui.press("Pull to refresh");
   expect(restarts.count).toBe(2);
 });
 
