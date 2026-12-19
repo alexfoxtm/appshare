@@ -13,7 +13,9 @@ import {
   applySendFilesTap,
   clearSendFilesAnnouncement,
   createSendFilesModel,
+  failHomeFilesPick,
   receiveHomeFiles,
+  receiveHomeFilesPick,
   sendFilesView,
   type SendFilesButton,
   type SendFilesModel,
@@ -230,12 +232,22 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
     if (!call) return;
     try {
       switch (call.kind) {
-        case "pick":
+        case "pick": {
           lastPick.current = call.source;
-          void pickHomeFiles(owner, call.source).catch(() => {
-            // A build that lost the module shows no event; the list stays.
-          });
+          void pickHomeFiles(owner, call.source)
+            .then((outcome) => {
+              if (!live.current) return;
+              const latest = modelRef.current;
+              if (latest) commit(receiveHomeFilesPick(latest, outcome));
+            })
+            .catch(() => {
+              // A picker that never opened must say so; the list stays.
+              if (!live.current) return;
+              const latest = modelRef.current;
+              if (latest) commit(failHomeFilesPick(latest));
+            });
           return;
+        }
         case "remove":
           removeHomeFile(owner, call.id);
           return;
@@ -326,6 +338,7 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
       case "add-more":
         return {
           label: gt`Add More`,
+          disabled: view.pickDisabled,
           onPress: () => runTap({ kind: "pick", source: lastPick.current }),
         };
       case "cancel":
@@ -339,6 +352,7 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
       case "send-more":
         return {
           label: gt`Send More`,
+          disabled: view.pickDisabled,
           onPress: () => runTap({ kind: "pick", source: lastPick.current }),
         };
       case "try-again":
@@ -391,6 +405,7 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
     <SendFilesView
       title={gt`Send to ${{ macName }}`}
       {...(view.sentence ? { stateLine: view.sentence } : {})}
+      {...(view.notice ? { notice: view.notice } : {})}
       guidance={guidance}
       {...(percent !== null && sendingItem
         ? { progress: { label: sendingItem.name, percent } }

@@ -253,6 +253,8 @@ private struct HomeFileProbe {
     }
     try wireRules()
     print("PASS wire rules: exact Hello, names, offers, chunks, receipts, sender window, link watch")
+    try pickCapSplit()
+    print("PASS a pick past the 50-file cap is counted as refused, never dropped")
     try macRefusalWords()
     print("PASS Mac refusal reasons map to words the screen has, never their codes")
     try await exactHelloAndNoEarlySend()
@@ -421,6 +423,21 @@ private struct HomeFileProbe {
     let legacy = HomeFilesList(locked: false, hostFileReceive: 1)
     precondition(older.observe(legacy, at: 0, notAllowedHint: 2, supportDeadline: 3) == .waiting)
     precondition(older.observe(legacy, at: 3.5, notAllowedHint: 2, supportDeadline: 3) == .outdated)
+  }
+
+  // MARK: - Pick cap
+
+  /// The document picker ignores its selection limit: everything past the room
+  /// left is counted as refused so the screen can say it, never dropped.
+  static func pickCapSplit() throws {
+    precondition(
+      HomeFilesPickFit.of(count: 60, limit: 50) == HomeFilesPickFit(accepted: 50, trimmed: 10))
+    precondition(
+      HomeFilesPickFit.of(count: 3, limit: 50) == HomeFilesPickFit(accepted: 3, trimmed: 0))
+    precondition(
+      HomeFilesPickFit.of(count: 3, limit: 0) == HomeFilesPickFit(accepted: 0, trimmed: 3))
+    precondition(
+      HomeFilesPickFit.of(count: 0, limit: 50) == HomeFilesPickFit(accepted: 0, trimmed: 0))
   }
 
   // MARK: - Mac refusal words
