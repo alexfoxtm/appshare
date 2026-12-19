@@ -1299,7 +1299,7 @@ final class MirrorSession {
     publishSources()
   }
 
-  /// Kind 225: the shared window's picture stopped moving for a named reason,
+  /// Kind 226: the shared window's picture stopped moving for a named reason,
   /// or is back (`{}`, the host's nil reason). Only the exact window share can
   /// wait; a malformed body or a reason this build does not know is ignored,
   /// so the last word stands instead of clearing on a guess.

@@ -150,8 +150,8 @@ private struct HomeTerminalWireProbe {
     precondition(!HomeTerminalDelivery.admits(wireKind: 50, terminalMode: true, pictureGranted: true))
     precondition(!HomeTerminalDelivery.admits(wireKind: 14, terminalMode: false, filesMode: true, pictureGranted: true))
     precondition(
-      HomeTerminalDelivery.admits(wireKind: 225, terminalMode: false, pictureGranted: false))
-    precondition(!HomeTerminalDelivery.admits(wireKind: 225, terminalMode: true, pictureGranted: true))
+      HomeTerminalDelivery.admits(wireKind: 226, terminalMode: false, pictureGranted: false))
+    precondition(!HomeTerminalDelivery.admits(wireKind: 226, terminalMode: true, pictureGranted: true))
   }
 
   private static func resizeOrdering() {
