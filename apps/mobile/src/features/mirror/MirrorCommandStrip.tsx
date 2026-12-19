@@ -18,6 +18,7 @@ import {
 } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
+import { startKeyHoldRepeat, type KeyHoldRepeat } from "../../lib/keyHoldRepeat";
 import {
   MIRROR_FUNCTION_KEYS,
   MIRROR_MODIFIER_KEYS,
@@ -32,10 +33,6 @@ import { MIRROR_KEY_ROW, type MirrorKey, type MirrorKeyName } from "./mirrorKeys
 
 /** The same target rule as the capsule's chips: 44 pt iOS, 48 dp Android. */
 const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
-
-/** A hold repeats after this long, then about twelve times a second. */
-const HOLD_DELAY_MS = 400;
-const REPEAT_INTERVAL_MS = 83;
 
 /** The strip's own surface: the edge fade paints over the row in it. */
 const STRIP_SURFACE = "#141517";
@@ -55,11 +52,8 @@ type KeyHold = {
   readonly usage: number;
   /** The latch the hold carries: fixed for every repeat of this hold. */
   readonly modifiers: MirrorModifierBits;
-  timer: ReturnType<typeof setTimeout> | null;
-  /** Wakes the loop's pause on a stop; a cleared timer alone would leak it. */
-  wake: (() => void) | null;
-  /** Every stop rule sets this; a late timer or send does nothing after it. */
-  readonly controller: AbortController;
+  /** The repeat loop; wired right after the hold exists. */
+  repeat: KeyHoldRepeat | null;
   /** At least one repeat went out: the release is not also a tap. */
   dispatched: boolean;
 };
@@ -231,13 +225,8 @@ export function MirrorCommandStrip(props: {
   const stopHold = useCallback(() => {
     const hold = holdRef.current;
     if (hold === null) return;
-    hold.controller.abort();
-    if (hold.timer !== null) clearTimeout(hold.timer);
-    hold.timer = null;
     holdRef.current = null;
-    const wake = hold.wake;
-    hold.wake = null;
-    wake?.();
+    hold.repeat?.stop();
   }, []);
 
   /** The hold ends like one press: a latch it consumed clears once. */
@@ -249,35 +238,6 @@ export function MirrorCommandStrip(props: {
     stopHold();
   }, [commitLatch, stopHold]);
 
-  const sendRepeat = useCallback(
-    async (hold: KeyHold) => {
-      const { signal } = hold.controller;
-      while (!signal.aborted && !disabledRef.current) {
-        hold.dispatched = true;
-        repeatDispatchedRef.current = true;
-        let failed = false;
-        try {
-          const outcome = await onPressRef.current(hold.usage, hold.modifiers, signal);
-          failed = typeof outcome === "string";
-        } catch {
-          failed = true;
-        }
-        if (failed || signal.aborted || disabledRef.current) break;
-        // The next repeat starts only after this one settled and its pause
-        // elapsed: a slow Mac stretches the cadence instead of queueing.
-        await new Promise<void>((resolve) => {
-          hold.wake = resolve;
-          hold.timer = setTimeout(resolve, REPEAT_INTERVAL_MS);
-        });
-        hold.wake = null;
-        hold.timer = null;
-      }
-      // A late answer must not end the hold that replaced this one.
-      if (holdRef.current === hold) endHold();
-    },
-    [endHold],
-  );
-
   const beginHold = useCallback(
     (usage: number) => {
       if (disabledRef.current || props.screenReader === true) return;
@@ -287,15 +247,29 @@ export function MirrorCommandStrip(props: {
       const hold: KeyHold = {
         usage,
         modifiers: latchedRef.current,
-        timer: null,
-        wake: null,
-        controller: new AbortController(),
+        repeat: null,
         dispatched: false,
       };
       holdRef.current = hold;
-      hold.timer = setTimeout(() => void sendRepeat(hold), HOLD_DELAY_MS);
+      hold.repeat = startKeyHoldRepeat({
+        isStillWanted: () => !disabledRef.current,
+        onRepeat: async (signal) => {
+          hold.dispatched = true;
+          repeatDispatchedRef.current = true;
+          try {
+            const outcome = await onPressRef.current(hold.usage, hold.modifiers, signal);
+            return typeof outcome === "string" ? "stop" : "continue";
+          } catch {
+            return "stop";
+          }
+        },
+        // A late answer must not end the hold that replaced this one.
+        onEnd: () => {
+          if (holdRef.current === hold) endHold();
+        },
+      });
     },
-    [endHold, props.screenReader, sendRepeat],
+    [endHold, props.screenReader],
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the running hold reads these refs; a disabled row must cancel it now, not next render

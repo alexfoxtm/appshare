@@ -41,10 +41,12 @@ import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { mirrorFrameRateCap } from "../../lib/mirrorFrameRate";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
+import { useScreenReaderEnabled } from "../../lib/useScreenReaderEnabled";
 import { isDevelopmentBuild } from "../../dev-mode";
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
+import { GlassSurface } from "../../components/ui/GlassSurface";
 import * as Dialog from "../../components/ui/Dialog";
 import {
   beginMirrorTextSelection,
@@ -70,6 +72,7 @@ import {
   MIRROR_CAPSULE_HEIGHT,
   MIRROR_CAPSULE_IDLE_MS,
   MIRROR_DOCKED_TOP_PAD,
+  MIRROR_RAIL_IDLE_MS,
 } from "./mirrorCapsuleMetrics";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
 import { MirrorWindowChooser } from "./MirrorWindowChooser";
@@ -187,28 +190,6 @@ import { useMirrorImmersiveStatusBar, useMirrorInsetHold } from "./useMirrorImme
 const MATCH_DISPLAY_ID = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
 /** One item of the system's vertical bar, for anchoring a card beside it. */
 const BAR_SLOT = 44;
-
-function useScreenReaderEnabled() {
-  const [enabled, setEnabled] = useState<boolean | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the system screen reader state and follows its change event
-  useEffect(() => {
-    let alive = true;
-    void AccessibilityInfo.isScreenReaderEnabled().then(
-      (value) => {
-        if (alive) setEnabled((current) => current ?? value);
-      },
-      () => {
-        if (alive) setEnabled((current) => current ?? false);
-      },
-    );
-    const subscription = AccessibilityInfo.addEventListener("screenReaderChanged", setEnabled);
-    return () => {
-      alive = false;
-      subscription.remove();
-    };
-  }, []);
-  return enabled;
-}
 
 /**
  * The device's Local Network answer, read from the existing native getter and
@@ -813,9 +794,9 @@ export function MirrorStage(props: {
     : undefined;
 
   // Before consent, the switch changes only this viewer's preference. The rail
-  // keeps the same controls in every mode: a window share draws the
-  // switch disabled, because native interprets Touchpad only on a full-display
-  // grant (the More menu says a window share uses Direct Touch).
+  // keeps the same controls in every mode: a window share draws the switch
+  // disabled, because native interprets Touchpad only on a full-display grant
+  // (the More menu says a window share uses Direct Touch).
   const inputModeControlState = session.control.inputMode;
   const inputModeControl = capsuleSlotFree
     ? {
@@ -1171,14 +1152,17 @@ export function MirrorStage(props: {
     layout.posture === "laptop" ||
     foldPosture !== null ||
     (layout.posture === "book" && !reservedChrome.vertical);
+  // The Duo rail is a column of targets, not a glance: it keeps a longer wait
+  // than the top strip, and every rail press restarts it.
+  const railIdle = reservedChrome.vertical;
   const chromeEnv = useMemo<ChromeEnv>(
     () => ({
       active: showChrome,
       floating: layout.capsule.mode === "floating",
       laptop: tuckBlocked,
-      idleMs: MIRROR_CAPSULE_IDLE_MS,
+      idleMs: railIdle ? MIRROR_RAIL_IDLE_MS : MIRROR_CAPSULE_IDLE_MS,
     }),
-    [showChrome, layout.capsule.mode, tuckBlocked],
+    [showChrome, layout.capsule.mode, tuckBlocked, railIdle],
   );
   const chromeEnvRef = useRef(chromeEnv);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- alert and focus callbacks outlive this render and must read the current gates
@@ -2262,6 +2246,7 @@ export function MirrorStage(props: {
           keyboard={railKeyboard}
           inputMode={inputModeControl ?? null}
           match={matchOffered ? { onPress: matchDevice } : null}
+          onInteract={interact}
         />
       ) : null}
       {/* Screen-reader order: controls first, then the picture. */}
@@ -2329,6 +2314,25 @@ export function MirrorStage(props: {
             </MirrorRegion>
           ) : null}
 
+          {chromeTucked && reservedChrome.sideBar !== null ? (
+            // The rail just left: a tap where its buttons were is the person
+            // still aiming at them. Swallow it and bring the rail back instead
+            // of letting the Mac take it as a click.
+            <Pressable
+              testID="mirror-rail-tap-guard"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              onPress={interact}
+              style={{
+                position: "absolute",
+                left: reservedChrome.sideBar.x,
+                top: reservedChrome.sideBar.y,
+                width: reservedChrome.sideBar.width,
+                height: reservedChrome.sideBar.height,
+              }}
+            />
+          ) : null}
+
           {chromeTucked ? (
             <Pressable
               accessibilityRole="button"
@@ -2345,19 +2349,33 @@ export function MirrorStage(props: {
                     : { right: 8, top: insets.top + 8 }
                   : { left: insets.left + 8, top: insets.top + 8 }),
               }}
-              className="size-11 items-center justify-center rounded-full bg-black/60 active:opacity-70 focus:border-2 focus:border-[#0A84FF] android:size-12"
+              className="min-h-[44px] min-w-[44px] items-center justify-center active:opacity-70 focus:border-2 focus:border-[#0A84FF]"
             >
-              <SymbolView
-                name={
-                  reservedChrome.vertical
-                    ? railSide === "left"
-                      ? "sidebar.left"
-                      : "sidebar.right"
-                    : "chevron.down"
-                }
-                size={16}
-                tintColorClassName="accent-[#F5F5F5]"
-              />
+              {/* Native glass, not a bare glyph: the way back is one clear
+                  labelled button in the rail's own material. */}
+              <GlassSurface
+                chrome="none"
+                tintColor="rgba(20, 21, 23, 0.68)"
+                fallbackColor="rgba(20, 21, 23, 0.76)"
+                style={{ borderRadius: 22 }}
+              >
+                <View className="min-h-[44px] flex-row items-center gap-2 px-4">
+                  <SymbolView
+                    name={
+                      reservedChrome.vertical
+                        ? railSide === "left"
+                          ? "sidebar.left"
+                          : "sidebar.right"
+                        : "chevron.down"
+                    }
+                    size={16}
+                    tintColorClassName="accent-[#F5F5F5]"
+                  />
+                  <AppText className="text-[15px] font-t3-medium text-[#F5F5F5]">
+                    {gt`Show controls`}
+                  </AppText>
+                </View>
+              </GlassSurface>
             </Pressable>
           ) : null}
 

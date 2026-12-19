@@ -5,7 +5,6 @@ import { Tabs } from "react-native-screens";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 
 export type ConnectionsTab = "favorites" | "devices" | "windows";
 
@@ -23,8 +22,10 @@ function useConnectionsTabs(): ReadonlyArray<{
 }
 
 /**
- * The home tabs as the system's own bar: the labeled sidebar where the Duo's bar
- * stands vertically, the plain tab bar elsewhere. Only the selected tab draws the list.
+ * The home tabs as the system's own tab bar, where the system decides its place: on the
+ * iPhone Duo it stands vertically on the trailing edge. Never ask for `tabSidebar` here:
+ * UIKit then moves the bar to a leading iPad-style sidebar and the Duo loses that rail.
+ * Only the selected tab draws the list.
  */
 export function ConnectionsSystemTabs(props: {
   readonly tab: ConnectionsTab;
@@ -32,8 +33,6 @@ export function ConnectionsSystemTabs(props: {
   readonly children: ReactNode;
 }) {
   const tabs = useConnectionsTabs();
-  const metrics = useNativeLayoutMetrics();
-  const verticalBar = (metrics?.verticalBarEdge ?? "none") !== "none";
   // The provenance of the last selection native confirmed; a request builds on it.
   const [provenance, setProvenance] = useState(0);
   return (
@@ -44,11 +43,6 @@ export function ConnectionsSystemTabs(props: {
         const next = tabs.find((item) => item.id === nativeEvent.selectedScreenKey);
         if (next && next.id !== props.tab) props.onChange(next.id);
       }}
-      ios={
-        verticalBar
-          ? { tabBarControllerMode: "tabSidebar", tabBarSidebarPreferredPlacement: "sidebar" }
-          : undefined
-      }
     >
       {tabs.map((item) => (
         <Tabs.Screen

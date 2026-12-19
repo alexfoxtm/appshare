@@ -37,12 +37,24 @@ export function MirrorSystemBar(
     readonly match?: { readonly onPress: () => void } | null;
     /** The ⋯ rows, already resolved by the stage. */
     readonly menu?: ReadonlyArray<DuoRailMenuAction>;
+    /** Every rail press restarts the rail's idle wait. */
+    readonly onInteract?: () => void;
   },
 ) {
   const gt = useGT();
   const { keyboard, inputMode } = props;
   const trackpad = inputMode?.mode === "touchpad";
   const inert = props.inert === true;
+  const act = (run: () => void) => () => {
+    props.onInteract?.();
+    run();
+  };
+  // A menu row is a rail press too: restart the wait, then run the row.
+  const railAction = (action: DuoRailMenuAction): DuoRailMenuAction => {
+    if (action.actions) return { ...action, actions: action.actions.map(railAction) };
+    const run = action.onPress;
+    return run === undefined ? action : { ...action, onPress: act(run) };
+  };
   return (
     <>
       <NativeStackScreenOptions
@@ -60,7 +72,7 @@ export function MirrorSystemBar(
           close={{
             icon: "xmark",
             label: gt`Disconnect`,
-            onPress: props.onDisconnect,
+            onPress: act(props.onDisconnect),
             disabled: inert,
             visibilityPriority: "high",
           }}
@@ -68,14 +80,14 @@ export function MirrorSystemBar(
             {
               icon: "desktopcomputer",
               label: gt`Open display options`,
-              onPress: props.onOpenDisplay,
+              onPress: act(props.onOpenDisplay),
               disabled: props.displayDisabled || inert,
             },
             props.match
               ? {
                   icon: "iphone",
                   label: gt`Match this device`,
-                  onPress: props.match.onPress,
+                  onPress: act(props.match.onPress),
                   disabled: inert,
                 }
               : null,
@@ -83,7 +95,7 @@ export function MirrorSystemBar(
               ? {
                   icon: trackpad ? "computermouse" : "hand.point.up.left",
                   label: trackpad ? gt`Switch to Direct Touch` : gt`Switch to Trackpad`,
-                  onPress: () => inputMode.onSelect(trackpad ? "directTouch" : "touchpad"),
+                  onPress: act(() => inputMode.onSelect(trackpad ? "directTouch" : "touchpad")),
                   disabled: inputMode.disabled || inert,
                   ...(trackpad ? { variant: "prominent" as const, tintColor: ON_TINT } : {}),
                 }
@@ -99,7 +111,7 @@ export function MirrorSystemBar(
                       : keyboard.checked
                         ? gt`Hide keyboard`
                         : gt`Show keyboard`,
-                  onPress: keyboard.onToggle,
+                  onPress: act(keyboard.onToggle),
                   disabled: keyboard.disabled || inert,
                   visibilityPriority: "high",
                 }
@@ -114,7 +126,7 @@ export function MirrorSystemBar(
                   label: gt`More options`,
                   title: gt`More actions`,
                   disabled: inert,
-                  actions: props.menu ?? [],
+                  actions: (props.menu ?? []).map(railAction),
                 }
           }
         />

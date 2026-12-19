@@ -4897,45 +4897,80 @@ const anchoredRect = (element: HTMLElement): MirrorRect => ({
 // The Duo's right rail is the iOS grammar; Android always draws the Galaxy bar.
 const duoOnly = it.skipIf(isAndroid);
 
-duoOnly("tucks the Duo rail on idle and brings it back from the reveal handle", async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(1_000);
-  environment.screenReader = false;
-  const window = { width: 951, height: 669 };
-  const insets = { top: 0, bottom: 34, left: 0, right: 84 };
-  try {
-    await using ui = await openPopover({
-      isPad: false,
-      openDisplay: false,
-      window,
-      insets,
-      metrics: {
-        ...window,
-        hasHinge: true,
-        horizontalSizeClass: "compact",
-        verticalBarEdge: "right",
-        safeArea: insets,
-        reservedRegions: [],
-      },
-    });
-    await showPicture(ui);
-    expect(ui.button("More options")).not.toBeNull();
-    // Idle: the rail leaves, so the Mac picture's right edge is free.
-    await act(async () => vi.advanceTimersByTime(5_000));
-    expect(ui.button("More options")).toBeNull();
-    expect(ui.button("Open display options")).toBeNull();
-    // The handle stands at the rail's edge and one press brings it back.
-    const handle = ui.button("Show controls");
-    expect(handle).not.toBeNull();
-    expect(handle!.style.right).toBe("8px");
-    await ui.press("Show controls");
-    expect(ui.button("More options")).not.toBeNull();
-    expect(ui.button("Show controls")).toBeNull();
-  } finally {
-    environment.screenReader = true;
-    vi.useRealTimers();
-  }
-});
+duoOnly(
+  "tucks the Duo rail after 8 s, swallows the first rail tap, and reveals from the handle",
+  async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    environment.screenReader = false;
+    const window = { width: 951, height: 669 };
+    const insets = { top: 0, bottom: 34, left: 0, right: 84 };
+    try {
+      await using ui = await openPopover({
+        isPad: false,
+        openDisplay: false,
+        window,
+        insets,
+        metrics: {
+          ...window,
+          hasHinge: true,
+          horizontalSizeClass: "compact",
+          verticalBarEdge: "right",
+          safeArea: insets,
+          reservedRegions: [],
+        },
+      });
+      await showPicture(ui);
+      expect(ui.button("More options")).not.toBeNull();
+      // The rail keeps a full 8 s; only then does it leave, freeing the Mac
+      // picture's right edge.
+      await act(async () => vi.advanceTimersByTime(7_999));
+      expect(ui.button("More options")).not.toBeNull();
+      await act(async () => vi.advanceTimersByTime(1));
+      expect(ui.button("More options")).toBeNull();
+      expect(ui.button("Open display options")).toBeNull();
+      // The first tap in the rail's column is swallowed and brings the rail
+      // back; it is never forwarded to the Mac as a click.
+      const guard = ui.container.querySelector<HTMLElement>(
+        '[data-testid="mirror-rail-tap-guard"]',
+      );
+      expect(guard).not.toBeNull();
+      // The guard is the system bar's column, not a stray corner.
+      expect(guard!.style.left).toBe("867px");
+      expect(guard!.style.width).toBe("84px");
+      await act(async () => guard!.click());
+      expect(ui.button("More options")).not.toBeNull();
+      expect(ui.button("Open display options")).not.toBeNull();
+      expect(ui.container.querySelector('[data-testid="mirror-rail-tap-guard"]')).toBeNull();
+      // The handle stands at the rail's edge and one press brings it back too.
+      await act(async () => vi.advanceTimersByTime(8_000));
+      expect(ui.button("More options")).toBeNull();
+      const handle = ui.button("Show controls");
+      expect(handle).not.toBeNull();
+      expect(handle!.style.right).toBe("8px");
+      await ui.press("Show controls");
+      expect(ui.button("More options")).not.toBeNull();
+      expect(ui.button("Show controls")).toBeNull();
+      // A rail interaction restarts the wait: the More menu holds the rail for
+      // as long as it is open, and closing it gives another full 8 s.
+      await ui.press("More options");
+      expect(ui.menu()).not.toBeNull();
+      await act(async () => vi.advanceTimersByTime(20_000));
+      expect(ui.button("More options")).not.toBeNull();
+      await act(async () =>
+        ui.container.querySelector<HTMLElement>('[data-testid="mirror-menu-scrim"]')!.click(),
+      );
+      expect(ui.menu()).toBeNull();
+      await act(async () => vi.advanceTimersByTime(7_999));
+      expect(ui.button("More options")).not.toBeNull();
+      await act(async () => vi.advanceTimersByTime(1));
+      expect(ui.button("More options")).toBeNull();
+    } finally {
+      environment.screenReader = true;
+      vi.useRealTimers();
+    }
+  },
+);
 
 duoOnly("keeps the system bar from the first show, never a floating toolbar", async () => {
   const window = { width: 951, height: 669 };
