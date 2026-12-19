@@ -1453,6 +1453,60 @@ test("the chooser scrolls its list above the local keyboard", () => {
   ).toBe(12);
 });
 
+test.each([
+  {
+    name: "no keyboard keeps only the list's own bottom",
+    keyboardHeight: undefined,
+    slotHeight: 844,
+    bottom: 12,
+    expected: 12,
+  },
+  {
+    name: "a zero keyboard keeps only the list's own bottom",
+    keyboardHeight: 0,
+    slotHeight: 844,
+    bottom: 12,
+    expected: 12,
+  },
+  {
+    name: "a slot ending inside the keyboard insets by the covered part",
+    keyboardHeight: 336,
+    slotHeight: 700,
+    bottom: 12,
+    expected: 192,
+  },
+  {
+    name: "a keyboard taller than the window clamps its top at zero",
+    keyboardHeight: 900,
+    slotHeight: 844,
+    bottom: 12,
+    expected: 844,
+  },
+  {
+    name: "the list's own bottom wins when larger than the keyboard overlap",
+    keyboardHeight: 200,
+    slotHeight: 844,
+    bottom: 400,
+    expected: 400,
+  },
+] as const)(
+  "chooser keyboard padding: $name",
+  ({ keyboardHeight, slotHeight, bottom, expected }) => {
+    const window = { width: 390, height: 844 };
+    const slot: MirrorRect = { x: 0, y: 0, width: window.width, height: slotHeight };
+    const padding = deriveChooserPadding({
+      window,
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      slot,
+      topBar: null,
+      rail: null,
+      bottom,
+      ...(keyboardHeight === undefined ? {} : { keyboardHeight }),
+    });
+    expect(padding.bottom).toBe(expected);
+  },
+);
+
 test("the window chooser stays on one page of an active Duo fold", () => {
   const window = { width: 951, height: 669 };
   const safeArea = { top: 0, bottom: 34, left: 16, right: 16 };
