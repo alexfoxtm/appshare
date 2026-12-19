@@ -253,6 +253,13 @@ export function duoStatusPillFrame(input: {
     bottom = Math.max(bottom, region.y + region.height);
     if (pill === null || region.y + region.height > pill.y + pill.height) pill = region;
   }
+  // A wide band whose pill state cannot be distinguished keeps the photographed
+  // capsule floor, the same estimate resolveDuoRail uses for its first hit. A
+  // measured pill that already reaches the short-capsule height is real and
+  // wins; a cover or a sheet with an ordinary inset adds nothing.
+  if (bottom < DUO_RAIL_SHORT_CAPSULE) {
+    bottom = Math.max(bottom, duoRailCapsuleFloor(leadingInset));
+  }
   return {
     x: pill?.x ?? bandX,
     y: 0,

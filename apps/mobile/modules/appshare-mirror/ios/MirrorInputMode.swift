@@ -47,8 +47,10 @@ enum MirrorInputModeAvailability {
 }
 
 /// One thing the Touchpad interpreter asks the existing pointer writer to send.
+/// `tap` marks the release half of a stationary tap, so the view never has to
+/// guess it from the shape of a batch.
 enum MirrorTrackpadEvent: Equatable {
-  case pointer(action: String, fraction: MirrorGeometry.Point)
+  case pointer(action: String, fraction: MirrorGeometry.Point, tap: Bool = false)
   case scroll(x: Double, y: Double, dx: Double, dy: Double)
 }
 
@@ -147,6 +149,7 @@ struct MirrorTrackpadInterpreter {
     raw: MirrorGeometry.Point?, picture: MirrorGeometry.Size?, time: Double
   ) -> [MirrorTrackpadEvent] {
     let events = balance()
+    let seeded = cursor == nil
     seed(raw, picture: picture)
     lastPoint = raw
     startPoint = raw
@@ -159,6 +162,11 @@ struct MirrorTrackpadInterpreter {
     twoLast = nil
     twoFirstStart = nil
     twoSecondStart = nil
+    // The Mac's pointer never saw the seeded spot: tell it where the cursor
+    // now is before any click, or a tap's down/up would land somewhere else.
+    if seeded, let at = cursor {
+      return events + [.pointer(action: "move", fraction: at)]
+    }
     return events
   }
 
@@ -215,7 +223,7 @@ struct MirrorTrackpadInterpreter {
       pressed = false
     } else if !moved, let at = cursor {
       events.append(.pointer(action: "leftDown", fraction: at))
-      events.append(.pointer(action: "leftUp", fraction: at))
+      events.append(.pointer(action: "leftUp", fraction: at, tap: true))
     }
     lastPoint = nil
     startPoint = nil

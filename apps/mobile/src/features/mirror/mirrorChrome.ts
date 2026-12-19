@@ -1259,3 +1259,41 @@ export function mirrorKeyRowClearance(input: {
     ? { left: Math.max(0, rail.x + rail.width - strip.x), right: 0 }
     : { left: 0, right: Math.max(0, strip.x + strip.width - rail.x) };
 }
+
+/** The tucked rail's way back: one labelled glass button, never a bare glyph. */
+export const SHOW_CONTROLS_SIZE = { width: 168, height: 44 } as const;
+/** The breathing room between the handle and the pill or the hardware edge. */
+export const SHOW_CONTROLS_MARGIN = 8;
+
+/**
+ * The tucked rail's reveal handle. It sits on the rail's edge and starts below
+ * the status pill's lower edge, so it is never drawn over the system block.
+ * The horizontal edge is the rail's own: a wide label grows inward from it,
+ * and the window clamp keeps it whole on a narrow pane.
+ */
+export function deriveShowControlsFrame(input: {
+  readonly window: { readonly width: number; readonly height: number };
+  /** The rail the handle replaces; null before the owner is known. */
+  readonly rail: MirrorRect | null;
+  readonly edge: "left" | "right";
+  /** The first free top: the pill's lower edge in rail postures. */
+  readonly top: number;
+  readonly size?: { readonly width: number; readonly height: number };
+}): MirrorRect {
+  const size = input.size ?? SHOW_CONTROLS_SIZE;
+  const width = Math.max(0, Math.min(size.width, input.window.width));
+  const height = Math.max(0, Math.min(size.height, input.window.height));
+  const margin = SHOW_CONTROLS_MARGIN;
+  const edgeX =
+    input.rail === null
+      ? input.edge === "left"
+        ? 0
+        : input.window.width
+      : input.edge === "left"
+        ? input.rail.x
+        : input.rail.x + input.rail.width;
+  const wanted = input.edge === "left" ? edgeX + margin : edgeX - margin - width;
+  const x = Math.min(Math.max(0, wanted), Math.max(0, input.window.width - width));
+  const y = Math.min(Math.max(0, input.top), Math.max(0, input.window.height - height));
+  return { x, y, width, height };
+}

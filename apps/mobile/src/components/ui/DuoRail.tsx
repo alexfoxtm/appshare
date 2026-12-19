@@ -103,8 +103,9 @@ function renderMenuAction(action: DuoRailMenuAction) {
 
 function renderItem(item: DuoRailSlot, key: string) {
   if (!item) return null;
-  // Every rail control carries its own native glass circle: the group never
-  // merges into one flat capsule. The system still owns the material.
+  // Each control keeps its own glass circle, and asks for the vertical axis:
+  // this is the Duo's vertical bar, and an automatic item may otherwise stay in
+  // the horizontal bar, where the group has no frame per button.
   if (item.type === "menu") {
     return (
       <Toolbar.Menu
@@ -113,6 +114,7 @@ function renderItem(item: DuoRailSlot, key: string) {
         accessibilityLabel={item.label}
         title={item.title ?? item.label}
         disabled={item.disabled}
+        axisBehavior="verticalPreferred"
         separateBackground
       >
         {item.actions.map(renderMenuAction)}
@@ -129,6 +131,7 @@ function renderItem(item: DuoRailSlot, key: string) {
       tintColor={item.tintColor}
       variant={item.variant}
       visibilityPriority={item.visibilityPriority}
+      axisBehavior="verticalPreferred"
       separateBackground
     />
   );
