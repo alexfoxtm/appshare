@@ -2300,13 +2300,20 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (ime?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT) == true) return true
     // The IME tracks the focused view one traversal late, so the call right
     // after a focus move is often refused. Retry once; a still-refused show
-    // drops the wanted state, and a press that asked for it says so.
+    // drops the wanted state, and a press that asked for it says so. The retry
+    // re-checks ownership when it runs: a view that detached and was rehosted
+    // must never clear the new owner's wanted state or record its blur.
     post {
-      if (attempt != keyboardShowAttempt) return@post
-      if (!session.controlKeyboardWanted) return@post
-      if (ime?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT) == true) return@post
-      session.controlKeyboardHidden()
-      if (explicit) onNotice(mapOf("message" to KEYBOARD_UNAVAILABLE))
+      MirrorKeyboardShowRetry(
+        attempt = attempt,
+        latestAttempt = { keyboardShowAttempt },
+        stillOurs = { session.controlKeyboardWanted && ownsKeyboardPresentation() },
+        show = { ime?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT) == true },
+        onRefused = {
+          session.controlKeyboardHidden()
+          if (explicit) onNotice(mapOf("message" to KEYBOARD_UNAVAILABLE))
+        },
+      ).run()
     }
     return true
   }
