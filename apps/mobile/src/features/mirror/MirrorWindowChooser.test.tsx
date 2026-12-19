@@ -837,7 +837,8 @@ it("replaces a failed list with Try again and an empty one with its own actions"
   // Try again competes with them.
   expect(ui.text()).toContain("No open windows on your Mac");
   expect(ui.button("Try again")).toBeNull();
-  expect(ui.button("Open an App…")).not.toBeNull();
+  // This harness has no catalog path, so only the Full Screen action remains.
+  expect(ui.button("Open an App…")).toBeNull();
   await ui.press("Share Full Screen");
   expect(harness.fullScreen).toBe(1);
   expect(harness.cancelled).toBe(0);
@@ -871,6 +872,7 @@ it.each(["ios", "android"] as const)(
       harness.installedAsks.push(opts);
       return [];
     };
+    harness.nativeModule.openInstalledApp = async () => ({ outcome: "couldNotOpen" });
     current = session({ pendingOffer: { ...offerA, choices: [] } });
     await using ui = await renderStage();
     expect(ui.text()).toContain("No open windows on your Mac");
@@ -887,6 +889,7 @@ it.each(["ios", "android"] as const)(
       harness.installedAsks.push(opts);
       return [];
     };
+    harness.nativeModule.openInstalledApp = async () => ({ outcome: "couldNotOpen" });
     current = session({ pendingOffer: { ...offerA, choices: [] } });
     await using ui = await renderStage();
     await ui.press("Open an App…");
@@ -902,6 +905,23 @@ it.each(["ios", "android"] as const)(
     });
     await ui.rerender();
     expect(harness.installedAsks).toEqual([{ offerId: "offer-a" }]);
+  },
+);
+
+it.each(["ios", "android"] as const)(
+  "asks the app catalog again on a second press after a failure on %s",
+  async (platform) => {
+    harness.platform = platform;
+    harness.nativeModule.requestInstalledApps = async (opts) => {
+      harness.installedAsks.push(opts);
+      throw new Error("no catalog");
+    };
+    harness.nativeModule.openInstalledApp = async () => ({ outcome: "couldNotOpen" });
+    current = session({ pendingOffer: { ...offerA, choices: [] } });
+    await using ui = await renderStage();
+    await ui.press("Open an App…");
+    await ui.press("Open an App…");
+    expect(harness.installedAsks).toEqual([{ offerId: "offer-a" }, { offerId: "offer-a" }]);
   },
 );
 

@@ -88,8 +88,6 @@ export function MirrorInstalledApps(props: {
   readonly onOpened: (note: string) => void;
   /** Bumped by the chooser's empty-state CTA to ask the catalog without a header press. */
   readonly openSignal?: number;
-  /** The signal was consumed, so a remount never repeats the same ask. */
-  readonly onOpenHandled?: () => void;
   /** Whether this section draws its own Open an app header. */
   readonly showHeader?: boolean;
 }) {
@@ -123,14 +121,13 @@ export function MirrorInstalledApps(props: {
 
   // The chooser's empty state asks for the catalog through this signal; the
   // last one handled is kept so a re-render never repeats the ask.
-  const handledSignal = useRef(0);
+  const handledSignal = useRef(props.openSignal ?? 0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows a press outside this section
   useEffect(() => {
     const signal = props.openSignal ?? 0;
     if (signal === 0 || signal === handledSignal.current) return;
     handledSignal.current = signal;
     askCatalog();
-    props.onOpenHandled?.();
   });
 
   // An empty or failed answer keeps the section mounted: the header is the

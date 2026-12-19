@@ -25,6 +25,7 @@ import { RowPressable } from "../../components/ui/RowPressable";
 import { cn } from "../../lib/cn";
 import {
   getAppShareMirror,
+  isInstalledAppsAvailable,
   windowArtworkUri,
   windowStillUri,
   type ConnectionState,
@@ -532,16 +533,18 @@ export function MirrorWindowChooser(props: {
         ) : null}
         {recovery === "empty" && !props.choosing ? (
           <View className="flex-row flex-wrap gap-3 px-1">
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt`Open an App…`}
-              className="min-h-[48px] items-center justify-center rounded-full bg-primary px-4"
-              onPress={() => setOpenAppsSignal((signal) => signal + 1)}
-            >
-              <AppText className="text-base font-t3-medium text-primary-foreground">
-                {gt`Open an App…`}
-              </AppText>
-            </Pressable>
+            {isInstalledAppsAvailable() ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt`Open an App…`}
+                className="min-h-[48px] items-center justify-center rounded-full bg-primary px-4"
+                onPress={() => setOpenAppsSignal((signal) => signal + 1)}
+              >
+                <AppText className="text-base font-t3-medium text-primary-foreground">
+                  {gt`Open an App…`}
+                </AppText>
+              </Pressable>
+            ) : null}
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={gt`Share Full Screen`}
@@ -677,7 +680,6 @@ export function MirrorWindowChooser(props: {
           fontScale={props.fontScale}
           offerId={installedListable ? props.artworkOfferId : null}
           openSignal={openAppsSignal}
-          onOpenHandled={() => setOpenAppsSignal(0)}
           showHeader={!(props.state === "empty" && !props.choosing)}
           onOpened={(note) => {
             if (pickedRef.current) return;
@@ -687,7 +689,7 @@ export function MirrorWindowChooser(props: {
           query={query}
           rowWidth={rowWidth}
         />
-        {props.choosing || props.state === "pending" ? (
+        {props.choosing || (props.state === "pending" && !timedOut) ? (
           <ActivityIndicator
             color={android ? undefined : MIRROR_CHROME_TITLE}
             style={{ marginTop: 16 }}
