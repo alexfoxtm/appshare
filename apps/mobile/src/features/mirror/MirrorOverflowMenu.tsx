@@ -606,7 +606,10 @@ function qualityRows(
         actions: [
           {
             key: `quality:${field}:auto`,
-            label: currentName === null ? gt`Auto` : gt`Auto. The Mac's now: ${currentName}`,
+            label:
+              currentName === null
+                ? gt`Auto`
+                : gt`Auto. ${{ setting: title }} on the Mac: ${{ value: currentName }}`,
             checked: selected === "auto",
             disabled: locked,
             onPress: () => changeField(field, null),

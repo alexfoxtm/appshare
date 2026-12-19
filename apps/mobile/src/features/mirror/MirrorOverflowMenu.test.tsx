@@ -270,6 +270,37 @@ it("nests Quality: Auto, presets, Mac fields and their notes", async () => {
   }
 });
 
+it("names each field's setting in its Auto row and leaves the quality Auto alone", async () => {
+  const ui = setup();
+  const quality = {
+    settings,
+    busy: false,
+    disabled: false,
+    note: null,
+    onChange: vi.fn(),
+    fields: true,
+    changeField: vi.fn(),
+  };
+  try {
+    const menu = await ui.render(fullProps({ quality }));
+    expect(menu.find("quality:auto")?.label).toBe(
+      "Auto. The Mac's quality now: Balanced · 15 Mbps",
+    );
+    expect(menu.find("quality:maxFPS:auto")?.label).toBe("Auto. Frame rate on the Mac: 60 fps");
+    expect(menu.find("quality:captureScale:auto")?.label).toBe(
+      "Auto. Resolution on the Mac: Retina",
+    );
+
+    // HostSettings always carries a value; this covers the defensive branch.
+    const noValue = { ...settings, maxFPS: null, captureScale: null } as unknown as HostSettings;
+    const bare = await ui.render(fullProps({ quality: { ...quality, settings: noValue } }));
+    expect(bare.find("quality:maxFPS:auto")?.label).toBe("Auto");
+    expect(bare.find("quality:captureScale:auto")?.label).toBe("Auto");
+  } finally {
+    await ui.dispose();
+  }
+});
+
 it("drops the Quality entry point when the Mac cannot set it", async () => {
   const ui = setup();
   try {
