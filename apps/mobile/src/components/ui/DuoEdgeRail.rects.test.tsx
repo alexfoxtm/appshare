@@ -113,6 +113,8 @@ vi.mock("expo-glass-effect", async () => {
       : (style as object | undefined);
   return {
     isGlassEffectAPIAvailable: () => true,
+    GlassContainer: (props: { children?: unknown; style?: unknown }) =>
+      createElement("div", { style: flatten(props.style) }, props.children as never),
     GlassView: (props: {
       children?: unknown;
       style?: unknown;

@@ -119,12 +119,24 @@ vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => harness.posture }
 vi.mock("./useMirrorDisconnectName", () => ({
   useMirrorDisconnectName: () => ({ name: "Studio", owner: "attempt-a", isCurrent: () => true }),
 }));
-vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
 vi.mock("./MirrorOverflowMenu", () => ({
-  MirrorOverflowMenu: (props: { sendFiles?: { onPress: () => void } | null }) =>
-    props.sendFiles ? (
-      <button aria-label="Send File to Mac…" onClick={props.sendFiles.onPress} />
-    ) : null,
+  useMirrorMenuActions: (props: { sendFiles?: { onPress: () => void } | null }) =>
+    props.sendFiles
+      ? [{ key: "send-files", label: "Send File to Mac…", onPress: props.sendFiles.onPress }]
+      : [],
+  MirrorMenu: (props: {
+    children?: ReactNode;
+    actions?: readonly { key: string; label: string; onPress?: () => void }[];
+  }) => (
+    <>
+      {props.children}
+      {props.actions?.map((action) => (
+        <button key={action.key} aria-label={action.label} onClick={action.onPress}>
+          {action.label}
+        </button>
+      ))}
+    </>
+  ),
 }));
 vi.mock("../send-files/sendFilesNative", () => ({ isSendFilesAvailable: () => true }));
 vi.mock("../send-files/sendFilesSelection", () => ({
@@ -243,22 +255,80 @@ vi.mock("@react-navigation/native", () => ({
   },
 }));
 // The system bar's items are UIKit bar buttons; here each one draws as a labelled button.
-vi.mock("../../components/ui/Toolbar", () => ({
-  Toolbar: Object.assign((props: { readonly children?: ReactNode }) => <>{props.children}</>, {
-    Button: (props: {
-      readonly accessibilityLabel: string;
-      readonly disabled?: boolean;
-      readonly onPress?: () => void;
+// The native menu draws its rows only after a press; here every action is a
+// button and a press dispatches by id, as MenuView reports it.
+vi.mock("../../components/ui/Menu", () => {
+  type Row = { id?: string; title: string; subactions?: Row[] };
+  const rows = (list: Row[], onPressAction?: (event: { nativeEvent: { event: string } }) => void) =>
+    list.map((row) => (
+      <div key={row.id ?? row.title}>
+        <button
+          aria-label={row.title}
+          onClick={() => {
+            if (row.id !== undefined) onPressAction?.({ nativeEvent: { event: row.id } });
+          }}
+        >
+          {row.title}
+        </button>
+        {row.subactions === undefined ? null : rows(row.subactions, onPressAction)}
+      </div>
+    ));
+  return {
+    Menu: (props: {
+      children?: ReactNode;
+      actions?: Row[];
+      onPressAction?: (event: { nativeEvent: { event: string } }) => void;
     }) => (
-      <button
-        aria-label={props.accessibilityLabel}
-        disabled={props.disabled}
-        onClick={props.onPress}
-      />
+      <>
+        {props.children}
+        {props.actions === undefined ? null : rows(props.actions, props.onPressAction)}
+      </>
     ),
-    Spacer: () => null,
-  }),
-}));
+  };
+});
+vi.mock("../../components/ui/Toolbar", () => {
+  const MenuAction = (props: {
+    readonly children?: ReactNode;
+    readonly disabled?: boolean;
+    readonly onPress?: () => void;
+  }) => (
+    <button
+      aria-label={typeof props.children === "string" ? props.children : undefined}
+      disabled={props.disabled}
+      onClick={props.onPress}
+    >
+      {props.children}
+    </button>
+  );
+  return {
+    Toolbar: Object.assign((props: { readonly children?: ReactNode }) => <>{props.children}</>, {
+      Button: (props: {
+        readonly accessibilityLabel: string;
+        readonly disabled?: boolean;
+        readonly onPress?: () => void;
+      }) => (
+        <button
+          aria-label={props.accessibilityLabel}
+          disabled={props.disabled}
+          onClick={props.onPress}
+        />
+      ),
+      // The native menu draws its rows only after a press; here they stay in
+      // the tree so the same action can be pressed again after a cancel.
+      Menu: Object.assign(
+        (props: { readonly accessibilityLabel?: string; readonly children?: ReactNode }) => (
+          <>
+            <button aria-label={props.accessibilityLabel} />
+            {props.children}
+          </>
+        ),
+        { Action: MenuAction },
+      ),
+      MenuAction,
+      Spacer: () => null,
+    }),
+  };
+});
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
 vi.mock("expo", () => ({
   Platform: { OS: "ios" },

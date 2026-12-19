@@ -100,6 +100,8 @@ function convertMenuAction(
     return {
       type: "submenu",
       label: typeof element.props.title === "string" ? element.props.title : "",
+      description:
+        typeof element.props.description === "string" ? element.props.description : undefined,
       icon: iconFromProp(element.props.icon),
       inline: Boolean(element.props.inline),
       items: collectMenuItems(element.props.children, register),
@@ -305,6 +307,7 @@ function NativeHeaderToolbarMenu(_props: {
   readonly accessibilityLabel?: string;
   readonly axisBehavior?: NativeStackHeaderAxisBehavior;
   readonly children?: ReactNode;
+  readonly description?: string;
   readonly disabled?: boolean;
   readonly icon?: string;
   readonly identifier?: string;

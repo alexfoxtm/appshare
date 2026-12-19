@@ -139,6 +139,12 @@ vi.mock("../../components/ui/GlassSurface", () => ({
 
 import { MirrorKeyStrip } from "./MirrorChromeSurface";
 
+// The native menu is a view the platform draws; its JS module is not a web
+// dependency, so tests stand in a passthrough that keeps its trigger.
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: ({ children }: { children?: ReactNode }) => <>{children}</>,
+}));
+
 const RECT = { x: 0, y: 496, width: 712, height: 48 };
 
 function setup() {

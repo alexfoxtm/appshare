@@ -11,8 +11,10 @@ import {
   resolveDuoRailForOwner,
   type DuoRailLayout,
 } from "../../lib/duoRail";
+import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
+import { GlassSurface } from "./GlassSurface";
 import { DuoRailSurface } from "./DuoRailSurface";
 
 export { DuoEdgeRailDivider } from "./DuoRailSurface";
@@ -113,6 +115,15 @@ export function DuoEdgeRailButton(props: {
   readonly children?: ReactNode;
 }) {
   const tab = props.selected !== undefined;
+  const content =
+    props.children ??
+    (props.icon ? (
+      <SymbolView
+        name={props.icon}
+        size={22}
+        tintColorClassName={props.selected ? "accent-primary-text" : "accent-foreground"}
+      />
+    ) : null);
   return (
     <Pressable
       accessibilityLabel={props.label}
@@ -133,24 +144,37 @@ export function DuoEdgeRailButton(props: {
         opacity: props.disabled ? 0.36 : pressed ? 0.58 : 1,
       })}
     >
-      <View
-        className={props.selected ? "rounded-xl bg-subtle-strong" : undefined}
-        style={{
-          width: DUO_RAIL_BUTTON_SIZE,
-          height: DUO_RAIL_BUTTON_SIZE,
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        {props.children ??
-          (props.icon ? (
-            <SymbolView
-              name={props.icon}
-              size={22}
-              tintColorClassName={props.selected ? "accent-primary-text" : "accent-foreground"}
-            />
-          ) : null)}
-      </View>
+      {NATIVE_LIQUID_GLASS_SUPPORTED ? (
+        // The system draws the circle, its press highlight and the selected
+        // tint; nothing here paints a background of its own.
+        <GlassSurface
+          glassEffectStyle="regular"
+          interactive
+          tintColor={null}
+          {...(props.selected ? { tintColorClassName: "accent-primary" } : {})}
+          style={{
+            width: DUO_RAIL_BUTTON_SIZE,
+            height: DUO_RAIL_BUTTON_SIZE,
+            borderRadius: DUO_RAIL_BUTTON_SIZE / 2,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          {content}
+        </GlassSurface>
+      ) : (
+        <View
+          className={props.selected ? "rounded-xl bg-subtle-strong" : undefined}
+          style={{
+            width: DUO_RAIL_BUTTON_SIZE,
+            height: DUO_RAIL_BUTTON_SIZE,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          {content}
+        </View>
+      )}
     </Pressable>
   );
 }
