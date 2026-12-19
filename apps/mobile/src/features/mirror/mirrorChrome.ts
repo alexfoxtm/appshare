@@ -918,6 +918,29 @@ function deriveGalaxyFoldChrome(
   };
 }
 
+/** One decimal, so a logged rect reads as the layout's own numbers. */
+function roundTenth(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function formatRect(rect: MirrorRect): string {
+  return `{x:${roundTenth(rect.x)} y:${roundTenth(rect.y)} w:${roundTenth(rect.width)} h:${roundTenth(rect.height)}}`;
+}
+
+/**
+ * The dev log line for a fold pass: the crease the system reports, the bar the
+ * chrome draws and whether they meet. Logcat then carries what the screenshot
+ * shows; the bar must miss the hinge in every posture, book included.
+ */
+export function foldBarAuditLine(hinge: MirrorHinge, bar: MirrorRect): string {
+  const meets =
+    hinge.rect.x < bar.x + bar.width &&
+    bar.x < hinge.rect.x + hinge.rect.width &&
+    hinge.rect.y < bar.y + bar.height &&
+    bar.y < hinge.rect.y + hinge.rect.height;
+  return `[mirror] fold=${hinge.orientation} hinge=${formatRect(hinge.rect)} bar=${formatRect(bar)} intersect=${meets}`;
+}
+
 /** Air between the chooser's header and the chrome floating above it. */
 const CHOOSER_HEADER_GAP = 12;
 

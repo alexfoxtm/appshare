@@ -98,3 +98,19 @@ export function autoStartMode(
   }
   return viewport.coverZoom <= MIRROR_AUTO_FILL_MAX_COVER ? "fill" : "fit";
 }
+
+/**
+ * The command that starts a share in this Mac's remembered mode, or null when there is nothing
+ * remembered or the settled viewport already holds it. The mode is applied by the native Fit or
+ * Fill command, so a restored Fill is the live cover of the current pane, never a stored scale.
+ * A window share always fits, so a remembered Fill never crops one.
+ */
+export function rememberedZoomCommand(
+  remembered: MirrorZoomMode | undefined,
+  viewport: ZoomSwitchReading,
+  windowShare: boolean,
+): MirrorZoomMode | null {
+  if (remembered === undefined) return null;
+  if (remembered === "fill" && !windowShare) return viewport.isCover ? null : "fill";
+  return viewport.isFit ? null : "fit";
+}

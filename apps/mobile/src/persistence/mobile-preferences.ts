@@ -51,6 +51,13 @@ import {
   type MirrorQualityMap,
   type MirrorQualityRow,
 } from "../lib/mirrorQualityMemory";
+import {
+  forgetMirrorMacZoomMode as forgetMirrorMacZoomModeInMap,
+  rememberMirrorZoomMode as rememberMirrorZoomModeInMap,
+  sanitizeMirrorZoomModeMap,
+  type MirrorZoomModeMap,
+} from "../lib/mirrorZoomMemory";
+import type { MirrorZoomMode } from "../features/mirror/mirrorZoomMode";
 import * as MobileDatabase from "./mobile-database";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 import { MobileStorageDecodeError, MobileStorageEncodeError } from "./mobile-storage";
@@ -202,6 +209,11 @@ export interface Preferences {
    * Auto removes the row's entry.
    */
   readonly mirrorQualityByMac?: MirrorQualityMap;
+  /**
+   * One Mac's last chosen Fit or Fill, applied when its Mirror starts again.
+   * Only the mode: never the pan or zoom. Forgotten with the Mac pairing.
+   */
+  readonly mirrorZoomModeByMac?: MirrorZoomModeMap;
   readonly microphones?: ReadonlyArray<MicrophoneEntry>;
   readonly projectGroupingEnabled?: boolean;
   readonly projectGroupingMode?: SidebarProjectGroupingMode;
@@ -313,6 +325,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     streamingHapticsEnabled?: boolean;
     mirrorLastDisplayByMac?: MirrorDisplayMap;
     mirrorQualityByMac?: MirrorQualityMap;
+    mirrorZoomModeByMac?: MirrorZoomModeMap;
     microphones?: ReadonlyArray<MicrophoneEntry>;
     projectGroupingEnabled?: boolean;
     projectGroupingMode?: SidebarProjectGroupingMode;
@@ -480,6 +493,10 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   const sanitizedQualityMap = sanitizeMirrorQualityMap(parsed.mirrorQualityByMac);
   if (sanitizedQualityMap !== undefined) {
     preferences.mirrorQualityByMac = sanitizedQualityMap;
+  }
+  const sanitizedZoomModeMap = sanitizeMirrorZoomModeMap(parsed.mirrorZoomModeByMac);
+  if (sanitizedZoomModeMap !== undefined) {
+    preferences.mirrorZoomModeByMac = sanitizedZoomModeMap;
   }
   if (Array.isArray(parsed.microphones)) {
     preferences.microphones = parsed.microphones.flatMap((entry): MicrophoneEntry[] => {
@@ -820,9 +837,34 @@ export function forgetMirrorMacQuality(
 }
 
 /**
- * Forget one removed Mac's remembered display and quality picks in a single
- * patch, so one preferences save clears both. Returns empty when neither was
- * remembered.
+ * Remember one Mac's chosen Fit or Fill. Returns a store patch: empty when
+ * there is nothing new to save. Only the mode is kept, never the pan or zoom.
+ */
+export function rememberMirrorZoomMode(
+  preferences: Preferences,
+  macId: string,
+  mode: MirrorZoomMode,
+): Partial<Preferences> {
+  const next = rememberMirrorZoomModeInMap(preferences.mirrorZoomModeByMac, macId, mode);
+  return next === preferences.mirrorZoomModeByMac ? {} : { mirrorZoomModeByMac: next };
+}
+
+/**
+ * Forget one Mac's remembered Fit or Fill when its pairing is removed.
+ * Returns a store patch: empty when nothing was remembered.
+ */
+export function forgetMirrorMacZoomMode(
+  preferences: Preferences,
+  macId: string,
+): Partial<Preferences> {
+  const next = forgetMirrorMacZoomModeInMap(preferences.mirrorZoomModeByMac, macId);
+  return next === preferences.mirrorZoomModeByMac ? {} : { mirrorZoomModeByMac: next };
+}
+
+/**
+ * Forget one removed Mac's remembered display, quality and Fit/Fill picks in a
+ * single patch, so one preferences save clears them all. Returns empty when
+ * none was remembered.
  */
 export function forgetMirrorMacMemory(
   preferences: Preferences,
@@ -831,6 +873,7 @@ export function forgetMirrorMacMemory(
   return {
     ...forgetMirrorMacDisplay(preferences, macId),
     ...forgetMirrorMacQuality(preferences, macId),
+    ...forgetMirrorMacZoomMode(preferences, macId),
   };
 }
 

@@ -13,6 +13,7 @@ import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { consumeView, type HomeSelection } from "../connection/savedMacs";
 import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
+import type { MirrorZoomMode } from "./mirrorZoomMode";
 import { MirrorStage } from "./MirrorStage";
 import {
   mirrorPresence,
@@ -46,6 +47,10 @@ export function MirrorRouteScreen(props: {
     row: "maxFPS" | "captureScale",
     value: number | null,
   ) => void;
+  /** This Mac's remembered Fit or Fill, applied when the share starts. */
+  readonly rememberedZoomMode?: MirrorZoomMode;
+  /** Persist a Fit or Fill the person chose. */
+  readonly onRememberZoomMode?: (macId: string, mode: MirrorZoomMode) => void;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -223,6 +228,8 @@ export function MirrorRouteScreen(props: {
       onRememberDisplay={props.onRememberDisplay}
       rememberedQuality={props.rememberedQuality}
       onRememberQuality={props.onRememberQuality}
+      rememberedZoomMode={props.rememberedZoomMode}
+      onRememberZoomMode={props.onRememberZoomMode}
       active={presence.interactive}
       foreground={presence.foreground}
       isRouteActive={isRouteActive}

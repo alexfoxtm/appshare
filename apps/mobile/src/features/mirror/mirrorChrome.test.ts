@@ -12,6 +12,7 @@ import {
   deriveChooserSlot,
   deriveMatchRequestRect,
   deriveMirrorChrome,
+  foldBarAuditLine,
   matchRequestSize,
   mirrorBarPlacement,
   mirrorChromeDevice,
@@ -584,6 +585,36 @@ describe("Galaxy fold pages", () => {
     });
     for (const rect of drawn(chrome)) expect(overlap(rect, crease(hinge))).toBe(false);
     expect(overlap(chrome.content, chrome.topBar!)).toBe(false);
+  });
+
+  test("book: a crease left of centre puts the controls on the right page", () => {
+    const hinge = verticalHinge(200, 844);
+    const chrome = deriveMirrorChrome(base({ hinge }));
+    // Hinge centre 204 is left of the window's 356: the wider right page
+    // holds the controls and the stream keeps the left one.
+    expect(chrome.topBar).toEqual({ x: 216, y: 24, width: 496, height: 56 });
+    expect(chrome.keyboardButton).toEqual({ x: 652, y: 776, width: 48, height: 48 });
+    expect(chrome.topBarHelp).toBe(true);
+    expect(chrome.content).toEqual({ x: 0, y: 24, width: 192, height: 804 });
+    expect(chrome.fold).toEqual({
+      posture: "book",
+      picturePage: chrome.content,
+      controlsPage: { x: 216, y: 24, width: 496, height: 804 },
+      glass: { x: 0, y: 0, width: 192, height: 844 },
+    });
+    for (const rect of drawn(chrome)) expect(overlap(rect, crease(hinge))).toBe(false);
+  });
+
+  test("the fold audit names the crease and the bar, and proves they miss", () => {
+    const hinge = verticalHinge(356, 844);
+    const chrome = deriveMirrorChrome(base({ hinge }));
+    expect(foldBarAuditLine(hinge, chrome.topBar!)).toBe(
+      "[mirror] fold=vertical hinge={x:356 y:0 w:8 h:844} bar={x:0 y:24 w:348 h:56} intersect=false",
+    );
+    // The verdict is measured, not written: a bar moved onto the band reports it.
+    expect(foldBarAuditLine(hinge, { x: 350, y: 24, width: 48, height: 56 })).toContain(
+      "intersect=true",
+    );
   });
 
   test("an unbent fold and the iOS grammar never split", () => {

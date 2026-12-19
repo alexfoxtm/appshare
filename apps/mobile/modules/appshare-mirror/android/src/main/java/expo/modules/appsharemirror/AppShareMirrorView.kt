@@ -8,8 +8,10 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -18,6 +20,7 @@ import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
 import android.view.Choreographer
+import android.view.DragEvent
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -52,6 +55,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private val onViewportChange by EventDispatcher()
   private val onPictureReady by EventDispatcher()
   private val onTakeControl by EventDispatcher()
+  private val onDropFiles by EventDispatcher()
 
   var startAt: String = "fit"
     set(value) {
@@ -230,6 +234,14 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
   /** The light overlay that shows where a sent touch landed; never the picture itself. */
   private val feedback = MirrorTouchFeedbackPainter(this)
+  /** A drag over the picture: offered, then highlighted only when it may carry a file. */
+  private var dropArmed = false
+  private var dropHighlight = false
+  private val dropTint = Paint().apply { color = 0x2EFFFFFF }
+  private val dropEdge = Paint().apply {
+    color = 0xB3FFFFFF.toInt()
+    style = Paint.Style.STROKE
+  }
   private var installedKeyboard: ((Boolean) -> Unit)? = null
   private var installedControlKey: (() -> MirrorControlLease?)? = null
   /** The live IME editor and the keys it holds down, each bound to its lease. */
@@ -387,6 +399,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     releasePointer(null, null, tap = false)
     discardTrackpad()
     feedback.clear()
+    dropArmed = false
+    dropHighlight = false
     doubleTap.cancel()
     // Nothing of this view outlives it: the classified stroke's pane, picture
     // and ceiling are frozen to the old surface, and the queued delivery would
@@ -426,6 +440,95 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   override fun dispatchDraw(canvas: Canvas) {
     super.dispatchDraw(canvas)
     feedback.draw(canvas)
+    drawDropHighlight(canvas)
+  }
+
+  // MARK: - Drag and drop
+
+  /**
+   * A file dragged from another app in split screen is a send. The drop opens
+   * every URI while its grant is live and stages them; the event hands the
+   * send run its token, and text-only items are never files.
+   */
+  override fun onDragEvent(event: DragEvent): Boolean = when (event.action) {
+    DragEvent.ACTION_DRAG_STARTED -> {
+      dropArmed = MirrorDrop.accepts(event.clipDescription?.mimeTypes?.toList())
+      setDropHighlight(false)
+      dropArmed
+    }
+    DragEvent.ACTION_DRAG_ENTERED -> {
+      setDropHighlight(
+        dropArmed && MirrorDrop.highlights(event.clipDescription?.mimeTypes?.toList()),
+      )
+      dropArmed
+    }
+    DragEvent.ACTION_DRAG_LOCATION -> dropArmed
+    DragEvent.ACTION_DRAG_EXITED -> {
+      setDropHighlight(false)
+      dropArmed
+    }
+    DragEvent.ACTION_DROP -> {
+      dropArmed = false
+      setDropHighlight(false)
+      dropFiles(event)
+    }
+    DragEvent.ACTION_DRAG_ENDED -> {
+      dropArmed = false
+      setDropHighlight(false)
+      true
+    }
+    else -> super.onDragEvent(event)
+  }
+
+  private fun dropFiles(event: DragEvent): Boolean {
+    val clip = event.clipData ?: return false
+    val uris = (0 until clip.itemCount).map { index -> clip.getItemAt(index).uri?.toString() }
+    val files = MirrorDrop.fileUris(uris)
+    if (files.isEmpty()) return false
+    // A cross-app drag grants read only for the drop: keep that grant while
+    // the files are opened, as the composer does, and give it back after.
+    val permissions = try {
+      appContext.currentActivity?.requestDragAndDropPermissions(event)
+    } catch (_: Exception) {
+      null
+    }
+    val sources = if (permissions == null) {
+      emptyList()
+    } else {
+      try {
+        files.mapNotNull { uri ->
+          try {
+            AndroidHomeFileSource.open(context, Uri.parse(uri))
+          } catch (_: Exception) {
+            null
+          }
+        }
+      } finally {
+        runCatching { permissions.release() }
+      }
+    }
+    if (sources.isEmpty()) {
+      // The drag carried files, so silence would read as a lost drop.
+      onDropFiles(mapOf("failed" to true))
+      return false
+    }
+    val token = MirrorDropStaging.stage(sources)
+    onDropFiles(mapOf("token" to token))
+    return true
+  }
+
+  private fun setDropHighlight(on: Boolean) {
+    if (dropHighlight == on) return
+    dropHighlight = on
+    invalidate()
+  }
+
+  private fun drawDropHighlight(canvas: Canvas) {
+    if (!dropHighlight) return
+    val edge = 2 * resources.displayMetrics.density
+    dropEdge.strokeWidth = edge
+    canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dropTint)
+    canvas.drawRect(edge, edge, width - edge, height - edge, dropEdge)
   }
 
   override fun onAttachedToWindow() {
