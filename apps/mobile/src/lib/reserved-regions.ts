@@ -81,22 +81,44 @@ export function deriveBottomControlInsets(metrics: NativeLayoutMetrics | null) {
 
 /**
  * Where a bar can share the top safe area with the system status, as Safari does on iPhone Duo:
- * the status block covers one end of that band, so the rest of it is free. Null otherwise.
+ * the status block covers one end of that band, so the rest of it is free. `height` is the
+ * band a page under the bar must clear: the status block's own height, which can reach below
+ * the safe area. Null otherwise. Reads only the part of a layout report it needs.
  */
-export function deriveSharedTopBand(metrics: NativeLayoutMetrics | null) {
+export function deriveSharedTopBand(
+  metrics: {
+    readonly width: number;
+    readonly height: number;
+    readonly hasHinge?: boolean | undefined;
+    readonly safeArea: NativeLayoutInsets;
+    readonly reservedRegions?: ReadonlyArray<ReservedRegion> | undefined;
+  } | null,
+) {
   // iPad also reports a one-ended status occlusion in landscape, but its status bar is not shared.
-  if (metrics?.hasHinge !== true || metrics.safeArea.top <= 0) return null;
-  const blocks = metrics.reservedRegions.filter(
-    (region) =>
-      region.kind === "occlusion" && region.y <= 0 && region.height >= metrics.safeArea.top - 1,
-  );
-  const [block] = blocks;
-  if (blocks.length !== 1 || !block) return null;
-  const height = metrics.safeArea.top;
-  if (block.x > metrics.width / 2 && block.x + block.width >= metrics.width - 1) {
+  if (metrics?.hasHinge !== true) return null;
+  // The status block is the largest top-edge occlusion: a camera housing inside
+  // it is smaller, and the safe area may not describe the block at all.
+  const block = (metrics.reservedRegions ?? [])
+    .filter(
+      (region) =>
+        region.kind === "occlusion" &&
+        region.y <= 0 &&
+        // A full-height side bar is not a status block, even when it starts at the top.
+        region.height < metrics.height / 2,
+    )
+    .reduce<ReservedRegion | null>(
+      (largest, region) =>
+        largest === null || region.width * region.height > largest.width * largest.height
+          ? region
+          : largest,
+      null,
+    );
+  if (block === null) return null;
+  const height = Math.max(metrics.safeArea.top, block.height);
+  if (block.x >= metrics.width / 2) {
     return { height, left: 0, right: metrics.width - block.x };
   }
-  if (block.x <= 1 && block.x + block.width < metrics.width / 2) {
+  if (block.x + block.width <= metrics.width / 2) {
     return { height, left: block.x + block.width, right: 0 };
   }
   return null;
