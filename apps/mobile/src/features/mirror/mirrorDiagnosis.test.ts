@@ -500,6 +500,10 @@ describe("a shared window says why its picture waits", () => {
     const result = problem({ share: sharingWindow, sources: waiting(wait) });
     expect(result.kind).toBe("windowWaiting");
     expect(result.title).toBe(title);
+    expect(result.title).not.toBe(wait);
+    expect(result.title).not.toContain("otherSpace");
+    expect(result.title).not.toContain("appHidden");
+    expect(result.detail).toBe("Bring the window back on the Mac to keep mirroring.");
     expect(result.steps).toEqual([]);
     expect(result.action).toBeUndefined();
   });
@@ -507,6 +511,19 @@ describe("a shared window says why its picture waits", () => {
   test("no wait is no problem", () => {
     const sources: Sources = { ...waiting("minimized"), window: { offered: false } };
     expect(classify({ share: sharingWindow, sources })).toBeNull();
+  });
+
+  test("a wait is not read from missing sources", () => {
+    expect(classify({ share: sharingWindow, sources: null })).toBeNull();
+  });
+
+  test.each([
+    ["no share", null],
+    ["a share that has not started", { phase: "none" }],
+    ["a starting window", { phase: "starting", target: "window" }],
+    ["a stopped window", { phase: "ended", reason: "stopped" }],
+  ] as const)("a wait speaks only for a live window share: %s", (_name, share) => {
+    expect(classify({ share, sources: waiting("minimized") })).toBeNull();
   });
 
   test("a wait never speaks for a screen share", () => {
@@ -518,6 +535,24 @@ describe("a shared window says why its picture waits", () => {
       classify({ share: { phase: "ended", reason: "windowClosed" }, sources: waiting("minimized") })
         ?.kind,
     ).toBe("windowNotOffered");
+  });
+
+  test("a wait outranks a blocked control line", () => {
+    const result = problem({
+      share: sharingWindow,
+      sources: waiting("minimized"),
+      control: "pending",
+    });
+    expect(result.kind).toBe("windowWaiting");
+  });
+
+  test("an unreachable Mac keeps its line over a stale wait", () => {
+    const result = problem({
+      share: sharingWindow,
+      sources: waiting("otherSpace"),
+      connection: closed("timeout"),
+    });
+    expect(result.kind).toBe("macUnreachable");
   });
 });
 

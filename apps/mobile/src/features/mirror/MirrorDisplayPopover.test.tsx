@@ -2545,6 +2545,36 @@ it("names a slow connection without moving the picture or taking a touch", async
   expect(label()).toBeNull();
 });
 
+it("shows each shared-window wait over the picture and clears it when the window moves", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await act(async () => ui.share(approved));
+  const notice = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice"]');
+  const reasons = [
+    ["minimized", "The window is minimized on the Mac."],
+    ["otherSpace", "The window is on another Space on the Mac."],
+    ["appHidden", "Fixture is hidden on the Mac."],
+  ] as const;
+  for (const [wait, sentence] of reasons) {
+    await act(async () => ui.emit({ ...screens, window: { offered: true, wait } }));
+    expect(notice()?.textContent).toBe(sentence);
+    expect(notice()?.textContent).not.toBe(wait);
+    expect(ui.container.querySelector('[role="img"]')).not.toBeNull();
+  }
+
+  // The window moving again publishes no wait: its note leaves the picture.
+  await act(async () => ui.emit({ ...screens, window: { offered: true } }));
+  expect(notice()).toBeNull();
+
+  // Cleared means cleared for the speaker too: the same wait speaks again.
+  await act(async () => ui.emit({ ...screens, window: { offered: true, wait: "minimized" } }));
+  expect(notice()?.textContent).toBe("The window is minimized on the Mac.");
+  const said = (sentence: string) =>
+    captured.announce.mock.calls.filter(([text]) => text === sentence);
+  expect(said("The window is minimized on the Mac.")).toHaveLength(2);
+  expect(said("The window is on another Space on the Mac.")).toHaveLength(1);
+  expect(said("Fixture is hidden on the Mac.")).toHaveLength(1);
+});
+
 it("ends the window wait on a Screen Recording refusal and clears it on disconnect", async () => {
   await using ui = await openPopover();
   await act(async () => ui.emit(macOffer));
