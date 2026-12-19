@@ -142,14 +142,26 @@ vi.mock("../../components/ui/GlassSurface", () => ({
     children,
     style,
     className,
+    fallbackClassName,
+    accessibilityRole,
+    accessibilityLabel,
     testID,
   }: {
     children?: ReactNode;
     style?: unknown;
     className?: string;
+    fallbackClassName?: string;
+    accessibilityRole?: string;
+    accessibilityLabel?: string;
     testID?: string;
   }) => (
-    <div data-testid={testID} data-class={className} data-style={JSON.stringify(style ?? null)}>
+    <div
+      role={accessibilityRole}
+      aria-label={accessibilityLabel}
+      data-testid={testID}
+      data-class={[fallbackClassName, className].filter(Boolean).join(" ")}
+      data-style={JSON.stringify(style ?? null)}
+    >
       {children}
     </div>
   ),
@@ -545,8 +557,16 @@ test("the system side bar floats and the picture keeps off the fold", () => {
       expect(chrome.content.x, entry.posture).toBe(12);
       expect(right, entry.posture).toBe(width);
     }
+    // The IME floats over the picture like the bar does: the picture keeps the
+    // free height and only the key row docks above the IME.
     expect(chrome.content.y + chrome.content.height, entry.posture).toBeLessThanOrEqual(
-      height - Math.max(20, entry.ime),
+      height - 20,
     );
+    if (entry.ime > 0) {
+      expect(chrome.keysStrip, entry.posture).not.toBeNull();
+      expect(chrome.keysStrip!.y + chrome.keysStrip!.height, entry.posture).toBeLessThanOrEqual(
+        height - entry.ime,
+      );
+    }
   }
 });

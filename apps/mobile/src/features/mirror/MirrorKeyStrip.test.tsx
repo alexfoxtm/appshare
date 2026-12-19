@@ -134,7 +134,30 @@ vi.mock("../../components/ui/AppText", () => ({
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/GlassSurface", () => ({
-  GlassSurface: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  GlassSurface: ({
+    children,
+    accessibilityRole,
+    accessibilityLabel,
+    className,
+    fallbackClassName,
+    style,
+  }: {
+    children: ReactNode;
+    accessibilityRole?: string;
+    accessibilityLabel?: string;
+    className?: string;
+    fallbackClassName?: string;
+    style?: React.CSSProperties;
+  }) => (
+    <div
+      role={accessibilityRole}
+      aria-label={accessibilityLabel}
+      data-class={[fallbackClassName, className].filter(Boolean).join(" ")}
+      style={style}
+    >
+      {children}
+    </div>
+  ),
 }));
 
 import { MirrorKeyStrip } from "./MirrorChromeSurface";

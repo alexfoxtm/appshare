@@ -827,6 +827,7 @@ vi.mock("../../components/ui/GlassSurface", () => ({
     children,
     style,
     className,
+    fallbackClassName,
     role,
     accessibilityLabel,
     onAccessibilityEscape,
@@ -835,6 +836,7 @@ vi.mock("../../components/ui/GlassSurface", () => ({
     children: ReactNode;
     style?: unknown;
     className?: string;
+    fallbackClassName?: string;
     role?: string;
     accessibilityLabel?: string;
     onAccessibilityEscape?: () => void;
@@ -844,7 +846,7 @@ vi.mock("../../components/ui/GlassSurface", () => ({
       role={role}
       aria-label={accessibilityLabel}
       data-testid={testID}
-      data-class={className}
+      data-class={[fallbackClassName, className].filter(Boolean).join(" ")}
       style={domStyles.toDom(style) as CSSProperties | undefined}
       onKeyDown={(event) => {
         if (event.key === "Escape") onAccessibilityEscape?.();

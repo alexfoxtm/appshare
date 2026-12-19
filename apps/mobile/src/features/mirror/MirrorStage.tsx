@@ -1100,7 +1100,10 @@ export function MirrorStage(props: {
   // even if a platform draws a native surface above the dismiss layer.
   const dropdownOpen = pickerOpen || helpOpen;
   // Menus and dialogs leave it hidden, so the bar never blinks over a live picture.
-  useMirrorImmersiveStatusBar(barsHidden);
+  // On the Duo the status pill shares the rail's band and UIKit places the
+  // vertical toolbar below it: hiding the bar would move the rail into the
+  // pill's slot, and an alert that brings the pill back would cover it.
+  useMirrorImmersiveStatusBar(barsHidden && !duoPhone);
   // Android's bars come back under an open sheet, whose own layout may need
   // them, and the hook follows the app state so a background and return never
   // leaves them stuck hidden.
@@ -2357,11 +2360,11 @@ export function MirrorStage(props: {
               style={{
                 position: "absolute",
                 // The handle appears where the controls left: the top bar's
-                // corner, or the Duo rail's own edge.
+                // corner, or the Duo rail's own edge below the status pill.
                 ...(reservedChrome.vertical
                   ? railSide === "left"
-                    ? { left: 8, top: insets.top + 8 }
-                    : { right: 8, top: insets.top + 8 }
+                    ? { left: 8, top: (reservedChrome.sideBarItems?.y ?? insets.top) + 8 }
+                    : { right: 8, top: (reservedChrome.sideBarItems?.y ?? insets.top) + 8 }
                   : { left: insets.left + 8, top: insets.top + 8 }),
               }}
               className="min-h-[44px] min-w-[44px] items-center justify-center active:opacity-70 focus:border-2 focus:border-[#0A84FF]"
@@ -2422,6 +2425,7 @@ export function MirrorStage(props: {
                 onPress={keyRow?.onPress ?? (() => {})}
                 onPasteText={onPasteText}
                 screenReader={screenReader}
+                trailingInset={railChrome.vertical ? (railChrome.sideBar?.width ?? 0) : 0}
                 {...(railChrome.vertical || railChrome.keyboardInTopBar
                   ? {}
                   : {

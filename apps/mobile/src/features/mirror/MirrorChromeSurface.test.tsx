@@ -281,17 +281,25 @@ vi.mock("../../components/ui/GlassSurface", () => ({
     children,
     style,
     className,
+    fallbackClassName,
+    accessibilityRole,
+    accessibilityLabel,
     testID,
   }: {
     children?: ReactNode;
     style?: unknown;
     className?: string;
+    fallbackClassName?: string;
+    accessibilityRole?: string;
+    accessibilityLabel?: string;
     testID?: string;
   }) => (
     <div
       data-glass=""
       data-testid={testID}
-      data-class={className}
+      role={accessibilityRole}
+      aria-label={accessibilityLabel}
+      data-class={[fallbackClassName, className].filter(Boolean).join(" ")}
       data-style={JSON.stringify(style ?? null)}
     >
       {children}
@@ -781,6 +789,8 @@ test("the key strip is one dark row of 36-high keys with the hide pinned", async
       />,
     );
     const strip = screen.container.querySelector('[aria-label="Key row"]')!;
+    // The row rides native glass, not a hand-drawn dark bar.
+    expect(strip.hasAttribute("data-glass")).toBe(true);
     expect(screen.styleOf(strip)).toMatchObject({ top: 748, height: 48 });
     expect(screen.cls(strip)).toContain(keyRowSurface);
     expect(screen.cls(strip)).toContain(chromeBorder);

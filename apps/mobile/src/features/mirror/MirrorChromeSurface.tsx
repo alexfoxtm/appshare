@@ -20,6 +20,7 @@ import {
 
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { GlassSurface } from "../../components/ui/GlassSurface";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import {
   galaxyTopBarSlots,
@@ -787,20 +788,26 @@ export function MirrorKeyStrip(props: {
   readonly onPasteText?: ((text: string) => void) | undefined;
   /** A screen reader keeps the key row one press at a time: no hold repeats. */
   readonly screenReader?: boolean;
+  /** Room the floating rail takes at the row's end, so its last key stays reachable. */
+  readonly trailingInset?: number;
 }) {
   const gt = useGT();
   return (
-    <View
+    <GlassSurface
       accessibilityRole="toolbar"
       accessibilityLabel={gt`Key row`}
+      chrome="none"
+      glassEffectStyle="regular"
+      fallbackClassName={CHROME_KEY_ROW}
       style={{
         position: "absolute",
         left: props.rect.x,
         top: props.rect.y,
         width: props.rect.width,
         height: props.rect.height,
+        borderRadius: 0,
       }}
-      className={`flex-row items-center gap-1 border-t ${CHROME_BORDER} ${CHROME_KEY_ROW} px-2`}
+      className={`flex-row items-center gap-1 border-t ${CHROME_BORDER} px-2`}
     >
       {/* One command strip owns the single scrolling row: modifiers, the
           compact keys, F1-F12 and paste. The base-key map lives there, not
@@ -811,6 +818,7 @@ export function MirrorKeyStrip(props: {
           onPress={props.onPress}
           onPasteText={props.onPasteText}
           screenReader={props.screenReader}
+          trailingInset={props.trailingInset}
         />
       </View>
       {props.onHide !== undefined &&
@@ -820,6 +828,6 @@ export function MirrorKeyStrip(props: {
           <RoundButton label={props.hideLabel} icon={props.hideIcon} onPress={props.onHide} />
         </View>
       ) : null}
-    </View>
+    </GlassSurface>
   );
 }
