@@ -3,7 +3,7 @@
  * stalled window start offers Try again - never a screen start.
  */
 
-import { act, type ReactNode } from "react";
+import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -409,12 +409,12 @@ const stageProps = {
   onClose: () => {},
 };
 
-async function renderStage() {
+async function renderStage(overrides: Partial<ComponentProps<typeof MirrorStage>> = {}) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   const root = createRoot(container);
   await act(async () => {
-    root.render(<MirrorStage {...stageProps} />);
+    root.render(<MirrorStage {...stageProps} {...overrides} />);
   });
   const button = (label: string) =>
     container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
@@ -433,7 +433,7 @@ async function renderStage() {
     },
     async rerender() {
       await act(async () => {
-        root.render(<MirrorStage {...stageProps} />);
+        root.render(<MirrorStage {...stageProps} {...overrides} />);
       });
     },
     async [Symbol.asyncDispose]() {
@@ -1059,4 +1059,49 @@ it("confirms before leaving a live Mirror session to send files", async () => {
     type: "replace",
     name: "SendFiles",
   });
+});
+
+it("judges a Windows press only from the publication the Mac holds", async () => {
+  const empty = {
+    screen: { offered: false, canControl: false, displays: [] },
+    window: { offered: false },
+  };
+  current = session({
+    share: null,
+    sources: empty,
+    sourcePublication: null,
+    error: "The Mac is not offering a mirror right now.",
+  });
+  await using ui = await renderStage({ intent: "window" });
+  // A substituted empty catalog is not a publication: no window dead end.
+  expect(ui.text()).not.toContain("No window to share");
+  expect(ui.text()).not.toContain("The Mac isn’t offering a window right now.");
+  expect(ui.text()).toContain("The Mac is not offering a mirror right now.");
+
+  // A held empty catalog is a fact: the window problem names it and keeps the
+  // session's mirror line off the panel.
+  current = session({
+    share: null,
+    sources: empty,
+    sourcePublication: empty,
+    error: "The Mac is not offering a mirror right now.",
+  });
+  await ui.rerender();
+  expect(ui.text()).toContain("No window to share");
+  expect(ui.text()).toContain("The Mac isn’t offering a window right now.");
+  expect(ui.text()).not.toContain("The Mac is not offering a mirror right now.");
+});
+
+it("keeps the session error when a Windows press shows another problem", async () => {
+  const locked = { ...sources, unavailable: "macLocked" as const };
+  current = session({
+    share: { phase: "none" },
+    sources: locked,
+    sourcePublication: locked,
+    error: "The Mac is busy.",
+  });
+  await using ui = await renderStage({ intent: "window" });
+  expect(ui.text()).toContain("The Mac is locked");
+  expect(ui.text()).not.toContain("No window to share");
+  expect(ui.text()).toContain("The Mac is busy.");
 });
