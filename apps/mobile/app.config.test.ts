@@ -218,6 +218,14 @@ it("ships no native prompt translations: the app is English only", async () => {
   }
 });
 
+it.each(["production", "preview", "development"] as const)(
+  "wires the Android fold configChanges plugin for %s",
+  async (variant) => {
+    const config = await loadConfig(variant);
+    expect(config.plugins).toContain("./plugins/withAndroidFoldConfigChanges.cjs");
+  },
+);
+
 it("omits native Observe before Android autolinking unless EAS has a project ID", async () => {
   const config = await loadConfig("production");
   const plugin = "./plugins/withAndroidObserve.cjs";
