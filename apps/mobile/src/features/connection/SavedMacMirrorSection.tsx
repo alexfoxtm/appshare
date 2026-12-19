@@ -43,9 +43,11 @@ import {
   type Snapshot,
 } from "../../connection/homePairing";
 import { canScanPairingCode } from "../../connection/pairing-command";
+import { m } from "../../i18n/messages";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { DeviceArtwork } from "./DeviceArtwork";
 import { confirmForgetSavedMac, forgetSavedMacResultText } from "./forgetSavedMac";
+import { rePairRequiredMessage } from "./pairing";
 import { QuickActionGlyph } from "./QuickActionGlyph";
 import { SavedMacActionsMenu, type SavedMacMenuAction } from "./SavedMacActionsMenu";
 import { SetupChecklistSection } from "./SetupChecklistSection";
@@ -448,7 +450,7 @@ function SavedMacRow(props: {
         : gt`Saved on this device`
     : props.row.source === "network"
       ? gt`Pair again to view.`
-      : gt`Forget the old pairing on this device before pairing again.`;
+      : m(rePairRequiredMessage);
   const networkNotice =
     props.row.source === "network" ? gt`Manage this Mac in AppShare Network.` : null;
   const unavailableNotice =
@@ -957,7 +959,7 @@ function SavedMacDetail(props: {
       : gt`Saved on this device`
     : props.row.source === "network"
       ? gt`Pair again to view.`
-      : gt`Forget the old pairing on this device before pairing again.`;
+      : m(rePairRequiredMessage);
   const networkNotice =
     props.row.source === "network" ? gt`Manage this Mac in AppShare Network.` : null;
   const unavailableNotice =

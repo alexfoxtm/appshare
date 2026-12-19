@@ -373,6 +373,7 @@ function setup(
   props: {
     readonly onDevicesMayHaveChanged?: () => void;
     readonly onShowSavedMac?: () => void;
+    readonly onOpenAppShareNetwork?: () => void;
     readonly inline?: boolean;
   } = {},
 ) {
@@ -389,6 +390,7 @@ function setup(
           onSaved={onSaved}
           onDevicesMayHaveChanged={props.onDevicesMayHaveChanged}
           onShowSavedMac={props.onShowSavedMac}
+          onOpenAppShareNetwork={props.onOpenAppShareNetwork}
         />,
       ),
     );
@@ -946,6 +948,59 @@ networkTest("Forget Old Pairing confirms first, and cancelling keeps the pairing
   expect(changed).toHaveBeenCalled();
   // Forgetting the stale row returns the sheet to pairing.
   expect(sheet.text()).not.toContain(appSharePairingErrorText("re-pair-required")!);
+});
+
+networkTest("an unnameable stale Mac still has a way to Saved Macs", async () => {
+  harness.local = true;
+  harness.anchorTag = 42;
+  harness.present.mockResolvedValueOnce({ status: "failed", code: "re-pair-required" });
+  const shown = vi.fn();
+  using sheet = setup(() => {}, { onShowSavedMac: shown });
+  await sheet.press("Find nearby Macs");
+  await sheet.press("Forget Old Pairing");
+  // Nothing to forget by name, so no confirmation: the alert itself offers the way out.
+  expect(dialog.confirm).not.toHaveBeenCalled();
+  const buttons = dialog.alert.mock.calls[0]![2];
+  expect(buttons.map((button: { text: string }) => button.text)).toEqual([
+    "Cancel",
+    "Show Saved Macs",
+  ]);
+  await act(async () => {
+    buttons[1].onPress?.();
+  });
+  expect(shown).toHaveBeenCalledOnce();
+  expect(sheet.open()).toBe(false);
+});
+
+networkTest("a network stale Mac opens AppShare Network after the sheet closes", async () => {
+  harness.local = true;
+  harness.anchorTag = 42;
+  harness.savedRows = [
+    {
+      macId: "0123456789ABCDEF",
+      name: "Mac Studio",
+      source: "network",
+      state: "re-pair-required",
+      revision: "r1",
+    },
+  ];
+  harness.present.mockResolvedValueOnce({ status: "failed", code: "re-pair-required" });
+  const opened = vi.fn();
+  using sheet = setup(() => {}, { onOpenAppShareNetwork: opened });
+  await sheet.press("Find nearby Macs");
+  await sheet.press("Forget Old Pairing");
+  const buttons = dialog.alert.mock.calls[0]![2];
+  expect(buttons.map((button: { text: string }) => button.text)).toEqual([
+    "Cancel",
+    "Open AppShare Network",
+  ]);
+  await act(async () => {
+    buttons[1].onPress?.();
+  });
+  // The native sheet dismisses first; the network screen opens after it.
+  expect(opened).not.toHaveBeenCalled();
+  await act(async () => harness.formSheet!.onDismiss!());
+  expect(opened).toHaveBeenCalledOnce();
 });
 
 networkTest("does not let a stale completion dismiss a newer sheet", async () => {

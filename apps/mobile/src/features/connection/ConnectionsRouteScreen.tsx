@@ -404,6 +404,7 @@ export function ConnectionsRouteScreen({
         onSaved={showSavedMacs}
         onDevicesMayHaveChanged={refreshSavedMacs}
         onShowSavedMac={showSavedMacs}
+        onOpenAppShareNetwork={openNetwork}
         onClose={() => {
           setPairingOpen(false);
           refreshSavedMacs();

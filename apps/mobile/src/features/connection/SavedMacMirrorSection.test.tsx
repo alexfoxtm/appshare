@@ -527,6 +527,12 @@ it("reveals the saved Mac a pairing error names", async () => {
   expect(harness.translations).toContain(-80);
 });
 
+it("names a stale pairing the same way Mirror does", async () => {
+  harness.rows = [{ ...studio, state: "re-pair-required" }];
+  using section = await setup({ layout: "grid" });
+  expect(section.text()).toContain("Forget the old pairing on this device, then pair again.");
+});
+
 it("shows one instruction and Add Mac immediately below Saved Macs when nothing is saved", async () => {
   using section = await setup();
   expect(section.text()).toContain("Saved Macs");

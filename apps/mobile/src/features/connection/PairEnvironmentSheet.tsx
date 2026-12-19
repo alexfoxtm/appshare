@@ -196,6 +196,8 @@ export function PairEnvironmentSheet(props: {
   readonly onDevicesMayHaveChanged?: () => void;
   /** Show Saved Macs, with the Mac from the error selected when the list can name it. */
   readonly onShowSavedMac?: () => void;
+  /** Open AppShare Network settings; the pairing sheet steps aside first. */
+  readonly onOpenAppShareNetwork?: () => void;
   /**
    * On the Duo, draw the form as a page of the window instead of a system sheet:
    * a sheet spans the fold in both postures, while a page keeps to one side of
@@ -265,6 +267,8 @@ export function PairEnvironmentSheet(props: {
   // A saved-Mac action reads the list first; a second press must not start twice.
   const actingRef = useRef(false);
   const [acting, setActing] = useState(false);
+  // The network screen opens only after the native sheet has dismissed.
+  const openNetworkAfterClose = useRef(false);
 
   const presentRef = useRef<
     (prompt: PairingPrompt, answer: (outcome: "done" | "retry" | "later") => void) => void
@@ -298,6 +302,7 @@ export function PairEnvironmentSheet(props: {
     mountedRef.current = true;
     const close = () => {
       pendingAnnouncement.current = null;
+      openNetworkAfterClose.current = false;
       mountedRef.current = false;
       retireRequest();
       queue.drop(() => true);
@@ -666,6 +671,13 @@ export function PairEnvironmentSheet(props: {
     }
   };
 
+  const goToSavedMacs = () => {
+    if (!beginClose()) return;
+    props.onShowSavedMac?.();
+    // A page has no native dismissal to report back, so it closes itself.
+    if (pageMode) props.onClose();
+  };
+
   const showSavedMac = async () => {
     if (actingRef.current || !mountedRef.current || busyRef.current) return;
     actingRef.current = true;
@@ -676,14 +688,26 @@ export function PairEnvironmentSheet(props: {
       if (row !== null) {
         beginSavedMacIntent({ kind: "show", macId: row.macId, revision: row.revision });
       }
-      if (!beginClose()) return;
-      props.onShowSavedMac?.();
-      // A page has no native dismissal to report back, so it closes itself.
-      if (pageMode) props.onClose();
+      goToSavedMacs();
     } finally {
       actingRef.current = false;
       if (mountedRef.current) setActing(false);
     }
+  };
+
+  const openAppShareNetwork = () => {
+    if (!props.onOpenAppShareNetwork) {
+      goToSavedMacs();
+      return;
+    }
+    if (pageMode) {
+      if (!beginClose()) return;
+      props.onClose();
+      props.onOpenAppShareNetwork();
+      return;
+    }
+    openNetworkAfterClose.current = true;
+    beginClose();
   };
 
   const forgetOldPairing = async () => {
@@ -697,6 +721,10 @@ export function PairEnvironmentSheet(props: {
         alert(
           gt`Open Saved Macs to forget this Mac`,
           gt`Its saved pairing couldn't be found here. Open Saved Macs, forget it there, then pair again.`,
+          [
+            { text: gt`Cancel`, style: "cancel" },
+            { text: gt`Show Saved Macs`, onPress: goToSavedMacs },
+          ],
         );
         return;
       }
@@ -704,6 +732,10 @@ export function PairEnvironmentSheet(props: {
         alert(
           gt`Manage this Mac in AppShare Network`,
           gt`This Mac is managed by AppShare Network, so it has no local pairing to forget.`,
+          [
+            { text: gt`Cancel`, style: "cancel" },
+            { text: gt`Open AppShare Network`, onPress: openAppShareNetwork },
+          ],
         );
         return;
       }
@@ -912,6 +944,10 @@ export function PairEnvironmentSheet(props: {
         retireRequest();
         queue.drop(() => true);
         props.onClose();
+        if (openNetworkAfterClose.current) {
+          openNetworkAfterClose.current = false;
+          props.onOpenAppShareNetwork?.();
+        }
       }}
       onAndroidCloseRequest={requestClose}
       onDuoHeaderCloseRequest={requestClose}

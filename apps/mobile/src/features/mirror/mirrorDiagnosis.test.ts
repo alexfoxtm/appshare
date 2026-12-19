@@ -509,6 +509,7 @@ describe("steps stay compact and honest", () => {
       savedMac: { state: "re-pair-required", source: "wifi" },
     });
     expect(result.title).toBe("Pair with this Mac again");
+    expect(result.detail).toBe("Forget the old pairing on this device, then pair again.");
     expect(result.steps).toEqual([{ label: "The saved pairing is current", state: "blocked" }]);
   });
 });

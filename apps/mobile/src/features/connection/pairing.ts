@@ -3,13 +3,16 @@ import { msg } from "gt-react-native";
 import { m } from "../../i18n/messages";
 
 /**
- * The one wording both pairing paths show when the Mac is already saved or its
- * old pairing is stale. Find and Scan read the same native codes, so they must
- * not explain the same refusal differently.
+ * The one wording for a stale pairing, shared by the pairing error, the saved
+ * row and Mirror's diagnosis: Find and Scan read the same native codes, so
+ * they must not explain the same condition differently.
  */
+export const rePairRequiredMessage = msg("Forget the old pairing on this device, then pair again.");
+
+/** The wording for a refusal both pairing paths show. */
 export const savedMacPairingMessages = {
   duplicate: msg("This Mac is already saved on this device."),
-  "re-pair-required": msg("The old pairing for this Mac must be forgotten before pairing again."),
+  "re-pair-required": rePairRequiredMessage,
 } as const;
 
 /** What the person can do about a saved-Mac refusal, beyond reading it. */
