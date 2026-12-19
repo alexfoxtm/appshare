@@ -1007,6 +1007,175 @@ it("asks for installed apps from the header and opens one by opaque id only", as
   expect(ui.button("Open an app")).toBeNull();
 });
 
+it("refreshes the list once per open, and never for a refusal", async () => {
+  const restarts = { count: 0 };
+  const outcomes: InstalledAppOpenResult[] = [];
+  current = session({
+    restartWindow: () => {
+      restarts.count += 1;
+    },
+  });
+  harness.nativeModule.requestInstalledApps = async () => [{ id: "c1", app: "Safari" }];
+  harness.nativeModule.openInstalledApp = async (opts) => {
+    harness.openAsks.push(opts);
+    return outcomes.shift() ?? { outcome: "couldNotOpen" };
+  };
+  await using ui = await renderStage();
+  await ui.press("Open an app");
+
+  // The opened app's window is not in the frozen list: one refresh asks again.
+  outcomes.push({ outcome: "opened" });
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  expect(restarts.count).toBe(1);
+  expect(ui.text()).toContain("Opened on your Mac.");
+
+  // Already open still means the window may be missing from the list.
+  outcomes.push({ outcome: "alreadyOpen" });
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  expect(restarts.count).toBe(2);
+
+  // A refusal changes nothing on the Mac, so nothing refreshes.
+  outcomes.push({ outcome: "couldNotOpen" });
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  expect(restarts.count).toBe(2);
+  expect(ui.text()).toContain("Couldn’t open Safari.");
+});
+
+it("keeps the Opened note through the restart’s pending state", async () => {
+  const restarts = { count: 0 };
+  current = session({
+    restartWindow: () => {
+      restarts.count += 1;
+    },
+  });
+  harness.nativeModule.requestInstalledApps = async () => [{ id: "c1", app: "Safari" }];
+  harness.nativeModule.openInstalledApp = async () => ({ outcome: "opened" });
+  await using ui = await renderStage();
+  await ui.press("Open an app");
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  expect(restarts.count).toBe(1);
+
+  // The retry clears the offer and remounts the installed section: the note
+  // lives in the chooser now, beside the pending wait, never an empty list.
+  current = session({
+    restarting: true,
+    windowRestart: { phase: "running" },
+    pendingOffer: undefined,
+    sources: {
+      screen: { offered: true, canControl: false, displays: [] },
+      window: { offered: false },
+    },
+  });
+  await ui.rerender();
+  expect(ui.text()).toContain("Opened on your Mac.");
+  expect(ui.text()).toContain("Loading windows…");
+  expect(ui.text()).not.toContain("No windows are available");
+});
+
+it("ignores an open answer that lands after a window was picked", async () => {
+  const restarts = { count: 0 };
+  let releaseOpen: (() => void) | undefined;
+  current = session({
+    restartWindow: () => {
+      restarts.count += 1;
+    },
+  });
+  harness.nativeModule.requestInstalledApps = async () => [{ id: "c1", app: "Safari" }];
+  harness.nativeModule.openInstalledApp = async () => {
+    await new Promise<void>((resolve) => {
+      releaseOpen = resolve;
+    });
+    return { outcome: "opened" };
+  };
+  await using ui = await renderStage();
+  await ui.press("Open an app");
+  await ui.press("Safari, no open window. Opens on your Mac.");
+
+  // The person picks a window while the open is still in flight.
+  await ui.press("Safari, Pull request #294");
+  expect(harness.picked).toEqual(["w1"]);
+  await act(async () => {
+    releaseOpen?.();
+  });
+  // The picked share owns the chooser: the late answer restarts nothing.
+  expect(restarts.count).toBe(0);
+});
+
+it("still ignores a late answer once the pick was accepted", async () => {
+  const restarts = { count: 0 };
+  let releaseOpen: (() => void) | undefined;
+  const restartWindow = () => {
+    restarts.count += 1;
+  };
+  current = session({ restartWindow });
+  harness.nativeModule.requestInstalledApps = async () => [{ id: "c1", app: "Safari" }];
+  harness.nativeModule.openInstalledApp = async () => {
+    await new Promise<void>((resolve) => {
+      releaseOpen = resolve;
+    });
+    return { outcome: "opened" };
+  };
+  await using ui = await renderStage();
+  await ui.press("Open an app");
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  await ui.press("Safari, Pull request #294");
+
+  // The pick is accepted: choosing goes true, then false, and the chooser
+  // stays mounted on the pending window.
+  current = session({ choosing: true, restartWindow });
+  await ui.rerender();
+  current = session({
+    choosing: false,
+    pendingOffer: undefined,
+    restartWindow,
+    sources: {
+      screen: { offered: true, canControl: false, displays: [] },
+      window: { offered: false },
+    },
+  });
+  await ui.rerender();
+  await act(async () => {
+    releaseOpen?.();
+  });
+  expect(restarts.count).toBe(0);
+});
+
+it("refreshes again after a restart tore the pick down", async () => {
+  const restarts = { count: 0 };
+  const restartWindow = () => {
+    restarts.count += 1;
+  };
+  current = session({ restartWindow });
+  harness.nativeModule.requestInstalledApps = async () => [{ id: "c1", app: "Safari" }];
+  harness.nativeModule.openInstalledApp = async () => ({ outcome: "opened" });
+  await using ui = await renderStage();
+
+  // A pick owns the chooser...
+  await ui.press("Safari, Pull request #294");
+  current = session({ choosing: true, restartWindow });
+  await ui.rerender();
+  // ...until Refresh tears it down: the list goes pending, then comes back.
+  current = session({
+    choosing: false,
+    restarting: true,
+    windowRestart: { phase: "running" },
+    pendingOffer: undefined,
+    restartWindow,
+    sources: {
+      screen: { offered: true, canControl: false, displays: [] },
+      window: { offered: false },
+    },
+  });
+  await ui.rerender();
+  current = session({ restartWindow });
+  await ui.rerender();
+
+  // The next open refreshes the chooser again.
+  await ui.press("Open an app");
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  expect(restarts.count).toBe(1);
+});
+
 it("keeps the Open an app header when the catalog comes back empty", async () => {
   harness.nativeModule.requestInstalledApps = async (opts) => {
     harness.installedAsks.push(opts);

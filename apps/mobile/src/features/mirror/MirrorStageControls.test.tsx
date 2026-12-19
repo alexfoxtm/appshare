@@ -413,14 +413,14 @@ it("keeps the input toggle during a window share, disabled: Direct Touch is the 
     },
   });
   await ui.rerender();
-  // One rail, one control set: a window share cannot interpret Touchpad,
-  // so the toggle stays and refuses instead of disappearing.
+  // One rail, one control set: a window share cannot interpret Touchpad, so
+  // the toggle stays and refuses instead of disappearing.
   const toggle = ui.button("Switch to Trackpad");
   expect(toggle).not.toBeNull();
   expect(toggle!.disabled).toBe(true);
 });
 
-it("tucks the Duo rail after idle in pointer mode, even on a reported hinge", async () => {
+it("keeps the Duo rail up for 8 s after it opens, even on a reported hinge", async () => {
   vi.useFakeTimers();
   try {
     harness.width = 951;
@@ -467,11 +467,14 @@ it("tucks the Duo rail after idle in pointer mode, even on a reported hinge", as
     // Pointer mode is on and the rail is up.
     expect(ui.button("Switch to Direct Touch")).not.toBeNull();
     expect(ui.button("More options")).not.toBeNull();
-    // Idle: the rail leaves, so the Mac picture's right edge is free.
-    await ui.advance(5_000);
+    // The rail is a column of targets: it keeps a full 8 s, not the top
+    // strip's glance, and leaves only after the last of it.
+    await ui.advance(7_999);
+    expect(ui.button("More options")).not.toBeNull();
+    await ui.advance(1);
     expect(ui.button("More options")).toBeNull();
     expect(ui.button("Open display options")).toBeNull();
-    // The edge handle brings it back.
+    // The glass handle brings it back.
     await ui.press("Show controls");
     expect(ui.button("More options")).not.toBeNull();
   } finally {

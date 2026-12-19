@@ -167,6 +167,8 @@ export function ComposerToolbarScroller(props: {
   readonly fadeTransparent?: string;
   readonly fadeSurface?: "card" | "sheet";
   readonly contentPaddingRight?: number;
+  /** A sideways drag takes the row away from its keys: a held key ends here. */
+  readonly onScrollBeginDrag?: () => void;
 }) {
   const metricsRef = useRef({
     contentWidth: 0,
@@ -230,6 +232,7 @@ export function ComposerToolbarScroller(props: {
         onContentSizeChange={handleContentSizeChange}
         onLayout={handleLayout}
         onScroll={handleScroll}
+        onScrollBeginDrag={props.onScrollBeginDrag}
         scrollEventThrottle={16}
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={{
@@ -355,6 +358,10 @@ export function ComposerToolbarButton(props: {
   readonly maxWidth?: number;
   readonly minWidth?: number;
   readonly onPress?: () => void;
+  /** A repeatable key's hold starts here; absent on every other button. */
+  readonly onPressIn?: () => void;
+  /** The finger lifted or left: the hold ends. */
+  readonly onPressOut?: () => void;
   readonly showChevron?: boolean;
   readonly textTransform?: "none" | "uppercase";
   readonly variant?: "default" | "primary" | "danger";
@@ -379,6 +386,8 @@ export function ComposerToolbarButton(props: {
       accessibilityState={props.active === undefined ? undefined : { selected: props.active }}
       disabled={props.disabled}
       onPress={props.onPress}
+      onPressIn={props.onPressIn}
+      onPressOut={props.onPressOut}
       className={cn(
         "h-[44px] max-w-[172px] flex-row items-center justify-center rounded-full border active:opacity-70 android:h-[48px]",
         variant === "primary" && "shadow-lg shadow-adaptive-black-a10-a25 disabled:shadow-none",

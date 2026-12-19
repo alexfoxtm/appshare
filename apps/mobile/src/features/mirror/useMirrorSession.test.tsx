@@ -3095,6 +3095,47 @@ it("keeps the accepted window start when a choice is rejected and retries", asyn
   await harness.dispose();
 });
 
+it("still restarts a chosen window that shows no picture (Try again)", async () => {
+  const harness = setup();
+  const { api } = harness;
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  api.live.connection = connectedA;
+  await act(async () => api.emit("onSourcesChanged", windowPickerSources));
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "macWindow" });
+  });
+  await act(async () => api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer)));
+
+  api.shareChoices.push({});
+  api.live.share = {
+    phase: "sharing",
+    target: "window",
+    app: "Notes",
+    title: "Note",
+    picture: { width: 400, height: 300 },
+  };
+  await act(async () => {
+    await harness.latest().chooseWindow("w1");
+  });
+  await act(async () => api.gates.windowShare.resolve());
+  expect(harness.latest().share).toEqual(api.live.share);
+
+  // A chosen window that shows no picture is the Try again case: the retry
+  // must still tear the start down and reopen the chooser. The chooser,
+  // not this path, is what ignores a late Open an app answer.
+  const attemptCalls = [...api.attemptCalls];
+  await act(async () => {
+    void harness.latest().restartWindow();
+  });
+  expect(harness.latest().restarting).toBe(true);
+  expect(api.attemptCalls).toEqual([...attemptCalls, "stopSharing:attempt-a"]);
+  await act(async () => api.gates.stopSharing.resolve());
+  await act(async () => api.gates.disconnect.resolve());
+  await harness.dispose();
+});
+
 it.each(["share read first", "teardown read first"] as const)(
   "fences a pending share in both ownership read orders: %s",
   async (order) => {

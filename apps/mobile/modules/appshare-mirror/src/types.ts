@@ -175,7 +175,17 @@ export type Sources = {
      */
     switchingSpace?: string;
   };
-  window: { offered: boolean; offer?: WindowOffer; devicePicker?: true };
+  window: {
+    offered: boolean;
+    offer?: WindowOffer;
+    devicePicker?: true;
+    /**
+     * Why the shared window's picture stopped moving: minimized, another
+     * Space, or a hidden app. Absent while it moves and from a Mac that never
+     * sends the wait, so an older host keeps today's picture.
+     */
+    wait?: "minimized" | "otherSpace" | "appHidden";
+  };
   /**
    * The Mac's CFBundleShortVersionString, as its window list advertises it.
    * Absent from a host that sends none (a bare host without a bundle), so

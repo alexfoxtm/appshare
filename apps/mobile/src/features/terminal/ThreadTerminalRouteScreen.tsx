@@ -85,7 +85,7 @@ import {
   type PendingModifier,
 } from "./terminalInput";
 import {
-  takeTerminalModifier,
+  takeTerminalSendModifier,
   toggleTerminalModifier,
   type TerminalCursorKeysMode,
 } from "./terminalKeySequences";
@@ -625,13 +625,13 @@ function ThreadTerminal(props: {
     });
   };
 
-  const writeModifiedInput = (data: string) => {
-    if (pendingModifier === null) {
-      void pasteSession.write(data, writeInput);
-      return;
-    }
-
-    const { modifier, next } = takeTerminalModifier(pendingModifier);
+  const writeModifiedInput = (data: string, holdModifier?: PendingModifier | null) => {
+    // A hold keeps the modifier it started with on every repeat; the route's
+    // one-shot latch is spent by the first send either way.
+    const { modifier, next } = takeTerminalSendModifier({
+      pending: pendingModifier,
+      hold: holdModifier,
+    });
     setPendingModifier(next);
     if (modifier === null) {
       void pasteSession.write(data, writeInput);
@@ -774,7 +774,7 @@ function ThreadTerminal(props: {
       return;
     }
 
-    writeModifiedInput(action.data);
+    writeModifiedInput(action.data, action.holdModifier);
   };
 
   const handlePaste = (readText: () => Promise<string>) => {

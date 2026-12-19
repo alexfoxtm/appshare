@@ -46,11 +46,10 @@ function rowLabel(choice: WindowChoice, title: string): string {
 }
 
 /**
- * A row's fixed 40 pt slot: the Mac's app icon with its window still drawn
- * aspect-fit over it, or the window symbol until one paints. Both share the
- * slot while they decode, so it is never blank. The slot asks once for its
- * own still while it is drawn; a still another row arrives with never touches
- * this one.
+ * A row's fixed 40 pt slot: the app icon with its still drawn aspect-fit
+ * over it, or the window symbol until one paints; both share the slot while
+ * they decode, so it is never blank. It asks once for its own still while
+ * drawn, and another row's still never touches this one.
  */
 function WindowIconSlot(props: {
   readonly artwork: WindowArtworkStore;
@@ -175,6 +174,20 @@ export function MirrorWindowChooser(props: {
   const [query, setQuery] = useState("");
   const [app, setApp] = useState<string | null>(null);
   const [slowHint, setSlowHint] = useState(false);
+  // Kept here, not in the installed section: the refresh an open starts
+  // remounts that section, and the note must outlive it.
+  const [openedNote, setOpenedNote] = useState<string | null>(null);
+  // A pick owns the share: an open answer that lands later must not restart
+  // it. The ref, not a prop, because the in-flight open holds an old render.
+  const pickedRef = useRef(false);
+  // A restart (Try again, Refresh) or a refused pick abandons the pick: only
+  // then may the next open refresh the chooser. An accepted pick leaves the
+  // chooser on its pending window with no choosing flag, and stays guarded.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors the pick's live owner into the ref the in-flight open reads
+  useEffect(() => {
+    if (props.restarting || (props.state === "choices" && !props.choosing))
+      pickedRef.current = false;
+  }, [props.restarting, props.state, props.choosing]);
   // The window this chooser is opening, kept from the press itself with the
   // icon already on the phone: the list is withdrawn once the choice is sent,
   // and the wait still shows which window is coming.
@@ -408,12 +421,12 @@ export function MirrorWindowChooser(props: {
         keyboardDismissMode="interactive"
         refreshControl={refreshControl}
       >
-        {props.note ? (
+        {(openedNote ?? props.note) ? (
           <AppText
             accessibilityLiveRegion="polite"
             className="rounded-xl bg-secondary px-3 py-2 text-sm text-secondary-foreground"
           >
-            {props.note}
+            {openedNote ?? props.note}
           </AppText>
         ) : null}
         {choices.length > 0 ? (
@@ -469,6 +482,7 @@ export function MirrorWindowChooser(props: {
                   accessibilityLabel={rowLabel(row.choice, row.title)}
                   disabled={props.disconnecting}
                   onPress={() => {
+                    pickedRef.current = true;
                     setPickedUri(windowArtworkUri(artwork.pictures(), choices, row.choice));
                     props.onChoose(row.choice.id);
                   }}
@@ -524,6 +538,11 @@ export function MirrorWindowChooser(props: {
           hidden={app !== null}
           fontScale={props.fontScale}
           offerId={installedListable ? props.artworkOfferId : null}
+          onOpened={(note) => {
+            if (pickedRef.current) return;
+            setOpenedNote(note);
+            props.onRestart();
+          }}
           query={query}
           rowWidth={rowWidth}
         />

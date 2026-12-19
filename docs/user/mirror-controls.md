@@ -2,7 +2,7 @@
 
 Watch the Mac's shared screen from your phone. The controls sit around the picture — in reserved bands on iPhone and iPad, and floating over it on the Galaxy, where the picture takes the whole window so the Mac's screen is never shrunk into a box.
 
-When the controls sit in the top bar, they tuck away after a few seconds without use and the picture takes the whole screen. A round handle at the top-left brings them back; it stays put so the interface is never out of reach. The side bar on a folding iPhone tucks away the same way, and the handle at its top corner brings it back.
+When the controls sit in the top bar, they tuck away after a few seconds without use and the picture takes the whole screen. A **Show controls** glass button at the top-left brings them back; it stays put so the interface is never out of reach. The side bar on a folding iPhone keeps a longer wait, restarts it on every press, and tucks away the same way; its **Show controls** button at the top corner brings it back, and a first tap where the bar was is swallowed rather than sent to the Mac.
 
 When a share starts, the picture fills the frame if that crops only a sliver of the Mac's screen, and fits it whole otherwise. On the Galaxy's inner screen a fill that cuts only the Mac's sides is preferred, so a near-square screen never sits in black bands top and bottom; on the cover screen, where a fill would lose most of the width, the picture fits. On the Galaxy, folding or unfolding keeps the session connected and keeps your Fit or Fill, applied to the new screen, along with the input mode and an open keyboard; on iPhone and iPad, folding or resizing the window enough to change its layout makes the choice again for the new frame.
 
@@ -38,7 +38,7 @@ One anchored panel, never a centered dialog. Every row shows its current value; 
 
 ## Side bar on a folding iPhone
 
-On a folding iPhone where the system puts its bars on the side, the controls live in that system bar instead of a top bar, and the picture takes the rest of the screen. **×** (Disconnect) sits at the top; below it come the **display**, the **keyboard**, the **input mode** toggle, the **microphone** where offered, **?** and **⋯**. When the bar runs short, the system moves the items that don't fit, help first, into its own overflow at the bottom. There are no corner buttons here: the keyboard lives in the bar. After a few seconds without use the bar tucks away too; the round handle at its top corner brings it back.
+On a folding iPhone where the system puts its bars on the side, the controls live in that system bar instead of a top bar, and the picture takes the rest of the screen. **×** (Disconnect) sits at the top; below it come the **display**, the **keyboard**, the **input mode** toggle, the **microphone** where offered, **?** and **⋯**. When the bar runs short, the system moves the items that don't fit, help first, into its own overflow at the bottom. There are no corner buttons here: the keyboard lives in the bar. After 8 seconds without use, restarted by any press on the bar, it tucks away too; the **Show controls** glass button at its top corner brings it back.
 
 ## Status notices
 
