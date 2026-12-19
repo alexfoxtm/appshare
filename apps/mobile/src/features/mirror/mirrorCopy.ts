@@ -91,6 +91,7 @@ const errorCopy: Partial<Record<MirrorError["code"], () => string>> = {
   macLocked: () => m(msg("The Mac is locked.")),
   noPicture: () => m(msg("There is no picture yet.")),
   superseded: () => m(msg("A newer connection took its place.")),
+  keyboardUnavailable: () => m(msg("The keyboard didn’t open. Try again.")),
   homeRouteUnavailable: () =>
     m(msg("Couldn’t reach this Mac. Check Wi-Fi or sign in to AppShare Network on both devices.")),
   homeRouteAmbiguous: () => m(msg("More than one local route was found for this Mac.")),

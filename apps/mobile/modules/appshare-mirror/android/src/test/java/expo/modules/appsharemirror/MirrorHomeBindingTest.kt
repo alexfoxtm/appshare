@@ -1700,6 +1700,38 @@ class MirrorHomeBindingTest {
   }
 
   /**
+   * A view that refuses the show is an answer, not a silence: the wanted
+   * state does not survive it and the route rejects with a code the chrome can
+   * name, instead of the press seeming to do nothing.
+   */
+  @Test
+  fun refusedKeyboardShowIsReported() = onMain {
+    val packets = windowPackets.first()
+    Peer().use { peer ->
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      try {
+        viewer.armWindowControl(peer, packets)
+        val revision = requireNotNull(viewer.session.sources.controlRevision)
+        // The mounted view cannot take the IME (a stale presentation, say).
+        viewer.session.onControlKeyboard = { false }
+        val refused = runCatching {
+          viewer.session.setControlKeyboardRoute(viewer.owner, viewer.focus, true, revision)
+        }
+        val failure = refused.exceptionOrNull()
+        assertTrue("a refused show rejects", failure is MirrorModuleError)
+        assertEquals("keyboardUnavailable", (failure as MirrorModuleError).code)
+        assertFalse("the wanted state does not survive", viewer.session.controlKeyboardWanted)
+        assertFalse("the drawn keyboard stays down", viewer.session.sources.controlKeyboard)
+        // Hiding stays local and repeatable, refused show or not.
+        viewer.session.setControlKeyboardRoute(viewer.owner, viewer.focus, false, revision)
+        assertFalse(viewer.session.controlKeyboardWanted)
+      } finally {
+        viewer.session.disconnect()
+      }
+    }
+  }
+
+  /**
    * A subscription belongs to one connection epoch: after reconnect the old
    * one can neither engage nor deliver, even with an otherwise matching
    * session scope string.
@@ -2708,7 +2740,7 @@ class MirrorHomeBindingTest {
       )
       binding.mount(mount)
       binding.borrowChanged(mount, attachment, true)
-      session.onControlKeyboard = { check(keyboard.trySend(it).isSuccess) }
+      session.onControlKeyboard = { check(keyboard.trySend(it).isSuccess); true }
       session.homeTransport = MirrorHomeTransport(
         object : MirrorHomeRouteSource {
           override fun captureTicket(

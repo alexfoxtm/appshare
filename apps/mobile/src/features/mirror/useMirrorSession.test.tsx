@@ -1738,6 +1738,36 @@ it("sends the keyboard intent it drew instead of inverting at delivery", async (
   await harness.dispose();
 });
 
+it("surfaces a native keyboard refusal instead of a silent toggle", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  harness.api.setRouteKeyboard.mockRejectedValueOnce({
+    code: "keyboardUnavailable",
+    message: "The keyboard did not open.",
+  });
+  await act(async () => {
+    expect(await harness.latest().control.setKeyboard(true)).toBe(
+      "The keyboard didn’t open. Try again.",
+    );
+  });
+  await harness.dispose();
+});
+
+it("names the reason when a stale Show can no longer reach its grant", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  const staleShow = harness.latest().control.setKeyboard;
+  // The Mac retires consent: the grant the press was drawn for is gone.
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", screenSources({ controlKeyboard: false }));
+  });
+  await act(async () => {
+    expect(await staleShow(true)).toBe("The keyboard didn’t open. Try again.");
+  });
+  expect(harness.api.setRouteKeyboard).not.toHaveBeenCalled();
+  await harness.dispose();
+});
+
 it("dismisses the phone keyboard after control ends without asking the Mac", async () => {
   const harness = setup();
   await reachActiveControl(harness, controlRevisionOf(1));

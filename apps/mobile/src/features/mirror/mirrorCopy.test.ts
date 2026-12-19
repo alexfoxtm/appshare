@@ -86,6 +86,9 @@ describe("describeMirrorError", () => {
     expect(describeMirrorError("notOffered", "raw bridge message")).toBe(
       "The Mac is not offering a mirror right now.",
     );
+    expect(describeMirrorError("keyboardUnavailable", "raw bridge message")).toBe(
+      "The keyboard didn’t open. Try again.",
+    );
     expect(describeMirrorError("futureCode", "raw")).toBe("Something went wrong.");
   });
 });

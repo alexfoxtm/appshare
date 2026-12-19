@@ -83,6 +83,20 @@ class MirrorFocusWiringTest {
   }
 
   @Test
+  fun aRefusedShowIsReportedAndRetried() {
+    val show = body(source(androidView), "private fun showKeyboard(")
+    assertTrue(
+      "the show is only asked for a current presentation and an armed lease",
+      show.contains("presentationCurrent()") && show.contains("session.controlInputArmed"),
+    )
+    assertTrue("the press focuses the view first", show.contains("requestFocus()"))
+    assertTrue("the IME is asked", show.contains("showSoftInput("))
+    assertTrue("a first refusal is retried after the focus move", show.contains("post {"))
+    assertTrue("a refusal clears the wanted state", show.contains("session.controlKeyboardHidden()"))
+    assertTrue("a retried refusal says why", show.contains("onNotice("))
+  }
+
+  @Test
   fun theSessionKeepsTheGrantAndStillRetiresOnARealLoss() {
     val session = source(androidSession)
     val lost = body(session, "internal fun focusLost(")

@@ -541,7 +541,12 @@ class MirrorSession internal constructor(
    * focus metadata.
    */
   private val hostFocus = MirrorHostFocusGate { connectEpoch }
-  var onControlKeyboard: ((Boolean) -> Unit)? = null
+  /**
+   * Drives the mounted view's IME. True means the requested state was taken
+   * (or, for a show the IME is still deciding, asked); false is a refusal the
+   * caller reports instead of assuming success.
+   */
+  var onControlKeyboard: ((Boolean) -> Boolean)? = null
   /** One HID key tap admitted for the live grant; the view resolves its lease. */
   internal var controlKeyLease: (() -> MirrorControlLease?)? = null
   /**
@@ -3264,7 +3269,13 @@ class MirrorSession internal constructor(
       }
       if (controlKeyboardVisible && controlKeyboardResponder) return@withLock
       controlKeyboardVisible = true
-      onControlKeyboard?.invoke(true)
+      // The view answers whether the IME took the request. A refusal clears
+      // the wanted state and rejects, so the person sees why instead of a
+      // button that silently does nothing.
+      if (onControlKeyboard?.invoke(true) != true) {
+        controlKeyboardVisible = false
+        throw MirrorModuleError("keyboardUnavailable", "The keyboard did not open.")
+      }
       // Explicit Show clears a manual Hide. It cannot open on its own here:
       // the native path above already owns the keyboard action.
       hostFocus.bridge?.recordExplicitShow()
@@ -3313,7 +3324,7 @@ class MirrorSession internal constructor(
       MirrorFocusDecision.SHOW_KEYBOARD -> {
         if (!controlKeyboardVisible && onControlKeyboard != null) {
           controlKeyboardVisible = true
-          onControlKeyboard?.invoke(true)
+          if (onControlKeyboard?.invoke(true) == false) controlKeyboardVisible = false
         }
         if (!controlKeyboardVisible) {
           // The view refused: the policy must not believe the keyboard is up,
