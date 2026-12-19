@@ -63,6 +63,8 @@ import {
 import { qualityChangeNote } from "./mirrorQuality.ts";
 import type { MirrorRouteInactive } from "./mirrorPresence.ts";
 import type { MirrorSpaceAdmission, MirrorSpaceRequest } from "./mirrorSpaces.ts";
+import type { MirrorWindowWait } from "./mirrorStatusModel.ts";
+import { useStartingWait } from "./useStartingWait.ts";
 
 export type MirrorSessionSnapshot = {
   readonly connection: ConnectionState | null;
@@ -750,6 +752,20 @@ export function useMirrorSession(
   const [windowFailure, setWindowFailure] = useState<string | null>(null);
   const windowFailureRef = useRef<string | null>(null);
   /**
+   * The chosen window the person waits on, by app name. Kept across a share
+   * publication that retires the window state while the native start is still
+   * pending, so the wait can still end in words. A frame, a teardown or a
+   * settled start clears it.
+   */
+  const [windowWait, setWindowWait] = useState<{ app: string } | null>(null);
+  // The wait's age on the same clock as a first-picture start: it ticks once
+  // a second, stops at the last line, and ends when the wait does.
+  const windowWaitAge = useStartingWait(
+    windowWait === null ? null : { phase: "starting", target: "window" },
+  );
+  /** Whether the next manual window restart reattaches the remembered window. */
+  const windowAttachRef = useRef(false);
+  /**
    * The window this press shared before a background. On the return the stage
    * mounts again and attaches that window instead of opening a silent chooser;
    * `ended` says the Mac no longer offers it.
@@ -941,6 +957,7 @@ export function useMirrorSession(
     // it: leaving, backgrounding or a Mac change ends it before any of its
     // continuations can reconnect or ask again.
     windowRestartOp.current += 1;
+    setWindowWait(null);
     if (windowAskRef.current !== null) {
       windowAskRef.current = null;
       setWindowAsk(null);
@@ -1124,6 +1141,7 @@ export function useMirrorSession(
         retireControl();
         clearPictureConsent();
         rawSourcesRef.current = null;
+        setWindowWait(null);
       }
       if (
         connection.phase !== "connected" &&
@@ -1489,6 +1507,13 @@ export function useMirrorSession(
           )
             return;
         }
+        // A bare `none` is not the end of a chosen window whose native start
+        // is still pending: keeping the local start keeps the wait's age and
+        // its line, and the start's own settlement ends them.
+        if (share.phase === "none" && macWindowRef.current !== null && shareRef.current !== null)
+          return;
+        // A picture or a real end settles the chosen window's wait.
+        if (share.phase === "sharing" || share.phase === "ended") setWindowWait(null);
         const previousShare = shareStateRef.current;
         shareStateRef.current = share;
         // A window that ended in front of the person is not a window to
@@ -2032,6 +2057,7 @@ export function useMirrorSession(
           }
           if (windowChoice.current !== token) throw { code: "notOffered" };
           setSnapshot((prev) => ({ ...prev, pendingWindow: null, share }));
+          setWindowWait(null);
           shareStateRef.current = share;
           reconcilePictureRef.current?.();
         } else if (selection.target === "screen" && isActionCurrent(token) && !request.silent) {
@@ -2046,6 +2072,7 @@ export function useMirrorSession(
         if (!teardownRef.current && isActionCurrent(token)) setConfirmed(picture);
         return finish({ ok: true });
       } catch (value) {
+        if (macWindow) setWindowWait(null);
         if (macWindowRef.current === token) {
           retireWindow();
           // A timeout keeps a manual Try again; a plain refusal is said as it
@@ -2184,6 +2211,7 @@ export function useMirrorSession(
     // A person leaving the window owns no return: the next opening is a new
     // press, not a resume of this one.
     forgetWindow(macId);
+    setWindowWait(null);
     if (windowFailureRef.current !== null) {
       windowFailureRef.current = null;
       setWindowFailure(null);
@@ -2240,12 +2268,16 @@ export function useMirrorSession(
   ]);
 
   /**
-   * One manual window retry, for Refresh and Try again. It owns the teardown:
-   * the running request is stopped, its link disconnected and only then is a
-   * fresh attempt opened and asked for a window again. A second tap joins the
-   * one in flight; nothing restarts by itself.
+   * One manual window retry, for Refresh, Try again and Choose another
+   * window: it stops the running request, disconnects its link, then opens a
+   * fresh attempt and asks for a window. The next attach decides whether the
+   * fresh offer reattaches the last window or waits for a pick.
    */
   const restartWindow = useCallback(async () => {
+    // Read the intent even when this tap is refused: it belongs to one press,
+    // never to the next restart.
+    const attach = windowAttachRef.current;
+    windowAttachRef.current = false;
     if (!mayAct() || teardownRef.current || disconnecting) return;
     if (windowRestartRef.current?.phase === "running") return;
     const previous = macWindowRef.current;
@@ -2257,6 +2289,7 @@ export function useMirrorSession(
     const op = ++windowRestartOp.current;
     const current = () => windowRestartOp.current === op && mayAct();
     commitWindowRestart({ phase: "running" });
+    setWindowWait(null);
     setWindowResume(null);
     setDirectError(null);
     setChoosing(false);
@@ -2301,6 +2334,14 @@ export function useMirrorSession(
       // The reconnect carries no share: the ask below starts the new one.
       setSnapshot((prev) => ({ ...prev, share: null }));
       shareStateRef.current = null;
+      // Try again reattaches the window it was waiting on; the resume reads
+      // the fresh offer and never guesses a missing or ambiguous row.
+      const remembered = attach ? recallWindow(macId) : null;
+      if (remembered !== null) {
+        resumeWindowRef.current = remembered;
+        windowResumeSeenRef.current = false;
+        setWindowResume("pending");
+      }
       windowAskRef.current = { op, previous, asked: false };
       setWindowAsk(op);
     } catch (value) {
@@ -2409,7 +2450,12 @@ export function useMirrorSession(
         if (macWindowRef.current !== token || !isActionCurrent(token)) return;
         windowChoice.current = token;
         const picked = pendingOffer.choices.find((entry) => entry.id === choiceId);
-        if (picked !== undefined) rememberWindow(macId, picked);
+        if (picked !== undefined) {
+          rememberWindow(macId, picked);
+          // The picture has not arrived yet: this wait now owns its own line.
+          // A frame that already beat this answer keeps the wait ended.
+          if (shareStateRef.current?.phase !== "sharing") setWindowWait({ app: picked.app });
+        }
         setDirectError(null);
       } catch (error) {
         if (choiceRef.current !== choice) return;
@@ -3518,6 +3564,29 @@ export function useMirrorSession(
     pendingOffer,
     chooseWindow,
     choosing,
+    /**
+     * The chosen window still without a picture: its app, the wait's age and
+     * the Mac's reason when it sends one. The stage's status model reads it.
+     */
+    windowWait:
+      windowWait === null
+        ? null
+        : ({
+            app: windowWait.app,
+            ageMs: windowWaitAge,
+            // The Mac's own reason for a suspended picture, when it sent one.
+            reason: sources.window.wait ?? null,
+          } satisfies MirrorWindowWait),
+    /** Re-requests the window this wait was for. */
+    retryWindow: () => {
+      windowAttachRef.current = true;
+      void restartWindow();
+    },
+    /** Reopens the list to pick another window. */
+    chooseAnotherWindow: () => {
+      windowAttachRef.current = false;
+      void restartWindow();
+    },
     /** The returning press is still looking for its window in the fresh offer. */
     windowResuming: windowResume === "pending",
     /** Said over the chooser when the remembered window is no longer offered. */

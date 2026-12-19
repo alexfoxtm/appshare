@@ -10,18 +10,36 @@ import type {
   ShareState,
   Sources,
 } from "../../../modules/appshare-mirror/src/index.ts";
-import { mirrorStatusCopy } from "./mirrorCopy";
+import { mirrorStatusCopy, windowWaitReason } from "./mirrorCopy";
 
 export type MirrorStatusKind =
   | "checking"
   | "connecting"
   | "reconnecting"
   | "waitingForShare"
+  | "windowWaiting"
   | "startingShare"
   | "closed"
   | "ended"
   | "foreign"
   | "error";
+
+/**
+ * Why a shared window sends no picture: the window is minimized, on another
+ * Space, or its app is hidden. The Mac's own publication names it; the client
+ * never guesses it from a silent stream.
+ */
+export type MirrorWindowWaitReason = NonNullable<Sources["window"]["wait"]>;
+
+/**
+ * A chosen window whose picture has not arrived. `ageMs` is the wait's own
+ * age, and `reason` is the Mac's explanation when it sent one.
+ */
+export type MirrorWindowWait = {
+  readonly app: string;
+  readonly ageMs: number;
+  readonly reason: MirrorWindowWaitReason | null;
+};
 
 /**
  * The reason a live route still waits, from facts the session already holds:
@@ -47,12 +65,23 @@ export type MirrorStartWait = "starting" | "connected" | "noPicture";
 export const START_CONNECTED_MS = 5_000;
 /** Past this age the line stops sounding like the start is still under way. */
 export const START_NO_PICTURE_MS = 15_000;
+/**
+ * Past this age a chosen window that sent no frame stops reading as a plain
+ * wait and names itself, with a way out. The same deadline as a first-picture
+ * start: both are one silent Mac.
+ */
+export const WINDOW_WAIT_MS = START_NO_PICTURE_MS;
 
 /** The staged wait for an age in milliseconds; pure so copy and stage agree. */
 export function startingWaitFor(startingForMs: number): MirrorStartWait {
   if (startingForMs >= START_NO_PICTURE_MS) return "noPicture";
   if (startingForMs >= START_CONNECTED_MS) return "connected";
   return "starting";
+}
+
+/** Whether a chosen window's wait has lasted long enough to be named. */
+export function windowWaitTimedOut(ageMs: number): boolean {
+  return ageMs >= WINDOW_WAIT_MS;
 }
 
 export type MirrorStatusInput = {
@@ -80,6 +109,11 @@ export type MirrorStatusInput = {
    * Mac; a picture that stopped changing is a sharing state, not this wait.
    */
   readonly startingForMs?: number;
+  /**
+   * The chosen window still without a picture, or null. Its reason outranks
+   * its age; a live picture retires it.
+   */
+  readonly windowWait?: MirrorWindowWait | null;
 };
 
 /**
@@ -114,6 +148,26 @@ function waitingTitle(sources: Sources | null, fallback: () => string): string {
     default:
       return fallback();
   }
+}
+
+/**
+ * The chosen-window wait this state can speak for, or null. It belongs to a
+ * live link and to a window start: a screen start, a live picture or an ended
+ * share has its own line.
+ */
+function namedWindowWait(input: MirrorStatusInput): MirrorWindowWait | null {
+  const wait = input.windowWait;
+  if (wait === null || wait === undefined) return null;
+  if (input.connection?.phase !== "connected") return null;
+  const share = input.share;
+  if (share?.phase === "sharing" || share?.phase === "ended") return null;
+  if (share?.phase === "starting" && share.target !== "window") return null;
+  return wait;
+}
+
+/** The Mac's own reason for a waiting window, or null while it named none. */
+function windowWaitTitle(wait: MirrorWindowWait): string | null {
+  return wait.reason === null ? null : windowWaitReason(wait.reason, wait.app);
 }
 
 /**
@@ -154,6 +208,19 @@ export function mirrorStatusModel(input: MirrorStatusInput): MirrorStatusModel {
   }
   if (input.connection?.phase === "connecting") {
     return { kind: "connecting", title: waitingTitle(input.sources, mirrorStatusCopy.connecting) };
+  }
+  // A chosen window that sends nothing: the Mac's reason first, then the
+  // wait's age. Both are facts; neither is guessed from a silent stream.
+  const windowWait = namedWindowWait(input);
+  if (windowWait !== null) {
+    const reason = windowWaitTitle(windowWait);
+    if (reason !== null) return { kind: "windowWaiting", title: reason };
+    if (windowWaitTimedOut(windowWait.ageMs)) {
+      return {
+        kind: "windowWaiting",
+        title: mirrorStatusCopy.windowWaitingNoPicture(windowWait.app),
+      };
+    }
   }
   if (input.share?.phase === "starting") {
     // Only a live link can say it is connected; a retained start on a closed

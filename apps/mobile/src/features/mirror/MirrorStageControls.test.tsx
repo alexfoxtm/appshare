@@ -15,6 +15,8 @@ const harness = vi.hoisted(() => ({
   fontScale: 1,
   keyboardHeight: 0,
   restarts: 0,
+  retries: 0,
+  chooseAnother: 0,
   announce: vi.fn(),
   send: {
     begins: [] as unknown[],
@@ -84,6 +86,13 @@ function session(overrides: Record<string, unknown> = {}) {
     restartWindow: () => {
       harness.restarts += 1;
     },
+    retryWindow: () => {
+      harness.retries += 1;
+    },
+    chooseAnotherWindow: () => {
+      harness.chooseAnother += 1;
+    },
+    windowWait: null,
     restarting: false,
     windowRestart: null,
     windowDeadEnd: false,
@@ -435,6 +444,8 @@ beforeEach(() => {
   harness.fontScale = 1;
   harness.keyboardHeight = 0;
   harness.restarts = 0;
+  harness.retries = 0;
+  harness.chooseAnother = 0;
   harness.metrics = null;
   harness.posture = null;
   harness.announce.mockClear();
@@ -585,6 +596,44 @@ it("stages a stalled window start, offers Try again, and a late picture removes 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("names a chosen window that sends nothing, with both ways out, until a frame", async () => {
+  current = session({ share: null, windowWait: { app: "Safari", ageMs: 0, reason: null } });
+  await using ui = await renderStage();
+  expect(ui.text()).not.toContain("Safari is not sending a picture yet");
+  expect(ui.button("Choose another window")).toBeNull();
+
+  current = session({ share: null, windowWait: { app: "Safari", ageMs: 15_000, reason: null } });
+  await ui.rerender();
+  expect(ui.text()).toContain("Safari is not sending a picture yet");
+  await ui.press("Try again");
+  expect(harness.retries).toBe(1);
+  await ui.press("Choose another window");
+  expect(harness.chooseAnother).toBe(1);
+
+  // The Mac's own reason replaces the timeout line.
+  current = session({
+    share: null,
+    windowWait: { app: "Safari", ageMs: 15_000, reason: "minimized" },
+  });
+  await ui.rerender();
+  expect(ui.text()).toContain("The window is minimized on the Mac.");
+  expect(ui.text()).not.toContain("Safari is not sending a picture yet");
+
+  // The first frame clears the line and both actions.
+  current = session({
+    share: {
+      phase: "sharing",
+      target: "window",
+      app: "Safari",
+      title: "Docs",
+      picture: { width: 100, height: 100 },
+    },
+  });
+  await ui.rerender();
+  expect(ui.text()).not.toContain("Safari is not sending a picture yet");
+  expect(ui.button("Choose another window")).toBeNull();
 });
 
 it("never offers Try again for a stalled screen start", async () => {

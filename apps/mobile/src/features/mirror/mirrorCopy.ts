@@ -5,7 +5,11 @@
 import { msg } from "gt-react-native";
 
 import { m } from "../../i18n/messages";
-import type { CloseReason, MirrorError } from "../../../modules/appshare-mirror/src/index.ts";
+import type {
+  CloseReason,
+  MirrorError,
+  Sources,
+} from "../../../modules/appshare-mirror/src/index.ts";
 import type { DisconnectName } from "./useMirrorDisconnectName";
 import type { MicrophoneNotice } from "./MicrophoneControl.ts";
 
@@ -161,6 +165,18 @@ export const mirrorStatusCopy = {
   startingConnected: () => m(msg("The Mac is connected but hasn’t sent a picture yet.")),
   startingNoPicture: () => m(msg("The Mac isn’t sending a picture.")),
   startingNoPictureGuidance: () => m(msg("Check that the Mac is awake and still sharing.")),
+  // A chosen window that sent no frame names itself. The Mac's own reason,
+  // when its waiting message arrives, replaces this line instead.
+  windowWaitingNoPicture: (app: string) =>
+    app.trim() === ""
+      ? m(msg("The window is not sending a picture yet"))
+      : m(msg`${{ app: app.trim() }} is not sending a picture yet`),
+  windowWaitingMinimized: () => m(msg("The window is minimized on the Mac.")),
+  windowWaitingOtherSpace: () => m(msg("The window is on another Space on the Mac.")),
+  windowWaitingAppHidden: (app: string) =>
+    app.trim() === ""
+      ? m(msg("The app is hidden on the Mac."))
+      : m(msg`${{ app: app.trim() }} is hidden on the Mac.`),
   slowLink: () => m(msg("Slow connection. The picture may lag.")),
   controlTaken: () => m(msg("Another device is using this Mac. Tap to take control.")),
   // The settled chip is one short line; the full sentence stays the
@@ -188,6 +204,21 @@ const microphoneNoticeCopy: Record<NonNullable<MicrophoneNotice>, () => string> 
 /** One visible line for the Mac's microphone fallback notice. */
 export function describeMicrophoneNotice(notice: MicrophoneNotice): string | null {
   return notice === null ? null : microphoneNoticeCopy[notice]();
+}
+
+/** One sentence for the Mac's shared-window wait, from its own reason. */
+export function windowWaitReason(
+  reason: NonNullable<Sources["window"]["wait"]>,
+  app: string,
+): string {
+  switch (reason) {
+    case "minimized":
+      return mirrorStatusCopy.windowWaitingMinimized();
+    case "otherSpace":
+      return mirrorStatusCopy.windowWaitingOtherSpace();
+    case "appHidden":
+      return mirrorStatusCopy.windowWaitingAppHidden(app);
+  }
 }
 
 const shareEndReasonCopy: Record<string, () => string> = {

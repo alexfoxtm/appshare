@@ -1462,12 +1462,6 @@ export function MirrorStage(props: {
   const startWait =
     session.connection?.phase === "connected" ? startingWaitFor(startingForMs) : "starting";
   const startStalled = session.share?.phase === "starting" && startWait === "noPicture";
-  // The native start deadline outlives the stage only for a window; a screen
-  // start closes at its own deadline first, leaving the ordinary Retry.
-  const startRetry =
-    startStalled && session.share?.phase === "starting" && session.share.target === "window"
-      ? session.restartWindow
-      : null;
   // Not memoized: the copy resolves in the language on screen at call time.
   const status = mirrorStatusModel({
     loading: session.loading,
@@ -1482,7 +1476,17 @@ export function MirrorStage(props: {
     shareEndedReason,
     sources: waitingSources,
     startingForMs,
+    windowWait: session.windowWait,
   });
+  // A named window wait owns both ways out: retry the same window, or pick
+  // another. The native start deadline outlives the stage only for a window;
+  // a screen start closes at its own deadline first, leaving the plain Retry.
+  const windowWaiting = status.kind === "windowWaiting";
+  const startRetry = windowWaiting
+    ? session.retryWindow
+    : startStalled && session.share?.phase === "starting" && session.share.target === "window"
+      ? session.restartWindow
+      : null;
 
   // Reads only state already on this route: saved Macs and discovery stay null instead of being
   // probed, and Local Network is never requested. A native retry in flight keeps its own
@@ -2752,6 +2756,7 @@ export function MirrorStage(props: {
             actionable={actionable}
             canRetry={!actionable || session.windowDeadEnd}
             waitRetry={startRetry ?? undefined}
+            onChooseAnother={windowWaiting ? session.chooseAnotherWindow : undefined}
             opening={session.openingTo}
             onOpenDisplay={showChrome && !displayOpeningBlocked ? onOpenDisplay : undefined}
             onRetry={session.windowDeadEnd ? session.restartWindow : session.reload}
@@ -2858,6 +2863,8 @@ export function InactiveMirrorPanel(props: {
    * with its own fresh-start action. It offers the same row as a close.
    */
   readonly waitRetry?: (() => void) | undefined;
+  /** The second way out of a named window wait: back to the window list. */
+  readonly onChooseAnother?: (() => void) | undefined;
   readonly onExit: () => void;
 }) {
   const gt = useGT();
@@ -2980,6 +2987,14 @@ export function InactiveMirrorPanel(props: {
               label={props.retryLabel ?? gt`Retry`}
               icon="arrow.clockwise"
               onPress={props.waitRetry ?? props.onRetry}
+            />
+          ) : null}
+          {props.onChooseAnother ? (
+            <Button
+              label={gt`Choose another window`}
+              icon="macwindow"
+              tone="secondary"
+              onPress={props.onChooseAnother}
             />
           ) : null}
           {problem?.action === "openDisplay" && props.onOpenDisplay ? (

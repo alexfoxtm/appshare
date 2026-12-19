@@ -3136,6 +3136,100 @@ it("still restarts a chosen window that shows no picture (Try again)", async () 
   await harness.dispose();
 });
 
+it("names the chosen window until its picture arrives", async () => {
+  const harness = setup();
+  const { api } = harness;
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  api.live.connection = connectedA;
+  await act(async () => api.emit("onSourcesChanged", windowPickerSources));
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "macWindow" });
+  });
+  await act(async () => api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer)));
+  api.shareChoices.push({});
+  await act(async () => {
+    await harness.latest().chooseWindow("w1");
+  });
+  expect(harness.latest().windowWait).toMatchObject({ app: "Notes", reason: null });
+
+  // A bare `none` neither retires the window state nor the wait: the native
+  // start they belong to is still pending behind it.
+  await act(async () => api.emit("onShareStateChanged", { phase: "none" }));
+  expect(harness.latest().share).toEqual({ phase: "starting", target: "window" });
+  expect(harness.latest().windowWait).not.toBeNull();
+
+  // The Mac's own reason reaches the wait and outranks its age.
+  const offer = windowOfferSources(readyWindowOffer);
+  await act(async () =>
+    api.emit("onSourcesChanged", {
+      ...offer,
+      window: { ...offer.window, wait: "minimized" },
+    }),
+  );
+  expect(harness.latest().windowWait).toMatchObject({ app: "Notes", reason: "minimized" });
+
+  // The first frame ends it, and a later frame never re-shows it.
+  api.live.share = {
+    phase: "sharing",
+    target: "window",
+    app: "Notes",
+    title: "Note",
+    picture: { width: 400, height: 300 },
+  };
+  await act(async () => api.gates.windowShare.resolve());
+  expect(harness.latest().windowWait).toBeNull();
+  await act(async () => api.emit("onShareStateChanged", api.live.share));
+  expect(harness.latest().windowWait).toBeNull();
+  await harness.dispose();
+});
+
+it("retries the window it waited on instead of reopening the list", async () => {
+  const harness = setup();
+  const { api } = harness;
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  api.autoConnect.value = true;
+  api.live.connection = connectedA;
+  await act(async () => api.emit("onSourcesChanged", windowPickerSources));
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "macWindow" });
+  });
+  await act(async () => api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer)));
+  api.shareChoices.push({});
+  await act(async () => {
+    await harness.latest().chooseWindow("w1");
+  });
+  expect(harness.latest().windowWait).toMatchObject({ app: "Notes" });
+
+  // Try again tears the stalled start down, reconnects and reattaches.
+  await act(async () => {
+    harness.latest().retryWindow();
+  });
+  expect(harness.latest().restarting).toBe(true);
+  api.planNextAttempt("attempt-b");
+  await act(async () => {
+    api.gates.stopSharing.resolve();
+    api.gates.disconnect.resolve();
+  });
+  harness.api.live.connection = { ...connectedA, owner: "attempt-b" };
+  await act(async () => api.emit("onSourcesChanged", windowPickerSources));
+  expect(api.windowRequests).toHaveLength(2);
+  api.shareChoices.push({});
+  await act(async () => {
+    api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer));
+    await Promise.resolve();
+  });
+  expect(api.choiceCalls).toEqual([
+    { offerId: "offer-1", choiceId: "w1" },
+    { offerId: "offer-1", choiceId: "w1" },
+  ]);
+  expect(harness.latest().windowWait).toMatchObject({ app: "Notes" });
+  await harness.dispose();
+});
+
 it.each(["share read first", "teardown read first"] as const)(
   "fences a pending share in both ownership read orders: %s",
   async (order) => {
