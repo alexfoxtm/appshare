@@ -88,7 +88,7 @@ export function FilesRouteScreen() {
 
   const loadDirectory = useCallback(
     async (path: string, force = false) => {
-      if (!force && directories.current.has(path)) return;
+      if (!force && (directories.current.has(path) || requests.current.has(path))) return;
       const request = (requests.current.get(path) ?? 0) + 1;
       requests.current.set(path, request);
       setState((current) => filesReducer(current, { type: "loading", path }));
@@ -141,6 +141,8 @@ export function FilesRouteScreen() {
     }
     return [...byPath.values()];
   }, [state.directories]);
+
+  const loadedDirectories = useMemo(() => new Set(state.directories.keys()), [state.directories]);
 
   const searchResultPaths = useMemo(() => {
     const query = searchQuery.trim().toLocaleLowerCase();
@@ -208,6 +210,7 @@ export function FilesRouteScreen() {
           searchResultPaths={searchResultPaths}
           searchTruncated={false}
           selectedPath={selectedPath}
+          loadedDirectories={loadedDirectories}
           loadingDirectories={state.loading}
           onLoadDirectory={loadFromRow}
           onRefresh={refresh}

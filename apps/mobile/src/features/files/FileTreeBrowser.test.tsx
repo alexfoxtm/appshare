@@ -107,6 +107,7 @@ const baseProps: Props = {
   searchResultPaths: null,
   searchTruncated: false,
   selectedPath: null,
+  loadedDirectories: new Set<string>(),
   loadingDirectories: new Set<string>(),
   onLoadDirectory: () => {},
   onRefresh: () => {},
@@ -225,12 +226,27 @@ it("loads folders the search has not opened yet, and waits before saying no file
   try {
     await ui.render({
       entries: [{ path: "photos", kind: "directory" }],
+      onLoadDirectory,
+    });
+    expect(onLoadDirectory).not.toHaveBeenCalled();
+
+    await ui.render({
+      entries: [{ path: "photos", kind: "directory" }],
+      searchQuery: "one",
+      searchResultPaths: new Set(),
+      onLoadDirectory,
+    });
+    expect(onLoadDirectory).toHaveBeenCalledWith("photos");
+    expect(ui.text()).not.toContain("No files found");
+
+    await ui.render({
+      entries: [{ path: "photos", kind: "directory" }],
       searchQuery: "one",
       searchResultPaths: new Set(),
       loadingDirectories: new Set(["photos"]),
       onLoadDirectory,
     });
-    expect(onLoadDirectory).toHaveBeenCalledWith("photos");
+    expect(onLoadDirectory).toHaveBeenCalledTimes(1);
     expect(ui.text()).not.toContain("No files found");
 
     await ui.render({
@@ -240,15 +256,51 @@ it("loads folders the search has not opened yet, and waits before saying no file
       ],
       searchQuery: "one",
       searchResultPaths: new Set(["photos/one.png"]),
+      loadedDirectories: new Set(["photos"]),
       onLoadDirectory,
     });
     expect(ui.button("one.png")).toBeTruthy();
+    expect(onLoadDirectory).toHaveBeenCalledTimes(1);
   } finally {
     await ui.dispose();
   }
 });
 
-it("keeps a matched folder's loaded children in the search without touching expansion", async () => {
+it("does not request a folder that is loading or loaded during a search", async () => {
+  const ui = setup();
+  const onLoadDirectory = vi.fn();
+  try {
+    await ui.render({
+      entries: [
+        { path: "a", kind: "directory" },
+        { path: "b", kind: "directory" },
+      ],
+      searchQuery: "one",
+      searchResultPaths: new Set(),
+      loadingDirectories: new Set(["a", "b"]),
+      onLoadDirectory,
+    });
+    expect(onLoadDirectory).not.toHaveBeenCalled();
+
+    await ui.render({
+      entries: [
+        { path: "a", kind: "directory" },
+        { path: "a/one.png", kind: "file" },
+        { path: "b", kind: "directory" },
+      ],
+      searchQuery: "one",
+      searchResultPaths: new Set(["a/one.png"]),
+      loadedDirectories: new Set(["a"]),
+      loadingDirectories: new Set(["b"]),
+      onLoadDirectory,
+    });
+    expect(onLoadDirectory).not.toHaveBeenCalled();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("keeps a matched folder's children, not its collapsed subtree, without touching expansion", async () => {
   const ui = setup();
   const setExpandedPaths = vi.fn();
   try {
@@ -256,14 +308,18 @@ it("keeps a matched folder's loaded children in the search without touching expa
       entries: [
         { path: "docs", kind: "directory" },
         { path: "docs/readme.txt", kind: "file" },
+        { path: "docs/nested", kind: "directory" },
+        { path: "docs/nested/deep.txt", kind: "file" },
       ],
-      expandedPaths: new Set(["docs"]),
       setExpandedPaths,
       searchQuery: "docs",
       searchResultPaths: new Set(["docs"]),
+      loadedDirectories: new Set(["docs", "docs/nested"]),
     });
     expect(ui.button("docs")).toBeTruthy();
     expect(ui.button("readme.txt")).toBeTruthy();
+    expect(ui.button("nested")).toBeTruthy();
+    expect(() => ui.button("deep.txt")).toThrow();
     expect(setExpandedPaths).not.toHaveBeenCalled();
   } finally {
     await ui.dispose();

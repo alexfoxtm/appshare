@@ -107,7 +107,7 @@ function flattenNode(
 
   if (node.kind === "directory" && (expanded.has(node.path) || isSearching)) {
     for (const child of node.children) {
-      if (flattenNode(output, child, depth + 1, expanded, searchResultPaths, kept)) {
+      if (flattenNode(output, child, depth + 1, expanded, searchResultPaths, matches)) {
         descendantMatches = true;
       }
     }

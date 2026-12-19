@@ -5,7 +5,7 @@ import type { ProjectEntry } from "@t3tools/contracts";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { T, useGT } from "gt-react-native";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 // oxlint-disable-next-line eslint/no-restricted-imports -- this fork pruned the shared ui/RefreshControl wrapper; the file tree is full-screen content, not a sheet, so the pull cannot fight one.
 import { Platform, Pressable, RefreshControl, View } from "react-native";
 
@@ -162,6 +162,7 @@ export function FileTreeBrowser(props: {
   readonly searchResultPaths: ReadonlySet<string> | null;
   readonly searchTruncated: boolean;
   readonly selectedPath: string | null;
+  readonly loadedDirectories: ReadonlySet<string>;
   readonly loadingDirectories: ReadonlySet<string>;
   readonly onLoadDirectory: (path: string, retry?: boolean) => void;
   readonly onPreviewFile?: (path: string) => void;
@@ -196,6 +197,26 @@ export function FileTreeBrowser(props: {
     expanded: expandedPaths,
     searchResultPaths,
   });
+  // While searching every directory in the tree needs its listing, so the
+  // frontier is derived from the listings themselves: unresolved directories
+  // keep the empty state on the spinner, and only the idle ones are requested.
+  const searchLoading = useMemo(() => {
+    if (searchResultPaths === null) return null;
+    const unresolved: string[] = [];
+    const requestable: string[] = [];
+    const visit = (nodes: ReadonlyArray<FileTreeNode>) => {
+      for (const node of nodes) {
+        if (node.kind !== "directory") continue;
+        if (!props.loadedDirectories.has(node.path) && !props.directoryErrors.has(node.path)) {
+          unresolved.push(node.path);
+          if (!loadingDirectories.has(node.path)) requestable.push(node.path);
+        }
+        visit(node.children);
+      }
+    };
+    visit(tree);
+    return { unresolved, requestable };
+  }, [tree, searchResultPaths, loadingDirectories, props.loadedDirectories, props.directoryErrors]);
 
   const { revealSelection } = props;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- expands the controlled selection's ancestor directories in the file tree state
@@ -203,19 +224,21 @@ export function FileTreeBrowser(props: {
     revealSelection(controlledSelectedPath);
   }, [controlledSelectedPath, revealSelection]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests listings for expanded directories, and every directory while searching, that are not yet loaded or pending
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests listings for expanded directories, or the idle unloaded ones while searching
   useEffect(() => {
-    const searching = searchResultPaths !== null;
+    if (searchLoading !== null) {
+      for (const path of searchLoading.requestable) onLoadDirectory(path);
+      return;
+    }
     const visit = (nodes: ReadonlyArray<FileTreeNode>) => {
       for (const node of nodes) {
-        if (node.kind !== "directory") continue;
-        if (!searching && !expandedPaths.has(node.path)) continue;
+        if (node.kind !== "directory" || !expandedPaths.has(node.path)) continue;
         onLoadDirectory(node.path);
         visit(node.children);
       }
     };
     visit(tree);
-  }, [tree, expandedPaths, onLoadDirectory, searchResultPaths]);
+  }, [tree, expandedPaths, onLoadDirectory, searchLoading]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the pending selection timer on unmount
   useEffect(
@@ -256,7 +279,7 @@ export function FileTreeBrowser(props: {
   const renderItem = ({ item }: { readonly item: VisibleFileTreeNode }) => {
     const expanded = expandedPaths.has(item.node.path);
     const directoryError =
-      item.node.kind === "directory" && expanded
+      item.node.kind === "directory" && (expanded || searchResultPaths !== null)
         ? props.directoryErrors.get(item.node.path)
         : undefined;
     return (
@@ -348,7 +371,7 @@ export function FileTreeBrowser(props: {
                 />
               </View>
             </>
-          ) : props.isPending || (searchResultPaths !== null && loadingDirectories.size > 0) ? (
+          ) : props.isPending || (searchLoading !== null && searchLoading.unresolved.length > 0) ? (
             <AppActivityIndicator size="small" />
           ) : (
             <>
