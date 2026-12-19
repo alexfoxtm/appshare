@@ -401,6 +401,108 @@ describe("reserved bands and picture slot", () => {
     expect(overlap(chrome.topBar!, creaseBand)).toBe(false);
   });
 
+  test("Duo clamshell: a lower-page bar ignores the top status band", () => {
+    const window = { width: 900, height: 1350 };
+    const safeArea = { top: 32, bottom: 20, left: 0, right: 0 };
+    const status = { kind: "occlusion" as const, x: 700, y: 0, width: 200, height: 82 };
+    const chrome = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        duo: true,
+        window,
+        safeArea,
+        hinge: horizontalHinge(700, 900),
+        metrics: {
+          ...window,
+          safeArea,
+          hasHinge: true,
+          horizontalSizeClass: "compact",
+          verticalBarEdge: "none",
+          reservedRegions: [status],
+        },
+      }),
+    );
+    // A bar below the crease is not in the status band: plain height and full width.
+    expect(chrome.topBar).toEqual({ x: 0, y: 700 + 8 + 8 + 4, width: 900, height: 52 });
+    expect(overlap(chrome.topBar!, status)).toBe(false);
+    expect(chrome.content).toEqual({ x: 0, y: 32, width: 900, height: 700 - 8 - 32 });
+  });
+
+  test("Duo clamshell: the bar goes below the crease only when the lower page holds it", () => {
+    const window = { width: 900, height: 1350 };
+    const safeArea = { top: 32, bottom: 20, left: 0, right: 0 };
+    const status = { kind: "occlusion" as const, x: 700, y: 0, width: 200, height: 82 };
+    const at = (y: number) =>
+      deriveMirrorChrome(
+        base({
+          platform: "ios",
+          duo: true,
+          window,
+          safeArea,
+          hinge: horizontalHinge(y, 900),
+        }),
+      );
+    // Exact fit: the lower page from the crease to the safe bottom is the bar plus a gap.
+    const exact = at(1258);
+    expect(exact.topBar).toEqual({ x: 0, y: 1278, width: 900, height: 52 });
+    expect(exact.content).toEqual({ x: 0, y: 32, width: 900, height: 1258 - 8 - 32 });
+    // One point less and the bar stays on top of the picture.
+    const short = at(1259);
+    expect(short.topBar).toEqual({ x: 0, y: 36, width: 900, height: 52 });
+    expect(short.content.y).toBe(92);
+    // With the bar on top, the top status band still applies.
+    const shared = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        duo: true,
+        window,
+        safeArea,
+        hinge: horizontalHinge(1259, 900),
+        metrics: {
+          ...window,
+          safeArea,
+          hasHinge: true,
+          horizontalSizeClass: "compact",
+          verticalBarEdge: "none",
+          reservedRegions: [status],
+        },
+      }),
+    );
+    expect(shared.topBar).toEqual({ x: 0, y: 0, width: 700, height: 82 });
+    // A horizontal crease with no reported angle is still a clamshell.
+    const noAngle = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        duo: true,
+        window,
+        safeArea,
+        hinge: { ...horizontalHinge(700, 900), bent: null },
+      }),
+    );
+    expect(noAngle.topBar?.y).toBe(700 + 8 + 8 + 4);
+    expect(noAngle.content.y).toBe(32);
+  });
+
+  test("Duo clamshell: the key strip is measured against the picture top", () => {
+    const window = { width: 900, height: 1350 };
+    const safeArea = { top: 32, bottom: 20, left: 0, right: 0 };
+    const chrome = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        duo: true,
+        window,
+        safeArea,
+        hinge: horizontalHinge(700, 900),
+        keyboardReservedHeight: 520,
+      }),
+    );
+    // The strip clears the lower-page bar, and the picture above the crease is
+    // not squeezed by the bar's floor: the floor starts at the safe top.
+    expect(chrome.keysStrip).toEqual({ x: 0, y: 830 - 44, width: 900, height: 44 });
+    expect(chrome.keyboardInTopBar).toBe(true);
+    expect(chrome.content).toEqual({ x: 0, y: 32, width: 900, height: 700 - 8 - 32 });
+  });
+
   test("Duo key strip spans the keyboard width; the rail floats over its end", () => {
     const window = { width: 1350, height: 900 };
     const safeArea = { top: 32, bottom: 20, left: 0, right: 56 };

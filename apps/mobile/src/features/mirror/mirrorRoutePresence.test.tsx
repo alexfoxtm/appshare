@@ -484,6 +484,8 @@ it("keeps the stage and the press through a background that is a posture handoff
     });
     expect(state.mounts).toBe(1);
     expect(state.consumeCalls).toBe(1);
+    const retire = vi.fn();
+    state.stageProps!.subscribeToRouteInactive(retire);
 
     // A fold hands the scene over and reports background for a moment. The
     // stage stays mounted with the same press: no reconnect, no new press.
@@ -493,6 +495,12 @@ it("keeps the stage and the press through a background that is a posture handoff
       await act(async () => {
         for (const listener of state.appListeners) listener("background");
       });
+      // While the background is pending it is an interruption: no controls,
+      // but the stage and its session stay on screen and mounted.
+      expect(state.stageProps?.active).toBe(false);
+      expect(state.stageProps?.foreground).toBe(true);
+      expect(state.unmounts).toBe(0);
+      expect(retire).not.toHaveBeenCalled();
       // The app is back before the posture grace: nothing retires.
       state.appState = "active";
       await act(async () => {
