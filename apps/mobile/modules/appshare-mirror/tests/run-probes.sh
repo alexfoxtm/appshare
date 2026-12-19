@@ -209,7 +209,7 @@ probe_sources() {
     HomeTerminalAccessibilityProbe)
       printf '%s\n' HomeTerminalAccessibility.swift
       ;;
-    MirrorControlConsentProbe|MirrorPictureIdentityProbe)
+    MirrorControlConsentProbe|MirrorPictureIdentityProbe|MirrorSharedWindowWaitProbe)
       printf '%s\n' MirrorControlConsent.swift MirrorSpaces.swift MirrorTransport.swift \
         MirrorPicturePolicy.swift MirrorGeometry.swift
       ;;

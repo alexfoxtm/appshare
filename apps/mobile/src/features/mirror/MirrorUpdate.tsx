@@ -10,10 +10,12 @@ import {
   type MirrorNoticeBar,
 } from "./mirrorNoticeLayout";
 
-export type MirrorUpdateKind = "action" | "pending" | "control" | "slow";
+export type MirrorUpdateKind = "action" | "wait" | "pending" | "control" | "slow";
 
 export function useMirrorUpdate(input: {
   readonly action: string | null;
+  /** Why a live picture stopped moving (the shared window's wait). */
+  readonly wait: string | null;
   readonly pending: string | null;
   /** Why the live picture has no control. */
   readonly control: string | null;
@@ -21,28 +23,30 @@ export function useMirrorUpdate(input: {
   readonly hidden: boolean;
   readonly isRouteActive: () => boolean;
 }) {
-  const { action, pending, control, hidden, isRouteActive } = input;
+  const { action, wait, pending, control, hidden, isRouteActive } = input;
   const slow = input.slow ? mirrorStatusCopy.slowLink() : null;
-  const text = action ?? pending ?? control ?? slow;
+  const text = action ?? wait ?? pending ?? control ?? slow;
   // Which line wins is decided once here, so the stage can tie a settled chip
   // to the control notice itself rather than to whatever text is showing.
   const kind: MirrorUpdateKind | null =
     action !== null
       ? "action"
-      : pending !== null
-        ? "pending"
-        : control !== null
-          ? "control"
-          : slow !== null
-            ? "slow"
-            : null;
+      : wait !== null
+        ? "wait"
+        : pending !== null
+          ? "pending"
+          : control !== null
+            ? "control"
+            : slow !== null
+              ? "slow"
+              : null;
   // Keep an interrupted condition spoken until it actually clears, even if a
   // higher-priority message or a menu temporarily replaces it.
   const spoken = useRef(new Set<string>());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- announce the visible update through the native screen reader
   useEffect(() => {
     for (const line of spoken.current) {
-      if (line !== action && line !== pending && line !== control && line !== slow)
+      if (line !== action && line !== wait && line !== pending && line !== control && line !== slow)
         spoken.current.delete(line);
     }
     if (
@@ -55,7 +59,7 @@ export function useMirrorUpdate(input: {
       return;
     spoken.current.add(text);
     AccessibilityInfo.announceForAccessibility(text);
-  }, [action, pending, control, slow, text, hidden, isRouteActive]);
+  }, [action, wait, pending, control, slow, text, hidden, isRouteActive]);
   return text === null || kind === null ? null : { text, slow: kind === "slow", kind };
 }
 

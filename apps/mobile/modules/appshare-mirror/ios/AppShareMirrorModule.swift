@@ -1209,6 +1209,9 @@ public final class AppShareMirrorModule: Module {
       ] as [String: Any]
     }
     if sources.devicePicker { window["devicePicker"] = true }
+    // Why the shared window's picture waits. Absent from a Mac that
+    // never sends it, so an older host keeps today's picture.
+    if let wait = sources.windowWait { window["wait"] = wait.rawValue }
     var payload: [String: Any] = [
       "screen": screen,
       "window": window,

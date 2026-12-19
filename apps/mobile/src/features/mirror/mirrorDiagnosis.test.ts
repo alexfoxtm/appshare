@@ -345,6 +345,22 @@ describe("the action always names an affordance that can exist", () => {
     ["macOutdated", { macVersion: "0.6.2", clientVersion: "0.7.0", share: { phase: "none" } }],
     ["macBusy", { connection: closed("busy") }],
     ["macUnreachable", { connection: closed("timeout") }],
+    [
+      "windowWaiting",
+      {
+        share: {
+          phase: "sharing",
+          target: "window",
+          app: "Editor",
+          title: "Draft",
+          picture: { width: 100, height: 100 },
+        },
+        sources: {
+          screen: { offered: false, displays: [], canControl: false },
+          window: { offered: false, wait: "minimized" },
+        },
+      },
+    ],
     ["windowNotOffered", { share: { phase: "ended", reason: "windowClosed" } }],
     ["controlNotGranted", { control: "pending" }],
     ["engineStopped", { connection: closed("moduleDestroyed") }],
@@ -359,6 +375,7 @@ describe("the action always names an affordance that can exist", () => {
       macOutdated: "retry",
       macBusy: "retry",
       macUnreachable: "retry",
+      windowWaiting: null,
       windowNotOffered: "openDisplay",
       controlNotGranted: null,
       engineStopped: null,
@@ -459,6 +476,48 @@ describe("a Windows press is answered in window terms", () => {
 
   test("without the Windows press, the same publication is not a window problem", () => {
     expect(classify({ ...pressed, windowIntent: undefined })).toBeNull();
+  });
+});
+
+describe("a shared window says why its picture waits", () => {
+  const sharingWindow: ShareState = {
+    phase: "sharing",
+    target: "window",
+    app: "Editor",
+    title: "Draft",
+    picture: { width: 100, height: 100 },
+  };
+  const waiting = (wait: "minimized" | "otherSpace" | "appHidden"): Sources => ({
+    screen: { offered: false, displays: [], canControl: false },
+    window: { offered: false, wait },
+  });
+
+  test.each([
+    ["minimized", "The window is minimized on the Mac."],
+    ["otherSpace", "The window is on another Space on the Mac."],
+    ["appHidden", "Editor is hidden on the Mac."],
+  ] as const)("%s names its own sentence", (wait, title) => {
+    const result = problem({ share: sharingWindow, sources: waiting(wait) });
+    expect(result.kind).toBe("windowWaiting");
+    expect(result.title).toBe(title);
+    expect(result.steps).toEqual([]);
+    expect(result.action).toBeUndefined();
+  });
+
+  test("no wait is no problem", () => {
+    const sources: Sources = { ...waiting("minimized"), window: { offered: false } };
+    expect(classify({ share: sharingWindow, sources })).toBeNull();
+  });
+
+  test("a wait never speaks for a screen share", () => {
+    expect(classify({ sources: waiting("minimized") })).toBeNull();
+  });
+
+  test("a closed window keeps its own line over a stale wait", () => {
+    expect(
+      classify({ share: { phase: "ended", reason: "windowClosed" }, sources: waiting("minimized") })
+        ?.kind,
+    ).toBe("windowNotOffered");
   });
 });
 
