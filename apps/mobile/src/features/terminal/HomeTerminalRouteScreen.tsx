@@ -1,5 +1,6 @@
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import type { NavigationProp, RouteProp } from "@react-navigation/native";
+import type { MenuComponentRef } from "@react-native-menu/menu";
 import { useGT } from "gt-react-native";
 import {
   useCallback,
@@ -299,30 +300,47 @@ function TerminalBarButton(props: {
 /** Text size: one native menu on every platform, with the same actions throughout. */
 function TerminalOptionsControl(props: { fontMenu: ReturnType<typeof useTerminalFontMenu> }) {
   const gt = useGT();
+  const menuRef = useRef<MenuComponentRef>(null);
   if (!("items" in props.fontMenu)) return null;
+  // iOS's UIMenu owns its tap on the anchor. On Android MenuView also intercepts
+  // every touch in its frame, so a plain press target owns the touch instead and
+  // opens the popup by command; the neighbouring End control keeps its bounds.
+  const androidTrigger = Platform.OS === "android";
   return (
-    <Menu
-      accessibilityRole="button"
-      accessibilityLabel={gt`Terminal options`}
-      accessible
-      actions={menuActionsFromAppBarItems(props.fontMenu.items)}
-      onPressAction={({ nativeEvent }) => {
-        const item = findAppBarMenuItem([props.fontMenu], nativeEvent.event);
-        if (item && !item.disabled) item.onPress();
-      }}
-    >
-      <View
-        pointerEvents="none"
-        style={{
-          width: TERMINAL_BUTTON_SIZE,
-          height: TERMINAL_BUTTON_SIZE,
-          alignItems: "center",
-          justifyContent: "center",
+    <View style={{ width: TERMINAL_BUTTON_SIZE, height: TERMINAL_BUTTON_SIZE }}>
+      <Menu
+        menuRef={androidTrigger ? menuRef : undefined}
+        accessible={!androidTrigger}
+        accessibilityRole={androidTrigger ? undefined : "button"}
+        accessibilityLabel={androidTrigger ? undefined : gt`Terminal options`}
+        isAnchoredToRight
+        actions={menuActionsFromAppBarItems(props.fontMenu.items)}
+        onPressAction={({ nativeEvent }) => {
+          const item = findAppBarMenuItem([props.fontMenu], nativeEvent.event);
+          if (item && !item.disabled) item.onPress();
         }}
       >
-        <SymbolView name="terminal" size={24} tintColorClassName="accent-foreground" />
-      </View>
-    </Menu>
+        <View
+          pointerEvents="none"
+          style={{
+            width: TERMINAL_BUTTON_SIZE,
+            height: TERMINAL_BUTTON_SIZE,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <SymbolView name="terminal" size={24} tintColorClassName="accent-foreground" />
+        </View>
+      </Menu>
+      {androidTrigger ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Terminal options`}
+          onPress={() => menuRef.current?.show()}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : null}
+    </View>
   );
 }
 
@@ -347,6 +365,36 @@ function TerminalHeader(props: {
   const heights = terminalHeaderHeights({ toolbar: layout, topInset: insets.top });
   const paddingTop = props.compact ? heights.compactPaddingTop : layout.paddingTop;
   const paddingBottom = props.compact ? heights.compactPaddingBottom : layout.paddingBottom;
+  const trailing = [
+    props.ready ? <TerminalOptionsControl key="options" fontMenu={props.fontMenu} /> : null,
+    props.onShowKeyboard ? (
+      <TerminalBarButton
+        key="show"
+        label={gt`Show keyboard`}
+        icon="keyboard"
+        onPress={props.onShowKeyboard}
+      />
+    ) : null,
+    props.onDismissKeyboard ? (
+      <TerminalBarButton
+        key="dismiss"
+        label={gt`Dismiss keyboard`}
+        icon={{ ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }}
+        onPress={props.onDismissKeyboard}
+      />
+    ) : null,
+    <TerminalBarButton
+      key="end"
+      label={props.endLabel}
+      icon={props.ready ? "trash" : "xmark"}
+      onPress={props.onEnd}
+    />,
+  ];
+  // Android dispatch walks children last-to-first. The trailing controls share
+  // an edge, so on Android the row is reversed with the options control placed
+  // last: it stays leftmost on screen but is tested first, and can never lose
+  // its press to End. Other platforms keep the plain reading order.
+  const reverseTrailing = Platform.OS === "android";
   return (
     <View
       style={{
@@ -371,26 +419,14 @@ function TerminalHeader(props: {
       >
         {gt({ context: "screen title" })`Terminal`}
       </AppText>
-      {props.ready ? <TerminalOptionsControl fontMenu={props.fontMenu} /> : null}
-      {props.onShowKeyboard ? (
-        <TerminalBarButton
-          label={gt`Show keyboard`}
-          icon="keyboard"
-          onPress={props.onShowKeyboard}
-        />
-      ) : null}
-      {props.onDismissKeyboard ? (
-        <TerminalBarButton
-          label={gt`Dismiss keyboard`}
-          icon={{ ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }}
-          onPress={props.onDismissKeyboard}
-        />
-      ) : null}
-      <TerminalBarButton
-        label={props.endLabel}
-        icon={props.ready ? "trash" : "xmark"}
-        onPress={props.onEnd}
-      />
+      <View
+        style={{
+          flexDirection: reverseTrailing ? "row-reverse" : "row",
+          alignItems: "center",
+        }}
+      >
+        {reverseTrailing ? [...trailing].reverse() : trailing}
+      </View>
     </View>
   );
 }
