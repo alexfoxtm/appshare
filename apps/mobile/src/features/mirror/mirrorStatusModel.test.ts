@@ -12,8 +12,11 @@ import {
   mirrorStatusModel,
   pendingShareStatus,
   startingWaitFor,
+  windowWaitTimedOut,
   type MirrorStatusInput,
   type MirrorStatusKind,
+  type MirrorWindowWait,
+  type MirrorWindowWaitReason,
 } from "./mirrorStatusModel.ts";
 
 const MAC = "mac-a";
@@ -44,6 +47,10 @@ const fixtures: ReadonlyArray<readonly [MirrorStatusKind, MirrorStatusInput]> = 
   ["connecting", { ...base, connection: { phase: "connecting", macId: MAC } }],
   ["reconnecting", { ...base, connection: { phase: "reconnecting", macId: MAC, attempt: 2 } }],
   ["waitingForShare", base],
+  [
+    "windowWaiting",
+    { ...base, share: null, windowWait: { app: "Safari", ageMs: 15_000, reason: null } },
+  ],
   ["startingShare", { ...base, share: { phase: "starting", target: "screen" } }],
   [
     "closed",
@@ -194,6 +201,74 @@ describe("mirrorStatusModel", () => {
         startingForMs: 65_000,
       }).kind,
     ).not.toBe("startingShare");
+  });
+
+  test("a chosen window that sends nothing is named at 15 s, and a frame ends it", () => {
+    const wait = (
+      ageMs: number,
+      reason: MirrorWindowWaitReason | null = null,
+    ): MirrorWindowWait => ({ app: "Safari", ageMs, reason });
+
+    // Under the deadline the ordinary line stands: no name, no actions.
+    expect(windowWaitTimedOut(0)).toBe(false);
+    expect(windowWaitTimedOut(14_999)).toBe(false);
+    expect(windowWaitTimedOut(15_000)).toBe(true);
+    for (const ageMs of [0, 14_999]) {
+      const model = mirrorStatusModel({ ...base, share: null, windowWait: wait(ageMs) });
+      expect(model.kind).toBe("waitingForShare");
+      expect(model.title).toBe("Waiting for the Mac to share…");
+    }
+
+    // At the deadline the wait is named; the stage offers both ways out.
+    const stalled = mirrorStatusModel({
+      ...base,
+      share: { phase: "starting", target: "window" },
+      windowWait: wait(15_000),
+    });
+    expect(stalled.kind).toBe("windowWaiting");
+    expect(stalled.title).toBe("Safari is not sending a picture yet");
+
+    // The Mac's own reason wins as soon as it is present, over the timeout.
+    const reasons: ReadonlyArray<readonly [MirrorWindowWaitReason, string]> = [
+      ["minimized", "The window is minimized on the Mac."],
+      ["otherSpace", "The window is on another Space on the Mac."],
+      ["appHidden", "Safari is hidden on the Mac."],
+    ];
+    for (const [reason, title] of reasons) {
+      const model = mirrorStatusModel({ ...base, share: null, windowWait: wait(1_000, reason) });
+      expect(model.kind).toBe("windowWaiting");
+      expect(model.title).toBe(title);
+      expect(model.title).not.toBe("Safari is not sending a picture yet");
+    }
+
+    // The first frame clears it: even a stale wait cannot re-show the line.
+    const frame: MirrorStatusInput = {
+      ...base,
+      share: {
+        phase: "sharing",
+        target: "window",
+        app: "Safari",
+        title: "Docs",
+        picture: { width: 640, height: 480 },
+      },
+    };
+    for (const windowWait of [null, wait(60_000), wait(60_000, "minimized")]) {
+      const model = mirrorStatusModel({ ...frame, windowWait });
+      expect(model.kind).not.toBe("windowWaiting");
+      expect(model.title).not.toContain("Safari");
+    }
+
+    // A screen start or a dead link keeps its own line, never the window's.
+    expect(
+      mirrorStatusModel({
+        ...base,
+        share: { phase: "starting", target: "screen" },
+        windowWait: wait(60_000),
+      }).kind,
+    ).not.toBe("windowWaiting");
+    expect(
+      mirrorStatusModel({ ...base, connection: { phase: "idle" }, windowWait: wait(60_000) }).kind,
+    ).not.toBe("windowWaiting");
   });
 
   test("never surfaces a bridge message and never leaves the pending chip behind", () => {

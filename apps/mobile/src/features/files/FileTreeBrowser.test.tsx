@@ -1,5 +1,3 @@
-// @vitest-environment jsdom
-
 /**
  * An empty file list and a failed one are different states: the failure names
  * the error and offers a retry, while the empty list says whether a search or
@@ -7,37 +5,49 @@
  */
 
 import type { ProjectEntry } from "@t3tools/contracts";
-import { act, type ReactNode } from "react";
+import { act, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
-  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  View: ({
+    children,
+    accessibilityElementsHidden,
+    importantForAccessibility,
+  }: {
+    children?: ReactNode;
+    accessibilityElementsHidden?: boolean;
+    importantForAccessibility?: string;
+  }) => (
+    <div
+      data-a11y-hidden={accessibilityElementsHidden ? "true" : undefined}
+      data-important={importantForAccessibility}
+    >
+      {children}
+    </div>
+  ),
   RefreshControl: () => null,
   Pressable: ({
     children,
     onPress,
     accessibilityLabel,
+    accessibilityState,
   }: {
     children?: ReactNode;
     onPress: () => void;
     accessibilityLabel?: string;
+    accessibilityState?: { selected?: boolean; expanded?: boolean };
   }) => (
-    <button aria-label={accessibilityLabel} onClick={onPress}>
+    <button
+      aria-label={accessibilityLabel}
+      aria-expanded={accessibilityState?.expanded}
+      aria-selected={accessibilityState?.selected}
+      onClick={onPress}
+    >
       {children}
     </button>
   ),
-}));
-vi.mock("gt-react-native", () => ({
-  T: ({ children }: { children?: ReactNode }) => <>{children}</>,
-  useGT:
-    () =>
-    (strings: TemplateStringsArray, ...values: unknown[]) =>
-      strings.reduce(
-        (out, part, index) => out + part + (index < values.length ? String(values[index]) : ""),
-        "",
-      ),
 }));
 vi.mock("@legendapp/list/react-native", () => ({
   LegendList: <T,>(props: {
@@ -73,7 +83,9 @@ vi.mock("../../components/ui/Button", () => ({
   ),
 }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
-vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => <span data-symbol={name} />,
+}));
 vi.mock("../../lib/cn", () => ({ cn: () => "" }));
 
 import { FileTreeBrowser } from "./FileTreeBrowser";
@@ -88,6 +100,7 @@ const baseProps: Props = {
   setExpandedPaths: () => {},
   entries,
   error: null,
+  directoryErrors: new Map<string, string>(),
   isPending: false,
   isRefreshing: false,
   searchQuery: "",
@@ -107,14 +120,49 @@ function setup() {
   const root = createRoot(container);
   return {
     text: () => container.textContent ?? "",
+    button(name: string) {
+      const button = [...container.querySelectorAll("button")].find(
+        (candidate) => candidate.getAttribute("aria-label") === name,
+      );
+      if (!button) throw new Error(`No button named ${name}`);
+      return button;
+    },
+    async press(label: string) {
+      const button = [...container.querySelectorAll("button")].find(
+        (candidate) => candidate.textContent === label,
+      );
+      if (!button) throw new Error(`No button labeled ${label}`);
+      await act(async () => button.click());
+    },
     async render(overrides: Partial<Props>) {
       await act(async () => root.render(<FileTreeBrowser {...baseProps} {...overrides} />));
+    },
+    async renderElement(element: ReactNode) {
+      await act(async () => root.render(element));
     },
     async dispose() {
       await act(async () => root.unmount());
       container.remove();
     },
   };
+}
+
+const treeEntries: ReadonlyArray<ProjectEntry> = [
+  { path: "photos", kind: "directory" },
+  { path: "photos/one.png", kind: "file" },
+  { path: "notes.txt", kind: "file" },
+];
+
+function ExpandableTree(props: Partial<Props>) {
+  const [expandedPaths, setExpandedPaths] = useState<ReadonlySet<string>>(() => new Set());
+  return (
+    <FileTreeBrowser
+      {...baseProps}
+      {...props}
+      expandedPaths={expandedPaths}
+      setExpandedPaths={(update) => setExpandedPaths((current) => update(current))}
+    />
+  );
 }
 
 it("gives an empty file list and a failed one their own message", async () => {
@@ -142,6 +190,78 @@ it("names a search with no matches instead of an empty workspace", async () => {
     expect(ui.text()).toContain("No files found");
     expect(ui.text()).toContain("Try a different search.");
     expect(ui.text()).not.toContain("The workspace is empty.");
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("shows a failed subfolder's error, and Try Again reloads that folder", async () => {
+  const ui = setup();
+  const onLoadDirectory = vi.fn();
+  try {
+    await ui.render({
+      entries: [
+        { path: "docs", kind: "directory" },
+        { path: "docs/nested", kind: "directory" },
+      ],
+      expandedPaths: new Set(["docs", "docs/nested"]),
+      directoryErrors: new Map([["docs/nested", "Permission denied"]]),
+      onLoadDirectory,
+    });
+    expect(ui.text()).toContain("Couldn't open this folder");
+    expect(ui.text()).toContain("Permission denied");
+
+    await ui.press("Try Again");
+
+    expect(onLoadDirectory).toHaveBeenLastCalledWith("docs/nested", true);
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("keeps an empty folder that loaded fine empty, without an error", async () => {
+  const ui = setup();
+  try {
+    await ui.render({
+      entries: [{ path: "docs", kind: "directory" }],
+      expandedPaths: new Set(["docs"]),
+    });
+    expect(ui.text()).toContain("docs");
+    expect(ui.text()).not.toContain("Couldn't open this folder");
+    expect(ui.text()).not.toContain("Files unavailable");
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("reads a folder's name and open state, and a file's name without one", async () => {
+  const ui = setup();
+  try {
+    await ui.renderElement(<ExpandableTree entries={treeEntries} selectedPath="notes.txt" />);
+
+    const folder = ui.button("photos");
+    expect(folder.getAttribute("aria-expanded")).toBe("false");
+    expect(folder.querySelector('[data-symbol="chevron.right"]')).not.toBeNull();
+
+    await act(async () => folder.click());
+
+    expect(ui.button("photos").getAttribute("aria-expanded")).toBe("true");
+    expect(ui.button("photos").querySelector('[data-symbol="chevron.down"]')).not.toBeNull();
+
+    const file = ui.button("one.png");
+    expect(file.hasAttribute("aria-expanded")).toBe(false);
+    expect(file.getAttribute("aria-selected")).toBe("false");
+
+    const selectedFile = ui.button("notes.txt");
+    expect(selectedFile.hasAttribute("aria-expanded")).toBe(false);
+    expect(selectedFile.getAttribute("aria-selected")).toBe("true");
+
+    for (const row of [ui.button("photos"), file, selectedFile]) {
+      for (const icon of row.querySelectorAll("[data-symbol]")) {
+        expect(icon.closest('[data-a11y-hidden="true"]')).not.toBeNull();
+        expect(icon.closest('[data-important="no-hide-descendants"]')).not.toBeNull();
+      }
+    }
   } finally {
     await ui.dispose();
   }

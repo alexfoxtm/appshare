@@ -76,7 +76,7 @@ export async function releasePendingAttachmentUploads(
 ): Promise<void> {
   const deleteOnce = async (attachmentId: string): Promise<boolean> => {
     if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
-      throw new Error("This connection cannot delete pending attachments.");
+      throw new Error(m(msg("This connection cannot delete pending attachments.")));
     }
     const result = await runAtomCommand(
       appAtomRegistry,
@@ -98,7 +98,9 @@ export async function releasePendingAttachmentUploads(
   }
   if (failedAttachmentIds.length > 0) {
     throw new Error(
-      `Could not delete ${failedAttachmentIds.length} pending attachment upload(s): ${failedAttachmentIds.join(", ")}.`,
+      m(
+        msg`Could not delete ${{ count: failedAttachmentIds.length }} pending attachment upload(s): ${{ ids: failedAttachmentIds.join(", ") }}.`,
+      ),
     );
   }
 }
@@ -191,7 +193,9 @@ async function composerImageAttachmentDataUrl(
     return attachment.dataUrl;
   }
   if (!isFileBackedComposerAttachment(attachment)) {
-    throw new Error(`'${attachment.name}' is no longer available. Attach the image again.`);
+    throw new Error(
+      m(msg`'${{ name: attachment.name }}' is no longer available. Attach the image again.`),
+    );
   }
   const release = retainComposerAttachmentFileForPreview(attachment);
   try {
@@ -217,14 +221,16 @@ async function uploadFileBytes(
   onTransportFailure?: () => void,
 ): Promise<void> {
   const { File, Paths, UploadType } = await import("expo-file-system");
-  if (signal.aborted) throw new Error("Upload cancelled.");
+  if (signal.aborted) throw new Error(m(msg("Upload cancelled.")));
   if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
     throw new Error(m(msg("This connection cannot upload attachments.")));
   }
   const fileUri = attachment.fileUri;
   const inlineDataUrl = attachment.type === "image" ? attachment.dataUrl : undefined;
   if (fileUri === undefined && inlineDataUrl === undefined) {
-    throw new Error(`'${attachment.name}' is no longer available. Attach the image again.`);
+    throw new Error(
+      m(msg`'${{ name: attachment.name }}' is no longer available. Attach the image again.`),
+    );
   }
   const file =
     fileUri === undefined

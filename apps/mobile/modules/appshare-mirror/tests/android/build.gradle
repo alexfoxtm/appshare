@@ -37,14 +37,14 @@ def androidJar = [
 // covered by the source-shape audit instead.
 def sources = files(
   fileTree("${moduleRoot}/android/src/main/java/expo/modules/appsharemirror") {
-    include 'MirrorGeometry.kt', 'MirrorPinch.kt', 'MirrorFocalZoom.kt', 'MirrorSurfaceTransform.kt', 'MirrorFrameStats.kt',
+    include 'MirrorGeometry.kt', 'MirrorPinch.kt', 'MirrorZoomAnimation.kt', 'MirrorFocalZoom.kt', 'MirrorSurfaceTransform.kt', 'MirrorFrameStats.kt',
       'MirrorFrameCoalescer.kt', 'MirrorDoubleTap.kt', 'MirrorImeComposition.kt', 'MirrorImeDeletion.kt', 'HomeTerminalKeys.kt',
       'HomeTerminalProtocol.kt', 'TerminalJson.kt', 'HomeTerminalResizeCoalescer.kt',
       'HomeTerminalInputBudget.kt', 'HomeTerminalInputFence.kt', 'MirrorKeyframeThrottle.kt',
-      'MirrorSpaces.kt'
+      'MirrorSpaces.kt', 'MirrorDrop.kt', 'MirrorTouchpadSurface.kt'
   },
   fileTree("${moduleRoot}/android/src/test/java/expo/modules/appsharemirror") {
-    include 'HomeTerminalKeymapTest.kt', 'MirrorGeometryTest.kt',
+    include 'HomeTerminalKeymapTest.kt', 'MirrorGeometryTest.kt', 'MirrorZoomAnimationTest.kt',
       'MirrorLiftAskTest.kt', 'MirrorKeyframeThrottleTest.kt',
       'MirrorPinchTransformTest.kt',
       'MirrorSurfaceTransformTest.kt',
@@ -63,7 +63,7 @@ def sources = files(
       'HomeTerminalResizeCoalescerTest.kt', 'HomeTerminalReplyChunksTest.kt',
       'HomeTerminalInputBudgetTest.kt', 'HomeTerminalInputFenceTest.kt',
       'HomeTerminalViewerInputTest.kt', 'MirrorImeCompositionTest.kt', 'MirrorImeDeletionTest.kt',
-      'MirrorSpacesTest.kt',
+      'MirrorSpacesTest.kt', 'MirrorDropTest.kt', 'MirrorTouchpadSurfaceTest.kt',
       'FrameTimeHistogram.kt'
   },
   // Harness-owned: uses ThreadMXBean, which the Android unit-test classpath lacks.

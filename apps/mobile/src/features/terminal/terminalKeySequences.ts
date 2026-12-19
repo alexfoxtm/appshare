@@ -73,6 +73,24 @@ export function takeTerminalModifier(current: TerminalModifier | null): {
   return { modifier: current, next: null };
 }
 
+/**
+ * The modifier one toolbar send carries. A hold pins the modifier it started
+ * with for every repeat; an ordinary tap spends the one-shot latch.
+ */
+export function takeTerminalSendModifier(input: {
+  readonly pending: TerminalModifier | null;
+  /** Present on a hold's repeat: the modifier captured at its start. */
+  readonly hold?: TerminalModifier | null | undefined;
+}): {
+  readonly modifier: TerminalModifier | null;
+  readonly next: TerminalModifier | null;
+} {
+  if (input.hold !== undefined) {
+    return { modifier: input.hold, next: null };
+  }
+  return takeTerminalModifier(input.pending);
+}
+
 const ARROW_SEQUENCE = /^\u001b(?:\[|O)([ABCD])$/;
 
 /**

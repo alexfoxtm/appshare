@@ -5,9 +5,12 @@ import { AsyncResult } from "effect/reactivity";
 import * as Cause from "effect/Cause";
 
 import { SavedMacMirrorSection } from "./SavedMacMirrorSection";
-import { deviceFavoriteKey } from "./savedMacs";
+import { clearMacBusy, markMacBusy } from "../mirror/macBusy";
+import { beginSavedMacIntent, deviceFavoriteKey, takeSavedMacIntent } from "./savedMacs";
 import { home } from "../../connection/homePairing";
 import { confirm } from "../../components/ui/Dialog";
+
+const android = process.env.T3_MOBILE_TEST_PLATFORM === "android";
 
 /** The Pressable mock keeps each render's exact onPress closure on the node. */
 type CapturedButton = HTMLButtonElement & { readonly press?: () => void };
@@ -46,6 +49,8 @@ const harness = vi.hoisted(() => ({
   dimensions: { width: 375, height: 667, fontScale: 1, scale: 2 },
   rtl: false,
   translations: [] as number[],
+  /** Springs started: reduce motion on snaps with setValue instead. */
+  springs: 0,
   focused: true,
   navigation: {
     isFocused: () => harness.focused,
@@ -73,10 +78,20 @@ const harness = vi.hoisted(() => ({
   panHandlers: {} as Record<string, (...args: never[]) => void>,
   /** A finger is down: the next click is a touch release, not an activation. */
   touchHeld: false,
-  /** Platform Back listeners registered while a menu is open. */
-  backHandlers: [] as Array<() => boolean>,
+  /** The native sheet the Android menu presents, while it is mounted. */
+  sheet: null as null | {
+    readonly title: string;
+    readonly closing?: boolean;
+    readonly onClose: () => void;
+    readonly onAndroidCloseRequest?: () => void;
+  },
   /** The optional native module this build links; null is a build without it. */
   nativeModule: null as unknown,
+  /** Whether the reduce-motion ask waits for a settle; the pending promise is kept here. */
+  holdMotionAsk: false,
+  pendingMotionAsk: null as { reject: (error: unknown) => void } | null,
+  /** The section's reduceMotionChanged callback while it is mounted. */
+  motionListeners: [] as Array<(enabled: boolean) => void>,
 }));
 
 vi.mock("../../state/preferences", () => ({ saveMobilePreferences: {} }));
@@ -105,19 +120,22 @@ vi.mock("react-native", async () => {
   let nodeTag = 0;
   return {
     AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
-    BackHandler: {
-      addEventListener: (_event: string, handler: () => boolean) => {
-        harness.backHandlers.push(handler);
+    AccessibilityInfo: {
+      addEventListener: (event: string, listener: (enabled: boolean) => void) => {
+        if (event !== "reduceMotionChanged") return { remove: () => {} };
+        harness.motionListeners.push(listener);
         return {
           remove: () => {
-            harness.backHandlers = harness.backHandlers.filter((entry) => entry !== handler);
+            harness.motionListeners = harness.motionListeners.filter((entry) => entry !== listener);
           },
         };
       },
-    },
-    AccessibilityInfo: {
-      addEventListener: () => ({ remove: () => {} }),
-      isReduceMotionEnabled: async () => false,
+      isReduceMotionEnabled: () =>
+        harness.holdMotionAsk
+          ? new Promise<boolean>((_resolve, reject) => {
+              harness.pendingMotionAsk = { reject };
+            })
+          : Promise.resolve(false),
       setAccessibilityFocus: harness.focus,
       announceForAccessibility: harness.announce,
     },
@@ -137,15 +155,18 @@ vi.mock("react-native", async () => {
         React.createElement("div", null, props.children),
       spring: (_value: unknown, config: { readonly toValue?: number }) => ({
         start: () => {
+          harness.springs += 1;
           // Record the settle target so a test sees the direction the row opens.
           if (typeof config.toValue === "number") harness.translations.push(config.toValue);
         },
       }),
     },
     Pressable: (props: {
-      readonly children?: React.ReactNode;
+      readonly children?:
+        | React.ReactNode
+        | ((state: { readonly pressed: boolean }) => React.ReactNode);
       readonly accessibilityLabel?: string;
-      readonly accessibilityState?: { readonly selected?: boolean };
+      readonly accessibilityState?: { readonly selected?: boolean; readonly busy?: boolean };
       readonly onPressIn?: () => void;
       readonly onPress?: (event?: PressEvent) => void;
       readonly onLongPress?: () => void;
@@ -154,7 +175,9 @@ vi.mock("react-native", async () => {
         readonly nativeEvent: { readonly actionName: string };
       }) => void;
     }) => {
-      if (!props.accessibilityLabel) return React.createElement("div", null, props.children);
+      const children =
+        typeof props.children === "function" ? props.children({ pressed: false }) : props.children;
+      if (!props.accessibilityLabel) return React.createElement("div", null, children);
       const hasAction = (name: string) =>
         props.accessibilityActions?.some((action) => action.name === name) === true;
       const customAction = (name: string) =>
@@ -191,6 +214,7 @@ vi.mock("react-native", async () => {
           "button",
           {
             "aria-label": props.accessibilityLabel,
+            "aria-busy": props.accessibilityState?.busy,
             "aria-pressed": props.accessibilityState?.selected,
             onClick: release,
             // The press lifecycle starts before the release, as on device.
@@ -209,7 +233,7 @@ vi.mock("react-native", async () => {
               if (node) (node as HTMLButtonElement & { press?: () => void }).press = props.onPress;
             },
           },
-          props.children,
+          children,
         ),
         deleteAction,
         moreAction,
@@ -217,7 +241,9 @@ vi.mock("react-native", async () => {
         longPress,
       );
     },
-    Platform: { OS: "ios" },
+    Platform: {
+      OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
+    },
     ScrollView: (props: { readonly children?: React.ReactNode }) =>
       React.createElement("div", null, props.children),
     useWindowDimensions: () => harness.dimensions,
@@ -271,9 +297,22 @@ vi.mock("react-native-gesture-handler", () => {
       return pan;
     };
   }
+  // Hover only feeds a pressable's hover tint; the swipe tests own the pan record.
+  const hover: Record<string, () => unknown> = {};
+  for (const method of [
+    "manualActivation",
+    "enabled",
+    "cancelsTouchesInView",
+    "runOnJS",
+    "onBegin",
+    "onFinalize",
+  ]) {
+    hover[method] = () => hover;
+  }
   return {
-    Gesture: { Pan: () => pan },
+    Gesture: { Pan: () => pan, Hover: () => hover },
     GestureDetector: (props: { readonly children?: React.ReactNode }) => props.children,
+    PointerType: { MOUSE: "mouse", STYLUS: "stylus", TOUCH: "touch" },
   };
 });
 
@@ -289,6 +328,7 @@ vi.mock("../../components/ui/AppText", async () => {
     AppText: (props: {
       readonly children?: React.ReactNode;
       readonly numberOfLines?: number;
+      readonly ellipsizeMode?: string;
       readonly allowFontScaling?: boolean;
     }) =>
       React.createElement(
@@ -296,6 +336,7 @@ vi.mock("../../components/ui/AppText", async () => {
         {
           // Exposed so a test can see a line clamp without a real text layout.
           "data-number-of-lines": props.numberOfLines,
+          "data-ellipsize": props.ellipsizeMode,
           "data-allow-font-scaling": props.allowFontScaling,
         },
         props.children,
@@ -309,6 +350,38 @@ vi.mock("../../components/ui/OverlayPortal", async () => {
   return {
     OverlayPortal: (props: { readonly children?: React.ReactNode }) =>
       React.createElement(React.Fragment, null, props.children),
+  };
+});
+vi.mock("../../components/ui/Sheet", async () => {
+  const React = await import("react");
+  return {
+    // The native sheet owns presentation and dismissal; this stand-in keeps
+    // its contract: `closing` starts the dismissal, and onClose reports it.
+    Sheet: (props: {
+      readonly title: string;
+      readonly children?: React.ReactNode;
+      readonly onClose: () => void;
+      readonly closing?: boolean;
+      readonly onAndroidCloseRequest?: () => void;
+    }) => {
+      harness.sheet = props;
+      React.useEffect(() => {
+        if (props.closing) props.onClose();
+      }, [props.closing]);
+      return React.createElement(
+        "section",
+        { "data-sheet": props.title },
+        React.createElement("button", {
+          "aria-label": `Close ${props.title}`,
+          onClick: () => props.onAndroidCloseRequest?.(),
+        }),
+        React.createElement("button", {
+          "aria-label": `Dismiss ${props.title}`,
+          onClick: props.onClose,
+        }),
+        props.children,
+      );
+    },
   };
 });
 vi.mock("../../components/ui/Button", async () => {
@@ -446,7 +519,15 @@ async function setup(
   };
 }
 
+/** Whether the row's action menu is open in this platform's presentation. */
+const menuOpen = (container: HTMLElement) =>
+  android
+    ? container.querySelector("[data-sheet]") !== null
+    : container.querySelector('button[aria-label="Cancel"]') !== null;
+
 afterEach(() => {
+  clearMacBusy(studio.macId);
+  clearMacBusy(mini.macId);
   harness.rows = [];
   harness.snapshot = null;
   harness.reads = 0;
@@ -465,6 +546,7 @@ afterEach(() => {
   harness.dimensions.scale = 2;
   harness.rtl = false;
   harness.translations = [];
+  harness.springs = 0;
   harness.focused = true;
   harness.navigationListeners = {};
   harness.navigation.navigate.mockClear();
@@ -477,9 +559,59 @@ afterEach(() => {
   harness.onLayout = null;
   harness.panHandlers = {};
   harness.touchHeld = false;
-  harness.backHandlers = [];
+  harness.holdMotionAsk = false;
+  harness.pendingMotionAsk = null;
+  harness.motionListeners = [];
+  harness.sheet = null;
   vi.mocked(home.forgetHomeMac).mockReset();
   vi.mocked(confirm).mockReset();
+  takeSavedMacIntent();
+});
+
+it("selects a Mac into a split detail at regular width instead of leaving the list", async () => {
+  harness.rows = [studio];
+  harness.dimensions.width = 1024;
+  harness.dimensions.height = 768;
+  using section = await setup({ layout: "grid" });
+
+  await act(async () => section.labelled("Start screen mirror · Mac Studio")!.click());
+  // The press fills the detail column; it does not push the Mirror route.
+  expect(harness.navigation.navigate).not.toHaveBeenCalled();
+  expect(section.text()).toContain("Windows");
+  expect(section.text()).not.toContain("Select a Mac to see its details.");
+
+  await act(async () => section.button("Choose a window")!.click());
+  expect(harness.navigation.navigate).toHaveBeenCalledTimes(1);
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ macId: studio.macId, intent: "window" }),
+  });
+});
+
+it("keeps the card press navigating on a phone", async () => {
+  harness.rows = [studio];
+  harness.dimensions.width = 375;
+  harness.dimensions.height = 667;
+  using section = await setup({ layout: "grid" });
+
+  await act(async () => section.labelled("Start screen mirror · Mac Studio")!.click());
+  expect(harness.navigation.navigate).toHaveBeenCalledTimes(1);
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ macId: studio.macId, intent: "screen" }),
+  });
+});
+
+it("reveals the saved Mac a pairing error names", async () => {
+  harness.rows = [studio, mini];
+  beginSavedMacIntent({ kind: "show", macId: mini.macId, revision: mini.revision });
+  using _section = await setup({ layout: "grid" });
+  // The row opens its Forget panel, the same reveal a swipe gives.
+  expect(harness.translations).toContain(-80);
+});
+
+it("names a stale pairing the same way Mirror does", async () => {
+  harness.rows = [{ ...studio, state: "re-pair-required" }];
+  using section = await setup({ layout: "grid" });
+  expect(section.text()).toContain("Forget the old pairing on this device, then pair again.");
 });
 
 it("shows one instruction and Add Mac immediately below Saved Macs when nothing is saved", async () => {
@@ -832,11 +964,29 @@ it("shows Online now only for the row's own peer and clears when the read says o
   }
 });
 
+it("shows In use on the card and its window button while the Mac is busy", async () => {
+  harness.rows = [studio];
+  markMacBusy(studio.macId);
+  using section = await setup();
+
+  expect(section.text()).toContain("In use");
+  const busyButton = section.labelled("In use · Mac Studio");
+  expect(busyButton).not.toBeNull();
+  expect(busyButton!.getAttribute("aria-busy")).toBe("true");
+  // The busy card no longer claims the ordinary picker label.
+  expect(section.labelled("Choose a window · Mac Studio")).toBeNull();
+
+  // The Mac freed up: the card and the button go back to their own names.
+  await act(async () => clearMacBusy(studio.macId));
+  expect(section.text()).not.toContain("In use");
+  expect(section.labelled("Choose a window · Mac Studio")).not.toBeNull();
+});
+
 it("reads status only while the list has a peer row, and stops on blur", async () => {
   vi.useFakeTimers();
   try {
     harness.rows = [{ ...studio, source: "network" }];
-    using noPeer = await setup();
+    using _noPeer = await setup();
     expect(harness.peerReads).toBe(0);
     await act(async () => {
       vi.advanceTimersByTime(30_000);
@@ -844,7 +994,7 @@ it("reads status only while the list has a peer row, and stops on blur", async (
     expect(harness.peerReads).toBe(0);
 
     harness.rows = [{ ...studio, source: "network", peer: "peer-one" }];
-    using withPeer = await setup();
+    using _withPeer = await setup();
     expect(harness.peerReads).toBe(1);
     await act(async () => {
       vi.advanceTimersByTime(15_000);
@@ -990,7 +1140,7 @@ it("explains an empty Favorites or search even when no Mac is saved", async () =
   expect(devices.button("Add Mac")).not.toBeNull();
 });
 
-it("forgets the display and quality through the reactive preferences command", async () => {
+it("forgets the display, quality and Fit/Fill through the reactive preferences command", async () => {
   harness.rows = [studio];
   vi.mocked(home.forgetHomeMac).mockResolvedValueOnce({ status: "forgotten" });
   vi.mocked(confirm).mockImplementationOnce(({ onConfirm }) => {
@@ -1008,16 +1158,19 @@ it("forgets the display and quality through the reactive preferences command", a
     readonly transform: (current: {
       readonly mirrorLastDisplayByMac?: Readonly<Record<string, string>>;
       readonly mirrorQualityByMac?: Readonly<Record<string, Readonly<Record<string, number>>>>;
+      readonly mirrorZoomModeByMac?: Readonly<Record<string, "fit" | "fill">>;
     }) => Record<string, unknown>;
   };
   expect(
     input.transform({
       mirrorLastDisplayByMac: { [studio.macId]: "d1", other: "d9" },
       mirrorQualityByMac: { [studio.macId]: { maxFPS: 120 }, other: { maxFPS: 60 } },
+      mirrorZoomModeByMac: { [studio.macId]: "fill", other: "fit" },
     }),
   ).toEqual({
     mirrorLastDisplayByMac: { other: "d9" },
     mirrorQualityByMac: { other: { maxFPS: 60 } },
+    mirrorZoomModeByMac: { other: "fit" },
   });
   expect(section.text()).toContain("Forgotten on this device.");
   // iOS ignores the live region, so the same line is announced once there;
@@ -1139,11 +1292,14 @@ it("wraps a grid tile's name and status at accessibility type instead of clampin
   harness.dimensions.fontScale = 1;
   using normal = await setup({ layout: "grid" });
   expect(spanByText(normal.container, longName)?.getAttribute("data-number-of-lines")).toBe("2");
+  // A clamped name gives way at its tail: never a mid-word "AppSha...c Studio".
+  expect(spanByText(normal.container, longName)?.getAttribute("data-ellipsize")).toBe("tail");
 
   // List rows keep their own clamps at the same accessibility size.
   harness.dimensions.fontScale = 3.1;
   using list = await setup({ layout: "list" });
   expect(spanByText(list.container, longName)?.getAttribute("data-number-of-lines")).toBe("2");
+  expect(spanByText(list.container, longName)?.getAttribute("data-ellipsize")).toBe("tail");
 });
 
 it("keeps a filtered duplicate's stale press fenced and the survivor's ordinal", async () => {
@@ -1245,6 +1401,83 @@ it("mirrors the swipe direction and translation in RTL for list and grid", async
   }
 });
 
+it("stays at reduce-motion off with no unhandled rejection when the motion ask rejects", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  const flush = async () => {
+    await act(async () => {
+      await Promise.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+    });
+  };
+  harness.rows = [studio];
+  harness.holdMotionAsk = true;
+  harness.translations = [];
+  let section: Awaited<ReturnType<typeof setup>> | null = null;
+  try {
+    section = await setup({ layout: "list" });
+    // The system will not answer: the section still renders and animates.
+    await flush();
+    expect(section.text()).toContain("Saved Macs");
+    await swipeRow(-60);
+    expect(harness.translations.at(-1)).toBe(-80);
+    expect(harness.motionListeners).toHaveLength(1);
+
+    // The rejection lands while mounted: no unhandled rejection escapes.
+    await act(async () => {
+      harness.pendingMotionAsk!.reject(new Error("unavailable"));
+      await flush();
+    });
+    expect(unhandled).toEqual([]);
+    expect(section.text()).toContain("Saved Macs");
+    await swipeRow(60);
+    expect(harness.translations.at(-1)).toBe(0);
+  } finally {
+    await section?.[Symbol.dispose]();
+    process.off("unhandledRejection", onUnhandled);
+  }
+  expect(harness.motionListeners).toHaveLength(0);
+
+  // A rejection that lands after unmount is quiet too.
+  harness.holdMotionAsk = true;
+  const unmounted = await setup({ layout: "list" });
+  expect(harness.motionListeners).toHaveLength(1);
+  const lateAsk = harness.pendingMotionAsk!;
+  await unmounted[Symbol.dispose]();
+  expect(harness.motionListeners).toHaveLength(0);
+  await act(async () => {
+    lateAsk.reject(new Error("unavailable"));
+    await flush();
+  });
+  expect(unhandled).toEqual([]);
+});
+
+it("a reduceMotionChanged event still updates the section after a rejected motion ask", async () => {
+  harness.rows = [studio];
+  harness.holdMotionAsk = true;
+  harness.translations = [];
+  using section = await setup({ layout: "list" });
+  await act(async () => {
+    harness.pendingMotionAsk!.reject(new Error("unavailable"));
+    await Promise.resolve();
+  });
+  harness.springs = 0;
+  await swipeRow(-40);
+  // The unanswered ask left the preference at reduce-motion off: the row springs open.
+  expect(harness.translations.at(-1)).toBe(-80);
+  expect(harness.springs).toBeGreaterThan(0);
+  const listener = harness.motionListeners.at(-1);
+  expect(listener).toBeDefined();
+  await act(async () => listener!(true));
+  // With reduce motion on, the row snaps back with no spring.
+  harness.springs = 0;
+  await swipeRow(-40);
+  expect(harness.springs).toBe(0);
+});
+
 it("keeps the row closed and never forgets when the drag opposes the reading direction", async () => {
   harness.rows = [studio];
   harness.rtl = true;
@@ -1312,16 +1545,17 @@ it("opens every row action from a long press and keeps Forget behind its confirm
   // Nothing is revealed until the row is asked for its actions.
   expect(section.labelled("Forget")).toBeNull();
   await act(async () => section.labelled("Start screen mirror · Mac Studio long press")?.click());
-  // Focus moves into the menu, and every action the row has is named there.
-  expect(harness.focus).toHaveBeenCalledOnce();
+  // Every action the row has is named in the menu. The card moves focus into
+  // itself; the Android sheet is a native presentation that owns focus.
+  if (!android) expect(harness.focus).toHaveBeenCalledOnce();
   expect(section.labelled("Start screen mirror")).not.toBeNull();
   expect(section.labelled("Open Terminal")).not.toBeNull();
   expect(section.labelled("Add to Favorites")).not.toBeNull();
-  expect(section.labelled("Cancel")).not.toBeNull();
+  expect(menuOpen(section.container)).toBe(true);
 
   await act(async () => section.labelled("Forget")?.click());
   // The menu closes and the confirmation opens; the pairing is still there.
-  expect(section.labelled("Cancel")).toBeNull();
+  expect(menuOpen(section.container)).toBe(false);
   expect(confirm).toHaveBeenCalledOnce();
   expect(home.forgetHomeMac).not.toHaveBeenCalled();
   await act(async () => {
@@ -1367,20 +1601,27 @@ it("keeps Forget for a legacy pairing row", async () => {
   expect(home.forgetHomeMac).toHaveBeenCalledWith(studio.macId, studio.revision);
 });
 
-it("opens the same menu from the More actions action and closes it on Back", async () => {
+it("opens the same menu from the More actions action and closes it without an action", async () => {
   harness.rows = [studio];
   using section = await setup({ layout: "list" });
 
   await act(async () => section.labelled("Start screen mirror · Mac Studio more")?.click());
-  expect(section.labelled("Cancel")).not.toBeNull();
+  expect(menuOpen(section.container)).toBe(true);
 
   harness.focus.mockClear();
-  await act(async () => {
-    harness.backHandlers.at(-1)?.();
-  });
-  expect(section.labelled("Cancel")).toBeNull();
+  if (android) {
+    // Back and a tap outside are the native sheet's own dismissal.
+    await act(async () => section.labelled("Dismiss Mac Studio")?.click());
+  } else {
+    await act(async () => section.labelled("Cancel")?.click());
+  }
+  expect(menuOpen(section.container)).toBe(false);
   // Focus goes back to the row the menu belonged to, not nowhere.
   expect(harness.focus).toHaveBeenCalledOnce();
+  // Dismissing is not choosing: no row action ran.
+  expect(harness.navigation.navigate).not.toHaveBeenCalled();
+  expect(harness.toggleFavorite).not.toHaveBeenCalled();
+  expect(confirm).not.toHaveBeenCalled();
 });
 
 it("retires the menu when the tab under it changes", async () => {
@@ -1388,10 +1629,10 @@ it("retires the menu when the tab under it changes", async () => {
   using section = await setup({ layout: "list" });
 
   await act(async () => section.labelled("Start screen mirror · Mac Studio long press")?.click());
-  expect(section.labelled("Cancel")).not.toBeNull();
+  expect(menuOpen(section.container)).toBe(true);
 
   await section.rerender({ layout: "list", tab: "windows" });
-  expect(section.labelled("Cancel")).toBeNull();
+  expect(menuOpen(section.container)).toBe(false);
   expect(section.labelled("Choose a window · Mac Studio")).not.toBeNull();
 });
 
@@ -1403,7 +1644,7 @@ it("offers Send files only when the build can open a run, from the menu and the 
     await act(async () => section.labelled("Start screen mirror · Mac Studio long press")?.click());
     // A build without openHomeFiles gets no dead entry.
     expect(section.labelled("Send files…")).toBeNull();
-    expect(section.labelled("Cancel")).not.toBeNull();
+    expect(menuOpen(section.container)).toBe(true);
   }
 
   harness.nativeModule = {
@@ -1441,4 +1682,40 @@ it("offers Send files only when the build can open a run, from the menu and the 
     expect(harness.navigation.navigate).toHaveBeenCalledOnce();
     expect(harness.navigation.navigate.mock.calls[0]?.[0]).toBe("SendFiles");
   }
+});
+
+it.skipIf(!android)("runs each action id exactly once through the native sheet", async () => {
+  harness.rows = [studio];
+  harness.nativeModule = {
+    openHomeFiles: vi.fn(),
+    pickHomeFiles: vi.fn(),
+    removeHomeFile: vi.fn(),
+    sendHomeFiles: vi.fn(),
+    stopHomeFiles: vi.fn(),
+    closeHomeFiles: vi.fn(),
+    addListener: vi.fn(() => ({ remove: vi.fn() })),
+  };
+  vi.mocked(harness.savePreferences).mockResolvedValue(AsyncResult.success({}));
+  // Each entry is one row of the menu and the callback that row owns.
+  const cases = [
+    { label: "Start screen mirror", fired: () => harness.navigation.navigate },
+    { label: "Open Terminal", fired: () => harness.launchTerminal },
+    { label: "Send files…", fired: () => harness.navigation.navigate },
+    { label: "Add to Favorites", fired: () => harness.toggleFavorite },
+    { label: "Forget", fired: () => vi.mocked(confirm) },
+  ] as const;
+  for (const entry of cases) {
+    harness.navigation.navigate.mockClear();
+    harness.launchTerminal.mockClear();
+    harness.toggleFavorite.mockClear();
+    vi.mocked(confirm).mockClear();
+    using section = await setup({ layout: "list" });
+    await act(async () => section.labelled("Start screen mirror · Mac Studio long press")?.click());
+    expect(harness.sheet?.title).toBe("Mac Studio");
+    expect(menuOpen(section.container)).toBe(true);
+    await act(async () => section.labelled(entry.label)?.click());
+    expect(entry.fired()).toHaveBeenCalledOnce();
+    expect(menuOpen(section.container)).toBe(false);
+  }
+  harness.nativeModule = null;
 });

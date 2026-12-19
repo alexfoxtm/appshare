@@ -5,7 +5,9 @@ import {
   applySendFilesTap,
   clearSendFilesAnnouncement,
   createSendFilesModel,
+  failHomeFilesPick,
   receiveHomeFiles,
+  receiveHomeFilesPick,
   sendFilesView,
   type SendFilesModel,
 } from "./sendFiles";
@@ -373,6 +375,18 @@ describe("what the screen shows", () => {
     expect(link("closed")).toBe("closed");
   });
 
+  test("not-allowed sends nobody to a Mac setting that no longer exists", () => {
+    const shown = view(receive(createSendFilesModel(OWNER), event({ link: "not-allowed" })));
+    expect(shown.state).toBe("not-allowed");
+    expect(shown.sentence).toBe(
+      "Studio isn't accepting files from this device. Update AppShare on Studio, or pair it again.",
+    );
+    expect(shown.sentence).not.toContain("Settings → Devices");
+    expect(shown.sentence).not.toContain("Allow sending files");
+    expect(shown.detail).toBeNull();
+    expect(shown.buttons).toEqual([]);
+  });
+
   test("ready shows the Mac's folder and both pickers", () => {
     const shown = view(
       receive(createSendFilesModel(OWNER), event({ folder: "Downloads/AppShare" })),
@@ -537,5 +551,105 @@ describe("what the screen shows", () => {
     );
     expect(shown.rows[0]?.canSendAgain).toBe(true);
     expect(shown.sendAgainIds).toEqual(["a"]);
+  });
+});
+
+describe("a pick's shortfall is said once", () => {
+  function picked(count: number): SendFilesModel {
+    return receive(
+      createSendFilesModel(OWNER),
+      event({ items: Array.from({ length: count }, (_, index) => item({ id: String(index) })) }),
+    );
+  }
+
+  test("refused items get one line", () => {
+    const model = receiveHomeFilesPick(picked(1), { added: 0, refused: 3 });
+    expect(view(model).notice).toEqual({
+      text: "3 items couldn't be added",
+      tone: "warning",
+    });
+  });
+
+  test("one refused item is singular", () => {
+    const model = receiveHomeFilesPick(picked(1), { added: 1, refused: 1 });
+    expect(view(model).notice?.text).toBe("1 item couldn't be added");
+  });
+
+  test("a clean pick clears an older line", () => {
+    const refused = receiveHomeFilesPick(picked(1), { added: 0, refused: 2 });
+    const clean = receiveHomeFilesPick(refused, { added: 2, refused: 0 });
+    expect(view(clean).notice).toBeNull();
+  });
+
+  test("a picker that never opened is an error, not a warning", () => {
+    expect(view(failHomeFilesPick(picked(1))).notice).toEqual({
+      text: "Couldn't open the picker.",
+      tone: "error",
+    });
+  });
+
+  test("at the cap Add More is disabled and the cap is the reason", () => {
+    const shown = view(picked(50));
+    expect(shown.state).toBe("picked");
+    expect(shown.buttons).toEqual(["send", "add-more"]);
+    expect(shown.pickDisabled).toBe(true);
+    expect(shown.notice).toEqual({ text: "Up to 50 files per send", tone: "warning" });
+  });
+
+  test("below the cap a pick stays open", () => {
+    const shown = view(picked(49));
+    expect(shown.pickDisabled).toBe(false);
+    expect(shown.notice).toBeNull();
+  });
+
+  test("a pick tap at the cap does nothing", () => {
+    expect(applySendFilesTap(picked(50), { kind: "pick", source: "files" }).call).toBeNull();
+    expect(applySendFilesTap(picked(49), { kind: "pick", source: "files" }).call).toEqual({
+      kind: "pick",
+      source: "files",
+    });
+  });
+
+  test("a sent row takes no room", () => {
+    const items = Array.from({ length: 50 }, (_, index) =>
+      item({ id: String(index), state: index === 49 ? "ready" : "sent" }),
+    );
+    const shown = view(receive(createSendFilesModel(OWNER), event({ items })));
+    expect(shown.state).toBe("picked");
+    expect(shown.pickDisabled).toBe(false);
+    expect(shown.notice).toBeNull();
+    expect(
+      applySendFilesTap(receive(createSendFilesModel(OWNER), event({ items })), {
+        kind: "pick",
+        source: "files",
+      }).call,
+    ).toEqual({ kind: "pick", source: "files" });
+  });
+
+  test("a full batch of sent rows leaves Send More open", () => {
+    const items = Array.from({ length: 50 }, (_, index) =>
+      item({ id: String(index), state: "sent" as const }),
+    );
+    const shown = view(receive(createSendFilesModel(OWNER), event({ items })));
+    expect(shown.state).toBe("done");
+    expect(shown.buttons).toEqual(["done", "send-more"]);
+    expect(shown.pickDisabled).toBe(false);
+    expect(shown.notice).toBeNull();
+  });
+
+  test("the cap line waits for a pick entry, not every full list", () => {
+    const shown = view(
+      receive(
+        picked(50),
+        event({
+          sending: true,
+          items: Array.from({ length: 50 }, (_, index) =>
+            item({ id: String(index), state: "sending" as const }),
+          ),
+        }),
+      ),
+    );
+    expect(shown.state).toBe("sending");
+    expect(shown.notice).toBeNull();
   });
 });

@@ -59,6 +59,15 @@ struct MirrorZoomAnimation {
     elapsedMs >= durationMs
   }
 
+  /// Whether a command moves in frames. A change of base applies whole: the
+  /// mode change re-lays out the picture slot in the same breath, and a resize
+  /// or touch between two frames would strand the drawing between the bases -
+  /// a Fit from Fill stuck at 1.4x. A same-base zoom, such as Fit while
+  /// already Fit, still animates.
+  static func animates(animated: Bool, baseChanged: Bool) -> Bool {
+    animated && !baseChanged
+  }
+
   /// The run for one command, or nil when the target is applied once: an
   /// explicit false, Reduce Motion, or a target the drawing already has.
   /// The view applies the target in one step in those cases, exactly as the

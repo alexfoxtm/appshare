@@ -5,9 +5,11 @@ import {
   applyTerminalModifier,
   stripKeySequence,
   takeTerminalModifier,
+  takeTerminalSendModifier,
   terminalGridSizeForArea,
   toggleTerminalModifier,
   type TerminalCursorKeysMode,
+  type TerminalModifier,
   type TerminalStripKey,
 } from "./terminalKeySequences";
 
@@ -130,6 +132,36 @@ describe("one-shot modifier latch", () => {
   it("is read once and cleared for the next key", () => {
     expect(takeTerminalModifier("meta")).toEqual({ modifier: "meta", next: null });
     expect(takeTerminalModifier(null)).toEqual({ modifier: null, next: null });
+  });
+});
+
+describe("a hold keeps its modifier", () => {
+  it("applies the held modifier to every repeat and clears the latch once", () => {
+    // The route's latch is state: it starts armed and is spent by the first
+    // send. Every repeat of the hold still carries the modifier it started
+    // with, so later repeats must not fall back to a plain key.
+    let pending: TerminalModifier | null = "ctrl";
+    const applied: Array<TerminalModifier | null> = [];
+    for (let repeat = 0; repeat < 4; repeat++) {
+      const { modifier, next } = takeTerminalSendModifier({ pending, hold: "ctrl" });
+      applied.push(modifier);
+      pending = next;
+    }
+    expect(applied).toEqual(["ctrl", "ctrl", "ctrl", "ctrl"]);
+    // The latch was spent exactly once: the next ordinary key is plain.
+    expect(pending).toBeNull();
+    expect(takeTerminalSendModifier({ pending }).modifier).toBeNull();
+  });
+
+  it("never lets a hold arm a latch it did not have", () => {
+    expect(takeTerminalSendModifier({ pending: null, hold: null })).toEqual({
+      modifier: null,
+      next: null,
+    });
+    expect(takeTerminalSendModifier({ pending: "meta" })).toEqual({
+      modifier: "meta",
+      next: null,
+    });
   });
 });
 

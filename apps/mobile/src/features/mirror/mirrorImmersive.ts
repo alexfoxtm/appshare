@@ -45,11 +45,17 @@ export type MirrorInsetHold = {
   readonly barsHidden: boolean;
 };
 
-/** The status bar never sits at the bottom: the keyboard owns that edge. */
-function holdEdges(held: MirrorInsetEdges, current: MirrorInsetEdges): MirrorInsetEdges {
+/** The status bar and the Android navigation bar never share the bottom with the IME. */
+function holdEdges(
+  held: MirrorInsetEdges,
+  current: MirrorInsetEdges,
+  keyboardOwnsBottom: boolean,
+): MirrorInsetEdges {
   return {
     top: Math.max(held.top, current.top),
-    bottom: current.bottom,
+    // A keyboard height is not bar room: while the IME owns the edge the
+    // record keeps the bar's bottom, and the layout reads the IME's own.
+    bottom: keyboardOwnsBottom ? held.bottom : Math.max(held.bottom, current.bottom),
     left: Math.max(held.left, current.left),
     right: Math.max(held.right, current.right),
   };
@@ -73,6 +79,8 @@ export function observeInsetHold(
     readonly insets: MirrorInsetEdges;
     readonly metrics: NativeLayoutMetrics | null;
     readonly barsHidden: boolean;
+    /** The IME owns the bottom edge: its height is never remembered as bar room. */
+    readonly keyboardOwnsBottom: boolean;
   },
 ): MirrorInsetHold {
   if (previous === null || previous.geometry !== input.geometry) {
@@ -80,12 +88,13 @@ export function observeInsetHold(
     // hidden fact comes along, so the fresh hold still names the bars away.
     return {
       geometry: input.geometry,
-      edges: { ...input.insets },
+      // A keyboard already up owns the bottom: nothing of it is kept.
+      edges: { ...input.insets, bottom: input.keyboardOwnsBottom ? 0 : input.insets.bottom },
       metrics: input.metrics,
       barsHidden: input.barsHidden,
     };
   }
-  const edges = holdEdges(previous.edges, input.insets);
+  const edges = holdEdges(previous.edges, input.insets, input.keyboardOwnsBottom);
   const metrics =
     input.metrics === null ||
     previous.metrics === null ||
@@ -94,6 +103,7 @@ export function observeInsetHold(
       : previous.metrics;
   const unchanged =
     edges.top === previous.edges.top &&
+    edges.bottom === previous.edges.bottom &&
     edges.left === previous.edges.left &&
     edges.right === previous.edges.right &&
     metrics === previous.metrics &&
@@ -103,12 +113,19 @@ export function observeInsetHold(
     : { geometry: input.geometry, edges, metrics, barsHidden: input.barsHidden };
 }
 
-/** The layout insets: the real ones, or the held room while the bar is away. */
+/**
+ * The layout insets: the real ones, or the held room while the bars are away.
+ * While the IME owns the bottom edge its own height is the bottom, never the
+ * remembered bar room.
+ */
 export function heldMirrorInsets(
   hold: MirrorInsetHold | null,
   current: MirrorInsetEdges,
+  keyboardOwnsBottom: boolean,
 ): MirrorInsetEdges {
-  return hold === null ? current : holdEdges(hold.edges, current);
+  if (hold === null) return current;
+  const held = holdEdges(hold.edges, current, false);
+  return keyboardOwnsBottom ? { ...held, bottom: current.bottom } : held;
 }
 
 /**
@@ -145,7 +162,7 @@ export function mirrorPictureBottom(input: {
 }
 
 /**
- * The glass Fill may reach on a Duo: the window less the rail column. A left
+ * The glass Fill may reach beside a side bar: the window less the bar column. A left
  * rail keeps its right edge, a right rail its left edge. The top strip is not
  * an exclusion: it draws no background, so the picture runs under it.
  */
@@ -153,12 +170,20 @@ export function mirrorFillBounds(input: {
   readonly picture: MirrorRect;
   readonly window: { readonly width: number; readonly height: number };
   readonly rail: MirrorRect | null;
+  /** An active book fold: Fill stays on the picture's own pane. */
+  readonly hinge?: MirrorHinge | null;
 }): MirrorRect {
   const { picture, window, rail } = input;
   const railOnLeft = rail !== null && rail.x + rail.width <= picture.x;
   const railOnRight = rail !== null && rail.x >= picture.x + picture.width;
-  const left = railOnLeft ? Math.max(0, Math.min(window.width, rail.x + rail.width)) : 0;
-  const right = railOnRight ? Math.max(left, Math.min(window.width, rail.x)) : window.width;
+  let left = railOnLeft ? Math.max(0, Math.min(window.width, rail.x + rail.width)) : 0;
+  let right = railOnRight ? Math.max(left, Math.min(window.width, rail.x)) : window.width;
+  const fold = input.hinge?.orientation === "vertical" ? input.hinge.rect : null;
+  if (fold !== null && fold.x + fold.width <= picture.x) {
+    left = Math.max(left, Math.min(right, fold.x + fold.width + MIRROR_HINGE_CLEARANCE));
+  } else if (fold !== null && fold.x >= picture.x + picture.width) {
+    right = Math.min(right, Math.max(left, fold.x - MIRROR_HINGE_CLEARANCE));
+  }
   return {
     x: left,
     y: 0,
@@ -168,7 +193,7 @@ export function mirrorFillBounds(input: {
 }
 
 /** Fill's glass extension: only Fill takes it, only while the bars are away, never past
- * the IME or a laptop hinge. `bounds` excludes chrome (the Duo rail); without it only
+ * the IME or a laptop hinge. `bounds` excludes chrome (the vertical side bar); without it only
  * the bottom room is taken, as on an iPhone or iPad. */
 export function mirrorPictureRect(input: {
   readonly picture: MirrorRect;
@@ -197,8 +222,13 @@ export function mirrorPictureRect(input: {
     hingeTop,
   });
   if (input.bounds) {
+    // The glass extension is for the picture alone. With the IME up the stage
+    // is a working area, so the picture keeps the safe top and shrinks only
+    // from the bottom; the reserved slot keeps that through the hide animation.
+    const keyboard = Math.max(0, input.keyboardHeight, input.keyboardReservedHeight);
+    const y = keyboard > 0 ? Math.max(input.bounds.y, input.picture.y) : input.bounds.y;
     const capped = Math.min(input.bounds.y + input.bounds.height, bottom);
-    return { ...input.bounds, height: Math.max(0, capped - input.bounds.y) };
+    return { ...input.bounds, y, height: Math.max(0, capped - y) };
   }
   const height = Math.max(0, bottom - input.picture.y);
   if (!input.topStrip) return { ...input.picture, height };

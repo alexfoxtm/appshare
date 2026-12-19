@@ -1,0 +1,258 @@
+/**
+ * The shared iPhone Duo rail: one system vertical toolbar whose slot order is
+ * the same on every screen - close/back, the screen's actions, keyboard, More.
+ */
+
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, test, vi } from "vite-plus/test";
+
+vi.mock("./Toolbar", () => {
+  const Button = (props: {
+    readonly icon?: unknown;
+    readonly accessibilityLabel?: string;
+    readonly onPress?: () => void;
+    readonly disabled?: boolean;
+    readonly tintColor?: string;
+    readonly variant?: string;
+    readonly visibilityPriority?: string;
+    readonly separateBackground?: boolean;
+    readonly children?: ReactNode;
+  }) => (
+    <button
+      aria-label={props.accessibilityLabel}
+      data-icon={String(props.icon)}
+      data-variant={props.variant}
+      data-tint={props.tintColor}
+      data-priority={props.visibilityPriority}
+      data-separate={String(props.separateBackground)}
+      disabled={props.disabled}
+      onClick={props.onPress}
+    >
+      {props.children}
+    </button>
+  );
+  const Menu = (props: {
+    readonly accessibilityLabel?: string;
+    readonly title?: string;
+    readonly icon?: unknown;
+    readonly inline?: boolean;
+    readonly separateBackground?: boolean;
+    readonly children?: ReactNode;
+  }) => (
+    <div
+      data-menu={props.accessibilityLabel ?? props.title}
+      data-title={props.title}
+      data-icon={String(props.icon)}
+      data-inline={String(props.inline)}
+      data-separate={String(props.separateBackground)}
+    >
+      {props.children}
+    </div>
+  );
+  const MenuAction = (props: {
+    readonly children?: ReactNode;
+    readonly icon?: unknown;
+    readonly disabled?: boolean;
+    readonly isOn?: boolean;
+    readonly destructive?: boolean;
+    readonly onPress?: () => void;
+  }) => (
+    <button
+      data-menu-action={String(props.icon)}
+      data-state={props.isOn === undefined ? undefined : String(props.isOn)}
+      data-destructive={props.destructive === true ? "true" : undefined}
+      disabled={props.disabled}
+      onClick={props.onPress}
+    >
+      {props.children}
+    </button>
+  );
+  const Root = (props: { readonly placement?: string; readonly children?: ReactNode }) => (
+    <div data-toolbar={props.placement}>{props.children}</div>
+  );
+  return {
+    Toolbar: Object.assign(Root, {
+      Button,
+      Menu: Object.assign(Menu, { Action: MenuAction }),
+      MenuAction,
+    }),
+  };
+});
+
+import { DuoRail } from "./DuoRail";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+async function render(node: ReactNode) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(node));
+  return { container, dispose: () => act(async () => root.unmount()) };
+}
+
+test("one trailing system toolbar, with close, actions, keyboard and More in that order", async () => {
+  const presses: string[] = [];
+  const view = await render(
+    <DuoRail
+      close={{ icon: "xmark", label: "Disconnect", onPress: () => presses.push("close") }}
+      actions={[
+        { icon: "desktopcomputer", label: "Display", onPress: () => presses.push("display") },
+        false,
+        { icon: "hand.point.up.left", label: "Touch", onPress: () => presses.push("touch") },
+      ]}
+      keyboard={{ icon: "keyboard", label: "Keyboard", onPress: () => presses.push("keyboard") }}
+      more={{ icon: "ellipsis", label: "More options", onPress: () => presses.push("more") }}
+    />,
+  );
+  try {
+    const toolbar = view.container.querySelector<HTMLElement>("[data-toolbar]")!;
+    // One bar, on the trailing edge: the system places it, nothing here does.
+    expect(toolbar.getAttribute("data-toolbar")).toBe("right");
+    expect(view.container.querySelectorAll("[data-toolbar]")).toHaveLength(1);
+    // Slot order is the component's, not the call site's: close leads and
+    // More is last, so the system's overflow grows from the bottom.
+    const order = [...toolbar.querySelectorAll("button")].map((button) =>
+      button.getAttribute("aria-label"),
+    );
+    expect(order).toEqual(["Disconnect", "Display", "Touch", "Keyboard", "More options"]);
+    act(() => toolbar.querySelector<HTMLButtonElement>('[aria-label="More options"]')!.click());
+    expect(presses).toEqual(["more"]);
+  } finally {
+    await view.dispose();
+  }
+});
+
+test("a screen with only actions still gets the one rail, with no empty slots", async () => {
+  const view = await render(
+    <DuoRail
+      actions={[
+        { icon: "magnifyingglass", label: "Search", onPress: () => {}, visibilityPriority: "high" },
+        {
+          icon: "point.3.connected.trianglepath.dotted",
+          label: "AppShare Network",
+          onPress: () => {},
+          visibilityPriority: "low",
+        },
+      ]}
+    />,
+  );
+  try {
+    const buttons = [...view.container.querySelectorAll("button")];
+    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Search",
+      "AppShare Network",
+    ]);
+    // Priorities pass through: the system decides what fills from the bottom.
+    expect(buttons.map((button) => button.dataset.priority)).toEqual(["high", "low"]);
+  } finally {
+    await view.dispose();
+  }
+});
+
+test("a menu slot draws a system menu with its rows, and keeps its place in the rail", async () => {
+  const chosen: string[] = [];
+  const view = await render(
+    <DuoRail
+      close={{ icon: "chevron.left", label: "Back", onPress: () => {} }}
+      actions={[
+        {
+          type: "menu",
+          icon: "textformat.size",
+          label: "Terminal options",
+          title: "Text size",
+          actions: [
+            {
+              key: "smaller",
+              label: "Smaller text",
+              icon: "textformat.size.smaller",
+              onPress: () => chosen.push("smaller"),
+            },
+            {
+              key: "larger",
+              label: "Larger text",
+              icon: "textformat.size.larger",
+              disabled: true,
+              onPress: () => chosen.push("larger"),
+            },
+            {
+              key: "theme",
+              label: "Theme",
+              actions: [
+                {
+                  key: "theme:dark",
+                  label: "Dark",
+                  checked: true,
+                  onPress: () => chosen.push("dark"),
+                },
+                {
+                  key: "theme:light",
+                  label: "Light",
+                  checked: false,
+                  onPress: () => chosen.push("light"),
+                },
+              ],
+            },
+          ],
+        },
+      ]}
+      keyboard={{ icon: "keyboard", label: "Keyboard", onPress: () => {} }}
+    />,
+  );
+  try {
+    const toolbar = view.container.querySelector<HTMLElement>("[data-toolbar]")!;
+    const menu = toolbar.querySelector<HTMLElement>("[data-menu]")!;
+    expect(menu.getAttribute("data-menu")).toBe("Terminal options");
+    expect(menu.getAttribute("data-title")).toBe("Text size");
+    // Every rail control is its own native glass target, never one merged
+    // capsule; the system still owns the material.
+    for (const target of [...toolbar.children] as HTMLElement[]) {
+      expect(target.getAttribute("data-separate")).toBe("true");
+    }
+    // The menu sits between close and keyboard, like any other action.
+    const slots = [...toolbar.children].map(
+      (child) => child.getAttribute("aria-label") ?? child.getAttribute("data-menu"),
+    );
+    expect(slots).toEqual(["Back", "Terminal options", "Keyboard"]);
+    const rows = [...menu.querySelectorAll("button")];
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "Smaller text",
+      "Larger text",
+      "Dark",
+      "Light",
+    ]);
+    expect(rows[1]!.disabled).toBe(true);
+    expect(rows.map((row) => row.dataset.state)).toEqual([undefined, undefined, "true", "false"]);
+    act(() => rows[0]!.click());
+    act(() => rows[3]!.click());
+    expect(chosen).toEqual(["smaller", "light"]);
+  } finally {
+    await view.dispose();
+  }
+});
+
+test("selected actions carry their prominent style and tint through", async () => {
+  const view = await render(
+    <DuoRail
+      actions={[
+        {
+          icon: "computermouse",
+          label: "Switch to Direct Touch",
+          onPress: () => {},
+          variant: "prominent",
+          tintColor: "#0A84FF",
+        },
+      ]}
+    />,
+  );
+  try {
+    const button = view.container.querySelector("button")!;
+    expect(button.dataset.variant).toBe("prominent");
+    expect(button.dataset.tint).toBe("#0A84FF");
+  } finally {
+    await view.dispose();
+  }
+});

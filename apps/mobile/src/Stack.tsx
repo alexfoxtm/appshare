@@ -12,7 +12,12 @@ import { FilesRouteScreen } from "./features/files/FilesRouteScreen";
 import { MirrorRouteScreen } from "./features/mirror/MirrorRouteScreen";
 import { SendFilesRouteScreen } from "./features/send-files/SendFilesRouteScreen";
 import type { SendSelection } from "./features/send-files/sendFilesSelection";
-import { rememberMirrorDisplay, rememberMirrorQuality } from "./persistence/mobile-preferences";
+import {
+  rememberMirrorDisplay,
+  rememberMirrorQuality,
+  rememberMirrorZoomMode,
+} from "./persistence/mobile-preferences";
+import type { MirrorZoomMode } from "./features/mirror/mirrorZoomMode";
 import { mobilePreferencesAtom, saveMobilePreferences } from "./state/preferences";
 import { useAtomCommand } from "./state/use-atom-command";
 import { HomeTerminalRouteScreen } from "./features/terminal/HomeTerminalRouteScreen";
@@ -62,6 +67,9 @@ function MirrorScreenWithRememberedDisplay(props: {
   const rememberedQuality = AsyncResult.isSuccess(preferencesResult)
     ? preferencesResult.value.mirrorQualityByMac?.[macId]
     : undefined;
+  const rememberedZoomMode = AsyncResult.isSuccess(preferencesResult)
+    ? preferencesResult.value.mirrorZoomModeByMac?.[macId]
+    : undefined;
   const handleRememberDisplay = useCallback(
     (rememberedMacId: string, displayId: string) => {
       void savePreferences({
@@ -78,6 +86,14 @@ function MirrorScreenWithRememberedDisplay(props: {
     },
     [savePreferences],
   );
+  const handleRememberZoomMode = useCallback(
+    (rememberedMacId: string, mode: MirrorZoomMode) => {
+      void savePreferences({
+        transform: (current) => rememberMirrorZoomMode(current, rememberedMacId, mode),
+      });
+    },
+    [savePreferences],
+  );
   return (
     <MirrorRouteScreen
       route={props.route}
@@ -85,6 +101,8 @@ function MirrorScreenWithRememberedDisplay(props: {
       onRememberDisplay={handleRememberDisplay}
       rememberedQuality={rememberedQuality}
       onRememberQuality={handleRememberQuality}
+      rememberedZoomMode={rememberedZoomMode}
+      onRememberZoomMode={handleRememberZoomMode}
     />
   );
 }

@@ -53,6 +53,19 @@ export function isMirrorKeyUsage(usage: number): boolean {
 }
 
 /**
+ * The key row's one drawn state: toggled from the menu, or held by the IME's
+ * band. The reserved height is the IME state the strip actually lays out from
+ * (it outlives the hide animation), so the More options row, the bar's
+ * keyboard control and the strip can never disagree about whether keys are up.
+ */
+export function mirrorKeysShown(input: {
+  readonly keysOpen: boolean;
+  readonly keyboardReservedHeight: number;
+}): boolean {
+  return input.keysOpen || input.keyboardReservedHeight > 0;
+}
+
+/**
  * The row's admission. It exists only while the Mac's control consent is active for a
  * whole-display share and this build has the native HID tap path: a window share is
  * single-window, so it has no key row (the same rule that keeps Touchpad off one). In-flight

@@ -1,9 +1,11 @@
 import { expect, test } from "vite-plus/test";
 
 import {
+  autoStartMode,
   chooseZoomSwitchMode,
   initialZoomSwitchState,
   readZoomSwitch,
+  rememberedZoomCommand,
   type ZoomSwitchReading,
   type ZoomSwitchState,
 } from "./mirrorZoomMode.ts";
@@ -122,4 +124,58 @@ test("between gestures the native base reading decides", () => {
 test("an unchanged viewport returns the same state", () => {
   const state = run([reading({ zoom: 2, isFit: false, isCover: true })]);
   expect(readZoomSwitch(state, reading({ zoom: 2, isFit: false, isCover: true }))).toBe(state);
+});
+
+test("a remembered mode commands only the base it is not in", () => {
+  // Nothing remembered: the native start stands.
+  expect(rememberedZoomCommand(undefined, reading(), false)).toBeNull();
+  // A remembered Fill is the live cover, even from a pinch's 1.4x reading.
+  expect(rememberedZoomCommand("fill", reading({ zoom: 1.4 }), false)).toBe("fill");
+  expect(rememberedZoomCommand("fill", reading({ isFit: false, isCover: true }), false)).toBeNull();
+  // A remembered Fit returns from an auto-started cover.
+  expect(rememberedZoomCommand("fit", reading({ isFit: false, isCover: true }), false)).toBe("fit");
+  expect(rememberedZoomCommand("fit", reading(), false)).toBeNull();
+  // A window share always fits: a remembered Fill never crops one.
+  expect(rememberedZoomCommand("fill", reading({ isFit: false, isCover: false }), true)).toBe(
+    "fit",
+  );
+  expect(rememberedZoomCommand("fill", reading(), true)).toBeNull();
+});
+
+test("a large cover crop starts at Fit, a sliver at Fill", () => {
+  // The 1.5× cover in the Duo hunt hides the Mac's sidebar and menu bar.
+  expect(autoStartMode({ coverZoom: 1.5 }, false)).toBe("fit");
+  // The iOS first-frame threshold: at or under 1.12 is a sliver.
+  expect(autoStartMode({ coverZoom: 1.12 }, false)).toBe("fill");
+  expect(autoStartMode({ coverZoom: 1.13 }, false)).toBe("fit");
+  // A shared window always fits, whatever its shape.
+  expect(autoStartMode({ coverZoom: 1.01 }, true)).toBe("fit");
+});
+
+test("the Galaxy fills its near-square inner screen past the sliver", () => {
+  // 752×800 pane, 1440×900 Mac picture: cover 1.70, a side-only crop. The
+  // Android view starts filled, so its re-choice must agree.
+  const inner = {
+    coverZoom: 1.7021,
+    pane: { width: 752, height: 800 },
+    picture: { width: 1440, height: 900 },
+  };
+  expect(autoStartMode(inner, false, true)).toBe("fill");
+  // iOS keeps its own sliver rule: no galaxy, no fill.
+  expect(autoStartMode(inner, false)).toBe("fit");
+  // The cover display would lose most of the Mac's width: it fits.
+  const cover = {
+    coverZoom: 2.8889,
+    pane: { width: 360, height: 650 },
+    picture: { width: 1440, height: 900 },
+  };
+  expect(autoStartMode(cover, false, true)).toBe("fit");
+  // A pane wider than the picture crops the menu bar and Dock: the
+  // conservative limit still holds.
+  const wide = {
+    coverZoom: 1.25,
+    pane: { width: 1600, height: 800 },
+    picture: { width: 1440, height: 900 },
+  };
+  expect(autoStartMode(wide, false, true)).toBe("fit");
 });

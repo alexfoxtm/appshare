@@ -5,6 +5,8 @@
  * until the person chooses again. The hold belongs to one share and drops on an empty viewport.
  */
 
+import { MIRROR_AUTO_FILL_MAX_COVER } from "../../../modules/appshare-mirror/src/geometry.ts";
+
 export type MirrorZoomMode = "fit" | "fill";
 
 /** The viewport fields the switch reads; a whole Viewport satisfies it. */
@@ -18,6 +20,9 @@ export type ZoomSwitchReading = {
   readonly gesture?: "idle" | "pinching";
   /** False with no drawn picture, e.g. between shares. */
   readonly pictureReady?: boolean;
+  /** The pane and the picture, when known: the Galaxy start rule shapes them. */
+  readonly pane?: { readonly width: number; readonly height: number };
+  readonly picture?: { readonly width: number; readonly height: number };
 };
 
 /** The switch's held choice: the base, and whether a pinch has run since it. */
@@ -52,4 +57,60 @@ export function chooseZoomSwitchMode(
   mode: MirrorZoomMode,
 ): ZoomSwitchState {
   return { ...state, mode, held: false };
+}
+
+/**
+ * The Galaxy's side-crop cover limit, the same rule as the Kotlin view's
+ * `AUTO_FILL_SIDE_COVER`: a pane taller than the picture crops only the Mac's
+ * sides when filled, so the near-square inner screen may fill past the
+ * sliver threshold instead of leaving black bands top and bottom.
+ */
+export const MIRROR_GALAXY_AUTO_FILL_SIDE_COVER = 2;
+
+/** Whether filling this pane would crop only the picture's sides. */
+function cropsSidesOnly(
+  pane: { readonly width: number; readonly height: number } | undefined,
+  picture: { readonly width: number; readonly height: number } | undefined,
+): boolean {
+  if (pane === undefined || picture === undefined) return false;
+  if (!(pane.width > 0 && pane.height > 0 && picture.width > 0 && picture.height > 0)) return false;
+  return pane.width * picture.height <= picture.width * pane.height;
+}
+
+/**
+ * The base the `startAt: "auto"` rule picks for this pane: a window share fits, a screen share
+ * fills while the cover crops little. A new display reads it again, because a Fill chosen on the
+ * outer display can crop far more on the inner one. `galaxy` is the Android view, whose own
+ * first-frame rule allows the side-only crop.
+ */
+export function autoStartMode(
+  viewport: Pick<ZoomSwitchReading, "coverZoom" | "pane" | "picture">,
+  windowShare: boolean,
+  galaxy = false,
+): MirrorZoomMode {
+  if (windowShare) return "fit";
+  if (
+    galaxy &&
+    cropsSidesOnly(viewport.pane, viewport.picture) &&
+    viewport.coverZoom <= MIRROR_GALAXY_AUTO_FILL_SIDE_COVER
+  ) {
+    return "fill";
+  }
+  return viewport.coverZoom <= MIRROR_AUTO_FILL_MAX_COVER ? "fill" : "fit";
+}
+
+/**
+ * The command that starts a share in this Mac's remembered mode, or null when there is nothing
+ * remembered or the settled viewport already holds it. The mode is applied by the native Fit or
+ * Fill command, so a restored Fill is the live cover of the current pane, never a stored scale.
+ * A window share always fits, so a remembered Fill never crops one.
+ */
+export function rememberedZoomCommand(
+  remembered: MirrorZoomMode | undefined,
+  viewport: ZoomSwitchReading,
+  windowShare: boolean,
+): MirrorZoomMode | null {
+  if (remembered === undefined) return null;
+  if (remembered === "fill" && !windowShare) return viewport.isCover ? null : "fill";
+  return viewport.isFit ? null : "fit";
 }

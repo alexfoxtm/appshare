@@ -5,8 +5,13 @@
 import { msg } from "gt-react-native";
 
 import { m } from "../../i18n/messages";
-import type { CloseReason, MirrorError } from "../../../modules/appshare-mirror/src/index.ts";
+import type {
+  CloseReason,
+  MirrorError,
+  Sources,
+} from "../../../modules/appshare-mirror/src/index.ts";
 import type { DisconnectName } from "./useMirrorDisconnectName";
+import type { MicrophoneNotice } from "./MicrophoneControl.ts";
 
 export function disconnectConfirmation(identity: DisconnectName | null, owner: string | undefined) {
   return {
@@ -32,6 +37,7 @@ const closeReasonCopy: Record<CloseReason, () => string> = {
   networkLost: () => m(msg("Lost the connection to the Mac.")),
   windowClosed,
   refused: () => m(msg("The mirror connection closed.")),
+  remoteAccessOff: () => m(msg("Remote Access is off on the Mac.")),
   timeout: () => m(msg("The Mac did not answer in time.")),
   macLocked: () => m(msg("Unlock your Mac to continue")),
   macSessionUnavailable: () => m(msg("Your Mac session is unavailable")),
@@ -159,14 +165,61 @@ export const mirrorStatusCopy = {
   startingConnected: () => m(msg("The Mac is connected but hasn’t sent a picture yet.")),
   startingNoPicture: () => m(msg("The Mac isn’t sending a picture.")),
   startingNoPictureGuidance: () => m(msg("Check that the Mac is awake and still sharing.")),
+  // A chosen window that sent no frame names itself. The Mac's own reason,
+  // when its waiting message arrives, replaces this line instead.
+  windowWaitingNoPicture: (app: string) =>
+    app.trim() === ""
+      ? m(msg("The window is not sending a picture yet"))
+      : m(msg`${{ app: app.trim() }} is not sending a picture yet`),
+  windowWaitingMinimized: () => m(msg("The window is minimized on the Mac.")),
+  windowWaitingOtherSpace: () => m(msg("The window is on another Space on the Mac.")),
+  windowWaitingAppHidden: (app: string) =>
+    app.trim() === ""
+      ? m(msg("The app is hidden on the Mac."))
+      : m(msg`${{ app: app.trim() }} is hidden on the Mac.`),
   slowLink: () => m(msg("Slow connection. The picture may lag.")),
   controlTaken: () => m(msg("Another device is using this Mac. Tap to take control.")),
+  // The settled chip is one short line; the full sentence stays the
+  // announcement and the banner.
+  controlTakenChip: () => m(msg("Another device has control")),
   controlStopped: () => m(msg("Control is off on your Mac. Choose Allow Control there.")),
+  controlStoppedChip: () => m(msg("Control is off")),
+  microphoneNeedsTrust: () => m(msg("The Mac needs microphone permission")),
+  microphoneDenied: () => m(msg("Microphone access was denied")),
+  microphoneStopped: () => m(msg("Phone microphone stopped")),
+  microphoneReplaced: () => m(msg("Another phone took the microphone")),
   pictureUnavailable: () => m(msg("This build can’t display the shared picture.")),
   foreignMac: () => m(msg("This route opened a different Mac.")),
   foreignMacGuidance: () => m(msg("Go back and open the right one.")),
   sharingEnded: () => m(msg("Sharing ended.")),
 } as const;
+
+const microphoneNoticeCopy: Record<NonNullable<MicrophoneNotice>, () => string> = {
+  needsTrust: mirrorStatusCopy.microphoneNeedsTrust,
+  denied: mirrorStatusCopy.microphoneDenied,
+  stopped: mirrorStatusCopy.microphoneStopped,
+  replaced: mirrorStatusCopy.microphoneReplaced,
+};
+
+/** One visible line for the Mac's microphone fallback notice. */
+export function describeMicrophoneNotice(notice: MicrophoneNotice): string | null {
+  return notice === null ? null : microphoneNoticeCopy[notice]();
+}
+
+/** One sentence for the Mac's shared-window wait, from its own reason. */
+export function windowWaitReason(
+  reason: NonNullable<Sources["window"]["wait"]>,
+  app: string,
+): string {
+  switch (reason) {
+    case "minimized":
+      return mirrorStatusCopy.windowWaitingMinimized();
+    case "otherSpace":
+      return mirrorStatusCopy.windowWaitingOtherSpace();
+    case "appHidden":
+      return mirrorStatusCopy.windowWaitingAppHidden(app);
+  }
+}
 
 const shareEndReasonCopy: Record<string, () => string> = {
   stopped: () => m(msg("Sharing stopped.")),

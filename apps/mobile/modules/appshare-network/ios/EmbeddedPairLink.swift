@@ -5,7 +5,7 @@ import Foundation
 // See this module's README for the notice. Only the QR link is kept: the node
 // selects a peer in the embedded network, the fingerprint authenticates the
 // Mac's TLS key before any proof crosses that route, and the secret is the
-// one-use QR key. The typed (PAKE) path is not in this round.
+// one-use QR key. The typed (PAKE) path for a nearby Mac is in LANPairing.
 //
 // Pure (Foundation only) so the offline proof calls this exact code.
 

@@ -1,19 +1,15 @@
 /**
  * Pure chrome geometry for the Mirror route (rail spec §3): reserved bands first, the picture
- * strictly inside what remains. Galaxy, iPad and the ordinary iPhone get the top bar plus
- * corner buttons; the iPhone Duo gets the right rail in every posture with every control in
- * it, and the picture takes the rest. The Neon horizontal grammar, from real insets.
+ * strictly inside what remains. Where UIKit stands its bars on an edge (the iPhone Duo), the
+ * system's own bar holds every control and the picture takes the rest; everywhere else the
+ * top bar plus corner buttons, the Neon horizontal grammar, from real insets.
  */
 
-import type { MirrorHinge, MirrorRect } from "./mirrorLayout.ts";
-import {
-  DUO_RAIL_BUTTON_SIZE,
-  DUO_RAIL_GAP,
-  DUO_RAIL_HIT_SLOP,
-  resolveDuoRailForOwner,
-  type DuoRailLayout,
-  type DuoRailRegion,
-} from "../../lib/duoRail.ts";
+import { resolvedKeyboardTop } from "./mirrorInsets.ts";
+import { bookControlsSide, type MirrorHinge, type MirrorRect } from "./mirrorLayout.ts";
+import { deriveSharedTopBand } from "../../lib/reserved-regions.ts";
+import { deriveWindowSizeClass } from "../../lib/window-size-class";
+import { duoStatusBottom, type DuoRailRegion } from "../../lib/duoRail.ts";
 
 /** The chrome classes the spec resolves from platform + hinge + form. */
 export type MirrorChromeDevice = "galaxy" | "ipad" | "iphone" | "duo";
@@ -39,8 +35,13 @@ export type MirrorRailMetrics = {
   readonly reservedRegions?: ReadonlyArray<DuoRailRegion>;
   /** This window is on a hinged device (the Duo's inner display or cover). */
   readonly hasHinge?: boolean;
-  /** UIKit's width class, carried with the report even when nothing reads it. */
+  /**
+   * UIKit's width class on iOS, carried with the report. The Galaxy has no
+   * such report: it lays out from the Android window size classes.
+   */
   readonly horizontalSizeClass?: "compact" | "regular";
+  /** UIKit's height class; absent from binaries that predate it. */
+  readonly verticalSizeClass?: "compact" | "regular";
   /** The system's vertical navigation bar edge, when it reports one. */
   readonly verticalBarEdge?: MirrorVerticalBarEdge;
 };
@@ -54,8 +55,6 @@ export type MirrorChromeInput = {
    * reserved frames. Absent until the first report; stale bounds are ignored.
    */
   readonly metrics?: MirrorRailMetrics | null;
-  /** Pinned footer target size when the rail draws a Keyboard item. */
-  readonly footerSize?: number;
   /** The runtime platform: Android is always the Galaxy chrome. */
   readonly platform: "ios" | "android";
   readonly hinge: MirrorHinge | null;
@@ -79,6 +78,11 @@ export type MirrorChromeInput = {
   /** Keys strip toggled on from the overflow menu while the IME is closed. */
   readonly keysOpen?: boolean;
   /**
+   * The chrome tucked away for full screen. Nothing is reserved: the picture
+   * takes the window, and the stage keeps only its reveal handle.
+   */
+  readonly tucked?: boolean;
+  /**
    * This iPad is drawn in a window (Slide Over, Split View, Stage Manager)
    * rather than full screen. The system keeps its window buttons at the
    * leading edge, so the session bar starts after them.
@@ -96,7 +100,7 @@ export type MirrorChrome = {
   readonly topBar: MirrorRect | null;
   /** Reserved strip for the bottom-corner round buttons (zero when collapsed). */
   readonly bottomBand: MirrorRect;
-  /** The round keyboard button: bottom-right, in the top bar when short, or the Duo rail's own bottom item (null: the rail owns it). */
+  /** The round keyboard button: bottom-right, in the top bar when short, or the vertical side bar's own bottom item (null: the rail owns it). */
   readonly keyboardButton: MirrorRect | null;
   /** True when the top bar owns the keyboard button (never beside a key strip). */
   readonly keyboardInTopBar: boolean;
@@ -112,21 +116,12 @@ export type MirrorChrome = {
   /** The single-row key accessory strip, or null when it is not drawn. */
   readonly keysStrip: MirrorRect | null;
   /**
-   * The Duo's edge rail: a flush, full-height panel on the right edge, or null
-   * elsewhere. It covers the right safe inset so no gap shows beside it.
+   * The column the system's vertical bar stands in, full height on its edge, or null
+   * where the controls are in the top strip.
    */
-  readonly duoRail: MirrorRect | null;
-  /**
-   * The rail's control viewport inside the panel: from the confirmed top
-   * (safe area, native bar limit or obstruction) to the confirmed bottom
-   * (safe floor, bar limit or IME). Null off the Duo.
-   */
-  readonly duoRailItems: MirrorRect | null;
-  /**
-   * The shared resolution the rail draws from: panel, axis, viewport,
-   * scroller, first and footer frames. Null off the Duo.
-   */
-  readonly duoRailLayout: DuoRailLayout | null;
+  readonly sideBar: MirrorRect | null;
+  /** The bar's item lane: its column between the safe top and the safe floor. */
+  readonly sideBarItems: MirrorRect | null;
   /** The mirror picture slot: the remainder after every reserved band. */
   readonly content: MirrorRect;
   /**
@@ -134,12 +129,53 @@ export type MirrorChrome = {
    * margins, so its row draws no extra horizontal inset. False full screen.
    */
   readonly topBarScoped: boolean;
+  /** The Galaxy's two-page plan while its fold is bent; null everywhere else. */
+  readonly fold: MirrorGalaxyFold | null;
 };
+
+/**
+ * A bent Galaxy fold splits the window into two pages, per Samsung's Flex guidance: the
+ * stream on one, the controls on the other, nothing on the crease. Flex (a horizontal fold)
+ * puts the stream on top; book (a vertical fold) gives the controls the side
+ * `bookControlsSide` picks.
+ */
+export type MirrorGalaxyFold =
+  | {
+      readonly posture: "flex";
+      /** The stream's page, inside the safe area and clear of the crease. */
+      readonly picturePage: MirrorRect;
+      /** The page below the crease: the control surface. */
+      readonly controlsPage: MirrorRect;
+      /**
+       * The glass Fill may reach: the stream's page out to the window edges,
+       * never across the crease.
+       */
+      readonly glass: MirrorRect;
+      /**
+       * The action row on the controls page's bottom edge, above the IME and
+       * the navigation bar: close, display, input, help, more and keyboard.
+       */
+      readonly actionRow: MirrorRect;
+      /**
+       * The touchpad surface filling what the action row and the key strip
+       * leave: pointer moves, clicks and drags over the Mac picture above.
+       */
+      readonly touchpad: MirrorRect;
+    }
+  | {
+      readonly posture: "book";
+      readonly picturePage: MirrorRect;
+      readonly controlsPage: MirrorRect;
+      readonly glass: MirrorRect;
+    };
 
 const HINGE_CLEARANCE = 8;
 const CHROME_GAP = 4;
 const GALAXY_TARGET = 48;
 const GALAXY_INSET = 12;
+const GALAXY_BAR_HEIGHT = 56;
+/** The least touchpad a Flex page draws above its action row. */
+const GALAXY_TOUCHPAD_MIN = 48;
 /** The system's window buttons at the leading edge of a windowed iPad. */
 export const WINDOW_BUTTONS_INSET = 64;
 /** The session bar's trailing margin inside a window. */
@@ -166,6 +202,57 @@ function clampNonNegative(value: number): number {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
 }
 
+/**
+ * The crease divides the picture. The system reports a reserved region only
+ * while it is active, so a reported fold is in the way even when iOS gives no
+ * angle (`bent: null`); `false` is the one report that says flat. A horizontal
+ * fold is also passed only while the stage splits it or the fold is bent.
+ */
+function creaseDivides(hinge: MirrorHinge | null): hinge is MirrorHinge {
+  return hinge !== null && hinge.bent !== false;
+}
+
+/**
+ * The page a rect keeps beside a vertical fold: the wider side, clear of the
+ * band. A rect that does not meet the band is already one page and unchanged.
+ */
+function pageBesideVerticalFold(rect: MirrorRect, hinge: MirrorHinge | null): MirrorRect {
+  if (hinge === null || hinge.orientation !== "vertical" || !creaseDivides(hinge)) return rect;
+  const creaseLeft = hinge.rect.x - HINGE_CLEARANCE;
+  const creaseRight = hinge.rect.x + hinge.rect.width + HINGE_CLEARANCE;
+  const left: MirrorRect = {
+    x: rect.x,
+    y: rect.y,
+    width: clampNonNegative(Math.min(rect.x + rect.width, creaseLeft) - rect.x),
+    height: rect.height,
+  };
+  const rightStart = Math.max(rect.x, creaseRight);
+  const right: MirrorRect = {
+    x: rightStart,
+    y: rect.y,
+    width: clampNonNegative(rect.x + rect.width - rightStart),
+    height: rect.height,
+  };
+  return right.width > left.width ? right : left;
+}
+
+/** Moves every rect of a chrome plan into window space from its page's origin. */
+function offsetMirrorChrome(chrome: MirrorChrome, dx: number, dy: number): MirrorChrome {
+  const shift = (rect: MirrorRect | null): MirrorRect | null =>
+    rect === null ? null : { ...rect, x: rect.x + dx, y: rect.y + dy };
+  return {
+    ...chrome,
+    topBar: shift(chrome.topBar),
+    bottomBand: shift(chrome.bottomBand) ?? chrome.bottomBand,
+    keyboardButton: shift(chrome.keyboardButton),
+    clipboardButton: shift(chrome.clipboardButton),
+    keysStrip: shift(chrome.keysStrip),
+    sideBar: shift(chrome.sideBar),
+    sideBarItems: shift(chrome.sideBarItems),
+    content: shift(chrome.content) ?? chrome.content,
+  };
+}
+
 /** The spec's device classes: Android is always the Galaxy chrome. */
 export function mirrorChromeDevice(input: {
   readonly platform: "ios" | "android";
@@ -178,47 +265,39 @@ export function mirrorChromeDevice(input: {
   return input.iphone === true ? "iphone" : "ipad";
 }
 
+/** No iPad window that fills its screen is this short on either side; every iPhone is. */
+const COMPACT_WINDOW_SHORT_SIDE = 600;
+
+/**
+ * A full-screen window that is compact in either axis takes the phone's top bar; one regular in
+ * both takes the tablet's. The size classes decide, never the idiom. A binary that predates the
+ * vertical class measures the window's short side instead.
+ */
+export function mirrorCompactWindow(input: {
+  readonly window: { readonly width: number; readonly height: number };
+  readonly metrics?: Pick<MirrorRailMetrics, "horizontalSizeClass" | "verticalSizeClass"> | null;
+}): boolean {
+  const metrics = input.metrics;
+  if (metrics?.horizontalSizeClass !== undefined && metrics.verticalSizeClass !== undefined) {
+    return metrics.horizontalSizeClass === "compact" || metrics.verticalSizeClass === "compact";
+  }
+  return Math.min(input.window.width, input.window.height) < COMPACT_WINDOW_SHORT_SIDE;
+}
+
 /** Where the system reports its vertical navigation bar, if anywhere. */
 export type MirrorVerticalBarEdge = "none" | "left" | "right";
 
-/**
- * The Duo hinge as the bar decision reads it: open (fully or partly), flat
- * (folded shut), or not known yet.
- */
-export type MirrorHingeOpening = "open" | "flat" | "unknown";
-
-/** Which grammar draws the session controls: the top strip or the side bar. */
+/** Which grammar draws the session controls: the top strip or the system's side bar. */
 export type MirrorBarPlacement = "topStrip" | "verticalBar";
 
 /**
- * Where the Mirror session controls go: the side bar only when the system
- * reports a vertical bar edge, the Duo hinge is open and the surface is
- * sideways; every other form keeps the horizontal top strip.
+ * Where the Mirror session controls go: the system's own bar wherever UIKit stands bars on an
+ * edge (the trait, never the device), and the horizontal top strip everywhere else.
  */
 export function mirrorBarPlacement(input: {
   readonly verticalBarEdge: MirrorVerticalBarEdge;
-  readonly hinge: MirrorHingeOpening;
-  readonly surface: { readonly width: number; readonly height: number };
 }): MirrorBarPlacement {
-  const sideways = input.surface.width > input.surface.height;
-  return input.verticalBarEdge !== "none" && input.hinge === "open" && sideways
-    ? "verticalBar"
-    : "topStrip";
-}
-
-/**
- * Folds the stage's hinge signals into open, flat or unknown: an active
- * division is open, a reported angle can only make it flat, and an inner
- * display with a side bar is open flat while the cover is flat.
- */
-export function mirrorHingeOpening(input: {
-  readonly hinge: MirrorHinge | null;
-  readonly hasHinge: boolean;
-  readonly verticalBarEdge?: MirrorVerticalBarEdge;
-}): MirrorHingeOpening {
-  if (input.hinge !== null) return input.hinge.bent === false ? "flat" : "open";
-  if (!input.hasHinge) return "unknown";
-  return (input.verticalBarEdge ?? "none") === "none" ? "flat" : "open";
+  return input.verticalBarEdge === "none" ? "topStrip" : "verticalBar";
 }
 
 /**
@@ -236,6 +315,22 @@ export function mirrorTopBarInsets(input: {
         trailing: input.safeArea.right + WINDOW_TRAILING_MARGIN,
       }
     : { leading: input.safeArea.left, trailing: input.safeArea.right };
+}
+
+/**
+ * Whether the app window is smaller than the screen under it in either
+ * orientation, within a dp of rounding: iPadOS Slide Over, Split View and
+ * Stage Manager. Only iPadOS asks; an iPhone or Android window lays out from
+ * its own window size, never the screen's.
+ */
+export function windowIsSmallerThanScreen(
+  window: { readonly width: number; readonly height: number },
+  screen: { readonly width: number; readonly height: number },
+): boolean {
+  return (
+    Math.min(window.width, window.height) < Math.min(screen.width, screen.height) - 1 ||
+    Math.max(window.width, window.height) < Math.max(screen.width, screen.height) - 1
+  );
 }
 
 export type MirrorTopBarFit = {
@@ -347,38 +442,51 @@ export function mirrorTopBarRow(options: {
 
 /**
  * The reserved bands and the picture slot: top bar, bottom reservation (IME
- * row, keys strip or corner band), tabletop hinge, then the rest. The Duo
- * reserves only the right rail and the key strip, so the picture fills
- * everything else across the crease.
+ * row, keys strip or corner band), the active fold, then the rest. On the Duo
+ * the system bar keeps its column and the picture keeps one page of the fold;
+ * a flat or absent fold leaves the whole window.
  */
 export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const { window: size, safeArea: safe, hinge } = input;
   const w = clampNonNegative(size.width);
   const h = clampNonNegative(size.height);
   const device = mirrorChromeDevice(input);
+  if (input.tucked === true) {
+    // Full screen: no band, rail or strip is reserved, so the picture is the
+    // whole window and the stage draws only its reveal handle over it.
+    return {
+      device,
+      vertical: false,
+      topBar: null,
+      bottomBand: { x: 0, y: h, width: 0, height: 0 },
+      keyboardButton: null,
+      keyboardInTopBar: false,
+      topBarHelp: false,
+      topBarInput: false,
+      clipboardButton: null,
+      keysStrip: null,
+      sideBar: null,
+      sideBarItems: null,
+      content: { x: 0, y: 0, width: w, height: h },
+      topBarScoped: false,
+      fold: null,
+    };
+  }
   const android = input.platform === "android";
+  const sizeClass = deriveWindowSizeClass({ width: w, height: h });
   const keyboard = clampNonNegative(input.keyboardReservedHeight);
-  const keyboardTop = h - Math.max(keyboard, safe.bottom);
-  // The Duo's controls live in the side bar only while the system has one, the
-  // hinge is open and the surface is sideways. Every other form keeps the
-  // horizontal strip, so the Duo reads exactly like the phone or tablet it is
-  // being held as.
-  const verticalBarEdge = input.metrics?.verticalBarEdge ?? "none";
-  const barPlacement = mirrorBarPlacement({
-    verticalBarEdge,
-    hinge: mirrorHingeOpening({
-      hinge,
-      hasHinge: input.duo === true || input.metrics?.hasHinge === true,
-      verticalBarEdge,
-    }),
-    surface: { width: w, height: h },
+  const keyboardTop = resolvedKeyboardTop({
+    windowHeight: h,
+    safeArea: safe,
+    keyboardHeight: keyboard,
   });
+  const verticalBarEdge = input.metrics?.verticalBarEdge ?? "none";
 
-  if (device === "duo" && barPlacement === "verticalBar") {
-    // One resolution for the panel, the control viewport, the content
-    // reservation and the anchor frames: the shared Duo rail geometry, fed
-    // with this stage's own metrics. A frame whose bounds are not this window
-    // is stale and is ignored.
+  if (!android && mirrorBarPlacement({ verticalBarEdge }) === "verticalBar") {
+    // The system's bar floats over the picture with its own glass: its column is
+    // never reserved, so the picture runs to the window edge under it. Every other
+    // edge keeps its own inset, one side at a time. A frame whose bounds are not
+    // this window is stale and is ignored.
     const stageMetrics =
       input.metrics !== null &&
       input.metrics !== undefined &&
@@ -386,108 +494,189 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       Math.abs(input.metrics.height - h) <= 0.5
         ? input.metrics
         : null;
-    // The same owner resolution as every other Duo screen: this presentation's
-    // bounds and safe area, with the native limits observed inside it.
-    const rail = resolveDuoRailForOwner({
-      metrics: stageMetrics,
-      insets: stageMetrics?.safeArea ?? safe,
-      owner: { width: w, height: h },
-      // The column follows the system's reported bar edge, left or right.
-      edge: verticalBarEdge === "left" ? "left" : "right",
-      ...(keyboard > 0 ? { keyboardTop: h - keyboard } : {}),
-      targetSize: DUO_RAIL_BUTTON_SIZE,
-      ...(input.footerSize !== undefined ? { footerSize: input.footerSize } : {}),
-      gap: DUO_RAIL_GAP,
-    });
-    // Everything beside the rail is the picture's: no top bar, no corner
-    // buttons and no half-screen fit around the crease. The panel draws its
-    // own hairline, so the picture runs right up to it.
-    const contentLeft = Math.max(rail.contentLeft, safe.left);
-    const contentRight = Math.min(rail.contentRight, w - safe.right);
-    // A horizontal crease is the laptop posture on the Duo too: the picture
-    // keeps to the upper pane, exactly like the horizontal grammar. The stage
-    // passes the hinge only while the split is on (or the crease is bent), so
-    // with the split off there is no cap and one picture spans the fold.
+    const stageSafe = stageMetrics?.safeArea ?? safe;
+    const top = clampNonNegative(stageSafe.top);
+    const bottom = clampNonNegative(stageSafe.bottom);
+    // The status pill shares the bar's band, so the rail starts under the pill's
+    // own reported frame instead of the bare safe inset it may reach past.
+    const railTop = Math.min(
+      h,
+      duoStatusBottom({
+        width: w,
+        height: h,
+        safeArea: stageSafe,
+        rightBarInsets: stageMetrics?.rightBarInsets,
+        reservedRegions: stageMetrics?.reservedRegions,
+        edge: verticalBarEdge === "left" ? "left" : "right",
+      }),
+    );
+    const left = Math.min(w, clampNonNegative(stageSafe.left));
+    const right = Math.max(left, w - clampNonNegative(stageSafe.right));
+    const bar: MirrorRect =
+      verticalBarEdge === "left"
+        ? { x: 0, y: 0, width: left, height: h }
+        : { x: right, y: 0, width: w - right, height: h };
+    // The picture's span: under the bar on its side, inset on the other.
+    let pictureLeft = verticalBarEdge === "left" ? 0 : left;
+    let pictureRight = verticalBarEdge === "right" ? w : right;
+    // A bent book fold divides the window: the picture keeps to the wider pane, clear of it.
+    // Flat open, or a crease with no reported bend, one picture spans it.
+    if (creaseDivides(hinge) && hinge.orientation === "vertical") {
+      const foldLeft = hinge.rect.x - HINGE_CLEARANCE;
+      const foldRight = hinge.rect.x + hinge.rect.width + HINGE_CLEARANCE;
+      if (foldRight > pictureLeft && foldLeft < pictureRight) {
+        if (pictureRight - foldRight >= foldLeft - pictureLeft) pictureLeft = foldRight;
+        else pictureRight = foldLeft;
+      }
+    }
+    // A horizontal crease is the laptop posture: the picture keeps to the upper pane. The
+    // stage passes that hinge only while the split is on or the crease is bent.
     const hingeTop =
       hinge !== null &&
       hinge.orientation === "horizontal" &&
       (hinge.bent === true || hinge.bent === null)
         ? hinge.rect.y - HINGE_CLEARANCE
         : null;
-    // The Duo gets the same single-row key strip; it reserves its height
-    // from the picture exactly like the horizontal grammar, and stops at the
-    // rail so the rail stays one clear column.
     const keyStripHeight = android ? 48 : 44;
     let keysStrip: MirrorRect | null = null;
-    let contentBottom = Math.min(
-      h - safe.bottom,
-      h - keyboard,
-      hingeTop ?? Number.POSITIVE_INFINITY,
-    );
-    // Keyboard stays on the rail only when the strip clears the safe top.
+    // The picture keeps the whole free height under the IME and the key row:
+    // both float over it like the rail, so only a laptop hinge shortens it.
+    // Fitting the picture into the keyboard-reduced slot is what squeezed a
+    // 16:9 stream to ~75% width with black side bands.
+    const pictureBottom = Math.min(h - bottom, hingeTop ?? Number.POSITIVE_INFINITY);
+    // The key row spans the keyboard's width. The rail floats over its end, so
+    // the row's content keeps a trailing pad the width of the rail instead of
+    // stopping short of it.
     if (keyboard > 0) {
-      const stripY = keyboardTop - keyStripHeight;
-      if (stripY >= safe.top) {
-        keysStrip = {
-          x: contentLeft,
-          y: stripY,
-          width: Math.max(0, contentRight - contentLeft),
-          height: keyStripHeight,
-        };
-        contentBottom = Math.min(contentBottom, stripY - CHROME_GAP);
+      const stripY = h - Math.max(keyboard, bottom) - keyStripHeight;
+      if (stripY >= top) {
+        keysStrip = { x: 0, y: stripY, width: w, height: keyStripHeight };
       }
     } else if (input.keysOpen === true) {
-      const stripY = h - Math.max(safe.bottom, 8) - keyStripHeight;
-      keysStrip = {
-        x: contentLeft,
-        y: stripY,
-        width: Math.max(0, contentRight - contentLeft),
-        height: keyStripHeight,
-      };
-      contentBottom = Math.min(contentBottom, stripY - CHROME_GAP);
+      const stripY = h - Math.max(bottom, 8) - keyStripHeight;
+      keysStrip = { x: 0, y: stripY, width: w, height: keyStripHeight };
     }
-    const contentTop = safe.top;
+    // One inset on both ends of the free axis (the deeper one) centres the
+    // stream, so a Fit picture keeps equal bands. Hung from the top inset it
+    // sits high whenever the floor inset is the deeper one (the Duo's home
+    // indicator against its status area).
+    const contentTop = Math.min(pictureBottom, Math.max(top, bottom));
     return {
       device,
       vertical: true,
       topBar: null,
-      bottomBand: { x: safe.left, y: h - safe.bottom, width: 0, height: 0 },
+      bottomBand: { x: left, y: h - bottom, width: 0, height: 0 },
       keyboardButton: null,
       keyboardInTopBar: false,
-      // The rail scrolls its column, so nothing folds there.
       topBarHelp: true,
       topBarInput: true,
       clipboardButton: null,
       keysStrip,
-      duoRail: rail.panel,
-      duoRailItems: rail.viewport,
-      duoRailLayout: rail,
+      sideBar: bar,
+      sideBarItems: {
+        x: bar.x,
+        y: railTop,
+        width: bar.width,
+        height: Math.max(0, h - railTop - bottom),
+      },
       content: {
-        x: contentLeft,
+        x: pictureLeft,
         y: contentTop,
-        width: Math.max(0, contentRight - contentLeft),
-        height: Math.max(0, contentBottom - contentTop),
+        width: Math.max(0, pictureRight - pictureLeft),
+        height: Math.max(0, pictureBottom - contentTop),
       },
       topBarScoped: false,
+      fold: null,
     };
   }
 
+  if (android && hinge !== null && hinge.bent === true) {
+    const fold = deriveGalaxyFoldChrome(input, hinge, w, h);
+    if (fold !== null) return fold;
+  }
+
+  // A vertical fold splits the window into two pages. Lay the whole grammar
+  // out in one of them (the wider side) instead of drawing the bar or the
+  // picture across the band, then move the plan back into window space. This
+  // is the same layout in every posture, only the page changes.
+  const foldPage = pageBesideVerticalFold({ x: 0, y: 0, width: w, height: h }, hinge);
+  if (foldPage.x > 0 || foldPage.width < w) {
+    const page = deriveMirrorChrome({
+      ...input,
+      // The fold's page is still the same Duo; only its width changed.
+      duo: device === "duo" || input.duo === true,
+      window: { width: foldPage.width, height: h },
+      safeArea: {
+        top: safe.top,
+        bottom: safe.bottom,
+        left: clampNonNegative(safe.left - foldPage.x),
+        right: clampNonNegative(safe.right - (w - foldPage.x - foldPage.width)),
+      },
+      hinge: null,
+    });
+    return offsetMirrorChrome(page, foldPage.x, 0);
+  }
+
   const iphone = device === "iphone";
-  const topBarHeight = android ? 56 : 52;
+  // The lower deck starts under a horizontal hinge; content stays above it.
+  const tabletop =
+    hinge !== null &&
+    hinge.orientation === "horizontal" &&
+    (hinge.bent === true || hinge.bent === null);
+  const hingeBottom = tabletop
+    ? (hinge as MirrorHinge).rect.y + (hinge as MirrorHinge).rect.height + HINGE_CLEARANCE
+    : 0;
+  const nominalBarHeight = android ? GALAXY_BAR_HEIGHT : 52;
+  // The Duo's controls take the free lower page of a clamshell fold: the
+  // picture owns the upper one, and the bar draws wholly under the crease
+  // instead of sharing the picture's page. With no lower page to hold it,
+  // the bar stays on top.
+  const controlsBelowFold =
+    tabletop && device === "duo" && h - safe.bottom - nominalBarHeight >= hingeBottom + CHROME_GAP;
+  // The Duo's status block covers one end of the top band: share that band,
+  // as Safari does, instead of drawing controls under system chrome. A frame
+  // from another host size (a fold page, a stale report) cannot place it. A
+  // bar on the lower page is not in that band, so it takes the plain insets.
+  const sharedBand = controlsBelowFold
+    ? null
+    : deriveSharedTopBand(
+        input.metrics !== null &&
+          input.metrics !== undefined &&
+          Math.abs(input.metrics.width - w) <= 0.5
+          ? input.metrics
+          : null,
+      );
+  const topBarHeight = sharedBand
+    ? Math.max(sharedBand.height, nominalBarHeight)
+    : nominalBarHeight;
   const round = android ? GALAXY_TARGET : 44;
   const edgeInset = android ? GALAXY_INSET : 16;
-  const cornerBand = h < 480 ? 0 : android ? 56 : 52;
+  // A compact-height window has no room for the resting corner band.
+  const cornerBand = sizeClass.height === "compact" ? 0 : android ? 56 : 52;
   const keyStripHeight = android ? 48 : 44;
   const available = w - safe.left - safe.right;
   // A windowed iPad keeps the system's window buttons clear on the leading
   // edge and a 12 pt trailing margin; full screen keeps the plain safe area.
   const windowedBar = device === "ipad" && input.windowed === true;
-  const bar = mirrorTopBarInsets({ windowed: windowedBar, safeArea: safe });
+  const bar = sharedBand
+    ? {
+        leading: Math.max(safe.left, sharedBand.left),
+        trailing: Math.max(safe.right, sharedBand.right),
+      }
+    : mirrorTopBarInsets({ windowed: windowedBar, safeArea: safe });
   const barWidth = Math.max(0, w - bar.leading - bar.trailing);
   // The iPhone bar sits 4 pt under the real safe top in both orientations:
   // landscape has no Dynamic Island to reserve for. The iPad keeps its 24 pt
   // pill reservation; Android's bar starts at the safe top.
-  const topBarY = iphone ? safe.top + 4 : android ? safe.top : Math.max(safe.top, 24) + 4;
+  const topBarY = sharedBand
+    ? 0
+    : controlsBelowFold
+      ? hingeBottom + CHROME_GAP
+      : iphone
+        ? safe.top + 4
+        : android
+          ? safe.top
+          : Math.max(safe.top, 24) + 4;
   const topBar: MirrorRect = {
     x: bar.leading,
     y: topBarY,
@@ -498,15 +687,9 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   // (48 dp Android, 44 pt iPad).
   const pictureFloor = keyboard > 0 && !iphone ? (android ? 48 : 44) : 0;
   const topFloor = topBar.y + topBar.height + CHROME_GAP;
-
-  // The lower deck starts under a horizontal hinge; content stays above it.
-  const tabletop =
-    hinge !== null &&
-    hinge.orientation === "horizontal" &&
-    (hinge.bent === true || hinge.bent === null);
-  const hingeBottom = tabletop
-    ? (hinge as MirrorHinge).rect.y + (hinge as MirrorHinge).rect.height + HINGE_CLEARANCE
-    : 0;
+  // Where the picture starts: under the strip, or at the safe top when the
+  // strip is on the other page of a clamshell fold.
+  const pictureTop = controlsBelowFold ? safe.top : topFloor;
 
   const restBandY = h - Math.max(safe.bottom, 8) - cornerBand;
   const bandY = Math.min(restBandY, Math.max(hingeBottom, restBandY));
@@ -522,6 +705,9 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   /** The keyboard button is drawn, and whether the top bar owns it. */
   let keyboardDrawn = true;
   let keyboardInTopBar = false;
+  // The Duo keeps the keyboard toggle in its bar: the accessory row beside the
+  // fold holds keys only, so no round button floats at its end.
+  const barKeepsKeyboard = device === "duo";
   if (keyboard > 0) {
     // The single-row accessory strip docks immediately above the IME; the
     // resting corner button moves into it (never duplicates). When the IME
@@ -529,7 +715,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     // one Keyboard button instead.
     const stripY = keyboardTop - keyStripHeight;
     const stripTop = stripY - CHROME_GAP;
-    if (stripY >= Math.max(topFloor, hingeBottom) && stripTop - topFloor >= pictureFloor) {
+    if (stripY >= Math.max(topFloor, hingeBottom) && stripTop - pictureTop >= pictureFloor) {
       keysStrip = {
         x: safe.left,
         y: stripY,
@@ -537,8 +723,10 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
         height: keyStripHeight,
       };
       bottomCeiling = stripY - CHROME_GAP;
-      // The strip's pinned hide button is the one Hide action.
-      keyboardDrawn = false;
+      // The strip's pinned hide button is the one Hide action, except on the
+      // Duo where the bar keeps the toggle and the strip stays keys-only.
+      if (barKeepsKeyboard) keyboardInTopBar = true;
+      else keyboardDrawn = false;
     } else {
       bottomCeiling = Math.max(topFloor, keyboardTop);
       keyboardInTopBar = true;
@@ -558,8 +746,10 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
           };
     keysStrip = keysBand;
     bottomCeiling = keysBand.y - CHROME_GAP;
-    // The strip's pinned close button owns the action.
-    keyboardDrawn = false;
+    // The strip's pinned close button owns the action, except on the Duo
+    // where the bar's toggle closes the row.
+    if (barKeepsKeyboard) keyboardInTopBar = true;
+    else keyboardDrawn = false;
   } else {
     bottomCeiling = cornerBand === 0 ? h - safe.bottom : bottomBand.y - CHROME_GAP;
     // Short landscape folds the button into the top bar's right group.
@@ -640,17 +830,177 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     topBarInput: inputMode,
     clipboardButton: null,
     keysStrip,
-    duoRail: null,
-    duoRailItems: null,
-    duoRailLayout: null,
+    sideBar: null,
+    sideBarItems: null,
     content: {
       x: safe.left,
-      y: topFloor,
+      y: pictureTop,
       width: Math.max(0, available),
-      height: Math.max(0, contentBottom - topFloor),
+      height: Math.max(0, contentBottom - pictureTop),
     },
     topBarScoped: windowedBar,
+    fold: null,
   };
+}
+
+/**
+ * The Galaxy's bent-fold chrome: the ordinary Galaxy grammar laid out inside the controls'
+ * page, and the stream alone on the other page. Flex docks the bar below the crease at the
+ * deck's own top pad, so the Display card's deck plan lines up under it. Null when the IME
+ * covers the Flex deck: the flat grammar then keeps the bar in view above the crease.
+ */
+function deriveGalaxyFoldChrome(
+  input: MirrorChromeInput,
+  hinge: MirrorHinge,
+  w: number,
+  h: number,
+): MirrorChrome | null {
+  const safe = input.safeArea;
+  const keyboard = clampNonNegative(input.keyboardReservedHeight);
+  const right = w - safe.right;
+  const floor = resolvedKeyboardTop({ windowHeight: h, safeArea: safe, keyboardHeight: keyboard });
+  if (hinge.orientation === "horizontal") {
+    const creaseTop = hinge.rect.y - HINGE_CLEARANCE;
+    const creaseBottom = hinge.rect.y + hinge.rect.height + HINGE_CLEARANCE;
+    const pageLeft = safe.left;
+    const pageWidth = clampNonNegative(right - safe.left);
+    // The action row keeps the controls page's bottom edge, on the floor the
+    // IME and the navigation bar leave. It never crosses the crease.
+    const rowY = floor - GALAXY_BAR_HEIGHT;
+    // A touchpad with no room above the row is no Flex page: the flat grammar
+    // keeps the bar in view instead.
+    if (rowY - CHROME_GAP - creaseBottom < GALAXY_TOUCHPAD_MIN) return null;
+    const actionRow: MirrorRect = {
+      x: pageLeft,
+      y: rowY,
+      width: pageWidth,
+      height: GALAXY_BAR_HEIGHT,
+    };
+    const keyStripHeight = 48;
+    const stripY = rowY - CHROME_GAP - keyStripHeight;
+    // The key row takes the touchpad's top only when a real touchpad stays
+    // under it; the action row keeps its own Keyboard button either way.
+    const keysStrip: MirrorRect | null =
+      (keyboard > 0 || input.keysOpen === true) &&
+      stripY - CHROME_GAP - creaseBottom >= GALAXY_TOUCHPAD_MIN
+        ? { x: pageLeft, y: stripY, width: pageWidth, height: keyStripHeight }
+        : null;
+    const touchpadTop = creaseBottom;
+    const touchpadBottom = (keysStrip === null ? rowY : keysStrip.y) - CHROME_GAP;
+    const touchpad: MirrorRect = {
+      x: pageLeft,
+      y: touchpadTop,
+      width: pageWidth,
+      height: clampNonNegative(touchpadBottom - touchpadTop),
+    };
+    const picturePage: MirrorRect = {
+      x: pageLeft,
+      y: safe.top,
+      width: pageWidth,
+      height: clampNonNegative(creaseTop - safe.top),
+    };
+    const controlsPage: MirrorRect = {
+      x: pageLeft,
+      y: creaseBottom,
+      width: pageWidth,
+      height: clampNonNegative(h - safe.bottom - creaseBottom),
+    };
+    // The action row is the whole bar, so its items follow the same fit rules
+    // as the flat one; Keyboard always has its slot there.
+    const help = pageWidth >= 360;
+    const inputMode = galaxyTopBarSlots(pageWidth) >= 5;
+    return {
+      device: "galaxy",
+      vertical: false,
+      topBar: actionRow,
+      bottomBand: actionRow,
+      keyboardButton: null,
+      keyboardInTopBar: true,
+      topBarHelp: help,
+      topBarInput: inputMode,
+      clipboardButton: null,
+      keysStrip,
+      sideBar: null,
+      sideBarItems: null,
+      content: picturePage,
+      topBarScoped: false,
+      fold: {
+        posture: "flex",
+        picturePage,
+        controlsPage,
+        glass: { x: 0, y: 0, width: w, height: clampNonNegative(creaseTop) },
+        actionRow,
+        touchpad,
+      },
+    };
+  }
+  const creaseLeft = hinge.rect.x - HINGE_CLEARANCE;
+  const creaseRight = hinge.rect.x + hinge.rect.width + HINGE_CLEARANCE;
+  const controlsLeft = bookControlsSide(hinge, w) === "left";
+  // The controls page is laid out as its own window: its far edge is the crease.
+  const controls = deriveMirrorChrome({
+    ...input,
+    hinge: null,
+    safeArea: controlsLeft
+      ? { ...safe, right: Math.max(safe.right, w - creaseLeft) }
+      : { ...safe, left: Math.max(safe.left, creaseRight) },
+  });
+  const pageLeft = controlsLeft ? Math.max(safe.left, creaseRight) : safe.left;
+  const pageRight = controlsLeft ? right : Math.min(right, creaseLeft);
+  const picturePage: MirrorRect = {
+    x: pageLeft,
+    y: safe.top,
+    width: clampNonNegative(pageRight - pageLeft),
+    height: clampNonNegative(floor - safe.top),
+  };
+  const controlsPage: MirrorRect = controlsLeft
+    ? {
+        x: safe.left,
+        y: safe.top,
+        width: clampNonNegative(creaseLeft - safe.left),
+        height: clampNonNegative(h - safe.bottom - safe.top),
+      }
+    : {
+        x: creaseRight,
+        y: safe.top,
+        width: clampNonNegative(right - creaseRight),
+        height: clampNonNegative(h - safe.bottom - safe.top),
+      };
+  const glassLeft = controlsLeft ? creaseRight : 0;
+  const glassRight = controlsLeft ? w : creaseLeft;
+  return {
+    ...controls,
+    content: picturePage,
+    fold: {
+      posture: "book",
+      picturePage,
+      controlsPage,
+      glass: { x: glassLeft, y: 0, width: clampNonNegative(glassRight - glassLeft), height: h },
+    },
+  };
+}
+
+/** One decimal, so a logged rect reads as the layout's own numbers. */
+function roundTenth(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function formatRect(rect: MirrorRect): string {
+  return `{x:${roundTenth(rect.x)} y:${roundTenth(rect.y)} w:${roundTenth(rect.width)} h:${roundTenth(rect.height)}}`;
+}
+
+/**
+ * The dev log line for a fold pass: the crease the system reports, the bar the
+ * chrome draws and whether they meet. Logcat then carries what the screenshot
+ * shows; the bar must miss the hinge in every posture, book included.
+ */
+export function foldBarAuditLine(hinge: MirrorHinge, bar: MirrorRect): string {
+  const meets =
+    hinge.rect.x < bar.x + bar.width &&
+    bar.x < hinge.rect.x + hinge.rect.width &&
+    hinge.rect.y < bar.y + bar.height &&
+    bar.y < hinge.rect.y + hinge.rect.height;
+  return `[mirror] fold=${hinge.orientation} hinge=${formatRect(hinge.rect)} bar=${formatRect(bar)} intersect=${meets}`;
 }
 
 /** Air between the chooser's header and the chrome floating above it. */
@@ -673,11 +1023,11 @@ export function deriveChooserPage(input: {
   readonly slot: MirrorRect;
   readonly hinge: MirrorHinge | null;
   readonly keyboardHeight?: number;
-  /** The Duo rail, so a book page on its side never wins on width alone. */
+  /** The vertical side bar, so a book page on its side never wins on width alone. */
   readonly rail?: MirrorRect | null;
 }): MirrorRect {
   const { slot, hinge } = input;
-  if (hinge === null || hinge.bent === false) return slot;
+  if (!creaseDivides(hinge)) return slot;
   const slotRight = slot.x + slot.width;
   const slotBottom = slot.y + slot.height;
   const creaseLeft = hinge.rect.x - HINGE_CLEARANCE;
@@ -749,7 +1099,7 @@ export function deriveChooserSlot(input: {
   readonly rail?: MirrorRect | null;
 }): MirrorRect {
   const { slot, hinge } = input;
-  if (hinge === null || hinge.bent === false || hinge.orientation !== "horizontal") return slot;
+  if (!creaseDivides(hinge) || hinge.orientation !== "horizontal") return slot;
   const creaseBottom = hinge.rect.y + hinge.rect.height + HINGE_CLEARANCE;
   if (slot.y + slot.height >= creaseBottom) return slot;
   const keyboardTop =
@@ -807,6 +1157,13 @@ export function deriveChooserPadding(input: {
     rail,
   });
   const slotBottom = slot.y + slot.height;
+  const pageBottom = page.y + page.height;
+  // The search field's keyboard belongs to the chooser, not the Mac: its rows
+  // scroll above the IME even when the slot reaches behind it.
+  const keyboardTop =
+    (input.keyboardHeight ?? 0) > 0
+      ? Math.max(0, input.window.height - (input.keyboardHeight ?? 0))
+      : input.window.height;
   return {
     top: Math.max(
       CHOOSER_HEADER_GAP,
@@ -815,7 +1172,7 @@ export function deriveChooserPadding(input: {
       topBar === null ? 0 : topBar.y + topBar.height + CHOOSER_HEADER_GAP - slot.y,
     ),
     right: Math.max(baseRight, railOverlap, slotRight - (page.x + page.width)),
-    bottom: Math.max(input.bottom, slotBottom - (page.y + page.height)),
+    bottom: Math.max(input.bottom, slotBottom - pageBottom, pageBottom - keyboardTop),
     left: Math.max(baseLeft, page.x - slot.x),
   };
 }
@@ -869,80 +1226,30 @@ export function matchRequestSize(
   return { width: rect.width, height: rect.height };
 }
 
-/** Where each Duo rail control sits, for anchoring its menu or card. */
-export type MirrorDuoRailSlots = {
-  readonly display: MirrorRect;
-  readonly inputMode: MirrorRect | null;
-  readonly help: MirrorRect | null;
-  readonly overflow: MirrorRect;
-  readonly keyboard: MirrorRect | null;
+/** The room the key row keeps clear on each side, in the strip's own points. */
+export type MirrorKeyRowClearance = {
+  readonly left: number;
+  readonly right: number;
 };
 
 /**
- * The horizontal center the resolver confirmed for the rail's targets. It is
- * the band axis only while the native right bar allows the whole hit lane;
- * when the bar excludes part of the band, `first` is clamped left of it.
+ * The key row's content clearance around the floating rail. The rail's side is
+ * the one it actually draws on - the trailing edge in flat posture, the leading
+ * edge in book - so the first (or last) key can always be scrolled out from
+ * under it. The row itself stays as wide as the keyboard.
  */
-export function duoRailTargetCenter(layout: Pick<DuoRailLayout, "first">): number {
-  return layout.first.x + layout.first.width / 2;
-}
-
-/**
- * The Duo rail's control rects as drawn: Display, Direct Touch, Help, More
- * under Disconnect, Keyboard pinned at the foot. Anchors come from the shared
- * resolution's confirmed frames (`first`, `footer`) and scroller, move with
- * the column's `scroll`, and stay inside its scroller.
- */
-export function duoRailSlots(
-  layout: Pick<DuoRailLayout, "first" | "footer" | "scroller">,
-  options: {
-    readonly inputMode: boolean;
-    readonly help: boolean;
-    readonly keyboard: boolean;
-    readonly microphone?: boolean;
-  },
-  scroll = 0,
-): MirrorDuoRailSlots {
-  const step = DUO_RAIL_BUTTON_SIZE + DUO_RAIL_GAP;
-  // Across the overlaid 1 pt divider: one gap on each side, no extra height.
-  const groupStep = step + DUO_RAIL_GAP;
-  const offset = Math.max(0, Number.isFinite(scroll) ? scroll : 0);
-  const top = layout.scroller.y + DUO_RAIL_HIT_SLOP;
-  const bottom = Math.max(
-    top,
-    layout.scroller.y + layout.scroller.height - DUO_RAIL_HIT_SLOP - DUO_RAIL_BUTTON_SIZE,
-  );
-  const slot = (y: number): MirrorRect => ({
-    x: duoRailTargetCenter(layout) - DUO_RAIL_BUTTON_SIZE / 2,
-    y: Math.max(top, Math.min(y - offset, bottom)),
-    width: DUO_RAIL_BUTTON_SIZE,
-    height: DUO_RAIL_BUTTON_SIZE,
-  });
-  // Disconnect is `first`; Display follows the divider, then 48 pt steps.
-  let y = layout.first.y + groupStep;
-  const display = slot(y);
-  y += step;
-  // The microphone sits right after Display and owns no anchored surface.
-  if (options.microphone === true) y += step;
-  const inputMode = options.inputMode ? slot(y) : null;
-  if (inputMode !== null) y += step;
-  const help = options.help ? slot(y) : null;
-  if (help !== null) y += step;
-  const overflow = slot(y);
-  const keyboard = options.keyboard ? layout.footer : null;
-  return { display, inputMode, help, overflow, keyboard };
-}
-
-/** The column height the Duo rail needs to show every item without scrolling. */
-export function duoRailStackHeight(options: {
-  readonly inputMode: boolean;
-  readonly help: boolean;
-  readonly keyboard: boolean;
-  readonly microphone?: boolean;
-}): number {
-  // One button per item; the divider overlays a gap and consumes no height.
-  const buttons =
-    3 + (options.microphone ? 1 : 0) + (options.inputMode ? 1 : 0) + (options.help ? 1 : 0);
-  const top = buttons * DUO_RAIL_BUTTON_SIZE + buttons * DUO_RAIL_GAP;
-  return options.keyboard ? top + DUO_RAIL_GAP + DUO_RAIL_GAP + DUO_RAIL_BUTTON_SIZE : top;
+export function mirrorKeyRowClearance(input: {
+  readonly strip: MirrorRect | null;
+  readonly rail: MirrorRect | null;
+}): MirrorKeyRowClearance {
+  const strip = input.strip;
+  const rail = input.rail;
+  if (strip === null || rail === null || strip.width <= 0 || rail.width <= 0) {
+    return { left: 0, right: 0 };
+  }
+  const stripCenter = strip.x + strip.width / 2;
+  const railCenter = rail.x + rail.width / 2;
+  return railCenter < stripCenter
+    ? { left: Math.max(0, rail.x + rail.width - strip.x), right: 0 }
+    : { left: 0, right: Math.max(0, strip.x + strip.width - rail.x) };
 }

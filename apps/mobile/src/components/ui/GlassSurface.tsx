@@ -33,6 +33,8 @@ interface GlassSurfaceProps extends ViewProps {
   readonly opaque?: boolean;
   readonly fallbackColor?: ColorValue;
   readonly fallbackClassName?: string;
+  /** The system's own press/highlight response for a control on the glass. */
+  readonly interactive?: boolean;
 }
 
 export function GlassSurface({
@@ -41,6 +43,7 @@ export function GlassSurface({
   glassEffectStyle = "regular",
   chrome = "default",
   opaque = false,
+  interactive = false,
   tintColor,
   tintColorClassName,
   fallbackColor,
@@ -75,6 +78,7 @@ export function GlassSurface({
           className,
         )}
         glassEffectStyle={glassEffectStyle}
+        isInteractive={interactive}
         tintColor={tintColor == null ? undefined : String(tintColor)}
         tintColorClassName={
           tintColorClassName ?? (tintColor === undefined ? "accent-glass-tint" : undefined)

@@ -852,8 +852,8 @@ struct MirrorRouteOwnerProbe {
   private static func hostGoodbyePath() async throws {
     let cases: [(String, String)] = [
       ("pairingRequired", "pairingRequired"), ("quit", "macQuit"), ("busy", "busy"),
-      ("update", "updateRequired"), ("removed", "removed"), ("remoteOff", "refused"),
-      ("internetOff", "refused"), ("future", "networkLost"),
+      ("update", "updateRequired"), ("removed", "removed"), ("remoteOff", "remoteAccessOff"),
+      ("internetOff", "remoteAccessOff"), ("future", "networkLost"),
     ]
     for (reason, expected) in cases {
       let session = MirrorSession()

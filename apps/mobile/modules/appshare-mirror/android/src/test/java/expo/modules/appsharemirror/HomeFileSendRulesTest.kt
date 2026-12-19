@@ -786,8 +786,10 @@ class HomeFileSendRulesTest {
     fun add(bytes: ByteArray): String = addSource(MemorySource("file-${bytes.size}.bin", bytes))
 
     fun addSource(source: HomeFileSource): String {
-      assertTrue(session.add(source))
-      return session.event().items.last().id
+      val id = session.add(source) ?: error("not added")
+      // The add publishes one snapshot, as reading it always has.
+      assertEquals(id, session.event().items.last().id)
+      return id
     }
 
     override fun close() {

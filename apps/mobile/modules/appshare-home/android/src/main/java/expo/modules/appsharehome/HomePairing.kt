@@ -15,10 +15,13 @@ import sill.protocol.B64u
 import sill.protocol.Crypto
 import sill.protocol.Json
 import sill.protocol.LanCompareCode
+import sill.protocol.MacId
+import sill.protocol.PairingPAKE
 import sill.protocol.PairingProof
 
 internal fun checkedResult(
-  bytes: ByteArray, link: HomePairLink, device: ByteArray, expected: ByteArray, matches: (ByteArray) -> Boolean,
+  bytes: ByteArray, id: String, pin: ByteArray, device: ByteArray, expected: ByteArray,
+  matches: (ByteArray) -> Boolean,
 ): HomeRecord {
   require(bytes.size in 1..4096)
   val body = bytes.decodeToString(throwOnInvalidSequence = true)
@@ -39,14 +42,14 @@ internal fun checkedResult(
     else -> "declined"
   })
   require(fields.keys.all { it in setOf("ok", "compared", "macID", "proof", "name", "recognitionKey") })
-  require(fields["ok"] == true && fields["compared"] == true && fields["macID"] == link.id)
+  require(fields["ok"] == true && fields["compared"] == true && fields["macID"] == id)
   val proof = canonicalBytes(fields["proof"] as String, 32)
   try { require(Crypto.equal(proof, expected)) } finally { proof.fill(0) }
   val recognition = fields["recognitionKey"] as String
   require(matches(canonicalBytes(recognition, 32)))
   val label = if ("name" in fields) fields["name"] as String else ""
   require(label.encodeToByteArray(throwOnInvalidSequence = true).size <= 4096)
-  return HomeRecord(link.id, B64u.encode(link.pin), homeName(label), recognition, B64u.encode(device))
+  return HomeRecord(id, B64u.encode(pin), homeName(label), recognition, B64u.encode(device))
 }
 
 internal fun homeName(label: String) =
@@ -105,7 +108,7 @@ internal class HomePairing(
             val bytes = stream.receive()
             val started = answering.get()
             try {
-              val result = checkedResult(bytes, link, device, expected, service::matches)
+              val result = checkedResult(bytes, link.id, link.pin, device, expected, service::matches)
               if (!started) throw HomeFailure("unconfirmed")
               result
             } finally { bytes.fill(0) }
@@ -142,6 +145,94 @@ internal class HomePairing(
       } finally {
         expected.fill(0)
         link.secret.fill(0)
+        channel.getAndSet(null)?.close()
+      }
+    }
+
+  /**
+   * The typed 6 digits. The Mac's key is learned from TLS (no pin yet) and
+   * bound by the PAKE; the six-digit comparison and Trust on the Mac still
+   * decide, exactly as for a scan.
+   */
+  suspend fun redeemCode(code: String, compare: (String) -> Unit, waiting: () -> Unit) =
+    withContext(Dispatchers.IO) {
+      var expected = ByteArray(0)
+      try {
+        val identity = store.identityForPairing(::current)
+        val device = identity.fingerprint
+        check(current())
+        val stream = service.channel(null, identity, deadline, ::current)
+        channel.set(stream)
+        check(current())
+        stream.open()
+        val macPin = stream.macFingerprint() ?: throw HomeFailure("unavailable")
+        val macID = MacId.make(macPin)
+        val admission = store.prepare(macID, macPin, null, ::current)
+        check(current())
+        val start = PairingPAKE.deviceStart(code, device, macPin) ?: throw HomeFailure("wrong-code")
+        val request = Json.bytes(mapOf("v" to 1, "method" to "code", "proof" to "",
+          "name" to "Device", "compare" to true, "pake" to B64u.encode(start.message)))
+        try { stream.send(request) } finally { request.fill(0) }
+        val firstBytes = stream.receive()
+        val first = try {
+          Json.parse(firstBytes.decodeToString(throwOnInvalidSequence = true)) as Map<*, *>
+        } finally { firstBytes.fill(0) }
+        if (first["ok"] == true) throw HomeFailure("unconfirmed")
+        val reason = first["reason"] as? String
+        if (reason != "pake") throw HomeFailure(when (reason) {
+          "code" -> "wrong-code"
+          "closed", "expired" -> "expired"
+          "busy" -> "busy"
+          "locked" -> "locked"
+          else -> "declined"
+        })
+        val macMessage = canonicalBytes(first["pake"] as String, 32)
+        val fin = (try { PairingPAKE.deviceFinish(start, macMessage) } finally { macMessage.fill(0) })
+          ?: throw HomeFailure("wrong-code")
+        expected = fin.macProof
+        val record = coroutineScope {
+          val incoming = async(Dispatchers.IO) {
+            val bytes = stream.receive()
+            val started = answering.get()
+            try {
+              val result = checkedResult(bytes, macID, macPin, device, expected, service::matches)
+              if (!started) throw HomeFailure("unconfirmed")
+              result
+            } finally { bytes.fill(0) }
+          }
+          try {
+            withContext(Dispatchers.Main) {
+              check(current() && !incoming.isCompleted)
+              compare(fin.compareCode)
+            }
+            val accepted = select<Boolean> {
+              incoming.onAwait { throw HomeFailure("unconfirmed") }
+              vote.onAwait { it }
+            }
+            if (!accepted) throw HomeFailure("declined")
+            withContext(Dispatchers.Main) { check(current()); waiting() }
+            stream.checkCurrent()
+            check(current() && !incoming.isCompleted)
+            answering.set(true)
+            val answer = Json.bytes(mapOf("v" to 1, "accepted" to true,
+              "proof" to B64u.encode(fin.deviceProof)))
+            try { stream.send(answer) } finally { answer.fill(0) }
+            incoming.await()
+          } finally {
+            if (!incoming.isCompleted) stream.close()
+          }
+        }
+        stream.checkCurrent()
+        store.save(admission, record) {
+          stream.checkCurrent()
+          synchronized(gate) {
+            current() && service.matches(canonicalBytes(record.recognition, 32))
+          }
+        }
+        check(current())
+        macID
+      } finally {
+        expected.fill(0)
         channel.getAndSet(null)?.close()
       }
     }

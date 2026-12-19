@@ -201,6 +201,13 @@ internal class HomePairingStore(private val phone: HomeDevice) : WifiHomeOwners 
     admissionRefusal(read(), macID, B64u.encode(pin), node, device)?.let { throw HomeFailure(it) }
   }
 
+  /** The typed code's first step: this phone's key, before the Mac's pin is known. */
+  @Synchronized fun identityForPairing(current: () -> Boolean): DeviceIdentity {
+    val identity = checked()
+    return identity ?: phone.identity(createIfAbsent = true, allowed = current)
+      ?: throw HomeFailure("route-lost")
+  }
+
   @Synchronized fun prepare(macID: String, pin: ByteArray, node: String?, current: () -> Boolean): Admission {
     val identity = checked()
     val device = identity?.fingerprint?.let(B64u::encode)

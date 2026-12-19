@@ -4,6 +4,9 @@
  * sides build against these types; change one only with the design page.
  */
 
+/** The most picks one run holds; iOS `HomeFilesLimits.maxFiles` and Android `HomeFileWire.MAX_FILES` enforce the same cap. */
+export const SEND_FILES_MAX_FILES = 50;
+
 export type SendItemState = "preparing" | "ready" | "sending" | "sent" | "failed" | "unconfirmed";
 
 export type SendItemReason = "unreadable" | "changed" | "too-large" | "refused" | "no-answer";
@@ -66,6 +69,13 @@ export interface SendFilesNativeModule {
     owner: number,
     source: "photos" | "files",
   ): Promise<{ added: number; refused: number }>;
+  /**
+   * Android only: take the files of one drop into this run and answer the new
+   * rows' ids, oldest first. Empty when the drop is gone or the run is not open.
+   */
+  adoptHomeFileDrop?(owner: number, token: string): Promise<string[]>;
+  /** Android only: close a drop nobody adopted. */
+  discardHomeFileDrop?(token: string): void;
   removeHomeFile(owner: number, id: string): void;
   sendHomeFiles(owner: number, ids: string[]): void;
   stopHomeFiles(owner: number): void;

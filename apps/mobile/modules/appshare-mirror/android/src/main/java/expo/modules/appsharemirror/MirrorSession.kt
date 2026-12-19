@@ -545,6 +545,15 @@ class MirrorSession internal constructor(
    */
   var onControlInputMode: ((String) -> Unit)? = null
   /**
+   * The Mac's current cursor image (kind 14), or null before one arrives and
+   * after a close. The view draws it under a hardware pointer; the host sends
+   * one only when the shape changes.
+   */
+  var cursorShape: MirrorCursorShape? = null
+    private set
+  /** One call per change of [cursorShape]; the view rebuilds its pointer icon. */
+  var onCursorShape: ((MirrorCursorShape?) -> Unit)? = null
+  /**
    * Direct Touch unless a Touchpad was selected while an armed full-display
    * grant allowed it. Authority loss resets it, so a stale selection never
    * outlives its grant.
@@ -671,8 +680,9 @@ class MirrorSession internal constructor(
     }
 
   internal suspend fun connectRoute(
-    macId: String, attempt: String, admitted: MirrorModuleLifetime.Foreground,
-  ): Map<String, String> = connect(macId, macId, admitted, attempt)
+    macId: String, attempt: String, admitted: MirrorModuleLifetime.Foreground, macName: String? = null,
+  ): Map<String, String> =
+    connect(macId, macName?.trim()?.takeIf { it.isNotEmpty() } ?: macId, admitted, attempt)
 
   private suspend fun connect(
     macId: String, macName: String, admitted: MirrorModuleLifetime.Foreground?, routeAttempt: String?,
@@ -1049,6 +1059,10 @@ class MirrorSession internal constructor(
       it.deferred.complete(null)
     }
     hostSettings = null
+    if (cursorShape != null) {
+      cursorShape = null
+      onCursorShape?.invoke(null)
+    }
     qualityPins.clear()
     clearReadyLocked()
     publishPictureLocked()
@@ -1293,7 +1307,26 @@ class MirrorSession internal constructor(
     }
   }
 
+  /**
+   * Kind 14: the Mac's cursor image. The blob is bounded and its PNG header
+   * checked before any bitmap; a malformed or oversized one keeps the last
+   * shape and writes one line.
+   */
+  private fun receiveCursorShape(inbound: MirrorInbound) {
+    val shape = MirrorCursorShape.parse(inbound.payload)
+    if (shape == null) {
+      Log.i("AppShareMirror", "cursorShape kept: ${inbound.payload.size} byte blob")
+      return
+    }
+    cursorShape = shape
+    onCursorShape?.invoke(shape)
+  }
+
   private suspend fun receive(inbound: MirrorInbound, home: Boolean) {
+    if (inbound.kind == MirrorWireKind.CURSOR_SHAPE) {
+      receiveCursorShape(inbound)
+      return
+    }
     if (home && (inbound.kind == MirrorWireKind.AUDIO || inbound.kind == MirrorWireKind.HOST_SETTINGS)) {
       shareMutex.withLock {
         val audio = audioSession?.takeIf { inbound.owner == connectEpoch && audioCurrentLocked(it) }
@@ -3368,6 +3401,30 @@ class MirrorSession internal constructor(
       sendControlKeyTaps(listOf(usage), lease, repeating ?: { true }, modifiers, sent)
     }
     if (sent?.await() == false) throw error("notOffered")
+  }
+
+  /**
+   * Send one committed string (a clipboard paste) for this exact owner, focus
+   * and revision. The guards are the key row's, and the text is paced by
+   * [MirrorTextPacer] like the keyboard's committed text, so a long paste can
+   * never take the whole control queue. This never asks the Mac for control.
+   */
+  internal suspend fun sendControlTextRoute(
+    owner: String, focus: MirrorModuleLifetime.RouteFocus, text: String, revision: String,
+  ) {
+    val events = MirrorCommittedText.events(text)
+    if (events.isEmpty()) return
+    val lease = shareMutex.withLock {
+      requireRouteShareLocked(RouteShare(owner, focus))
+      requireSelectedHomeLocked()
+      requireControlRevisionLocked(revision)
+      requireControlFocusLocked(focus)
+      val lease = publishedLease ?: throw error("notOffered")
+      if (!leaseCurrentLocked(lease)) throw error("notOffered")
+      if (controlKeyLease?.invoke() !== lease) throw error("notOffered")
+      lease
+    }
+    sendCommittedText(events, lease)
   }
 
   /**

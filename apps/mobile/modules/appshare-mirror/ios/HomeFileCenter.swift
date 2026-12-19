@@ -140,6 +140,24 @@ final class HomeFileCenter {
     entries[String(owner)]?.session.stop()
   }
 
+  /// A fresh owner for files that arrived outside the send screen (a Mirror
+  /// drop): the drop happens before the screen exists, so JavaScript cannot
+  /// mint it. Counted from 1 while JavaScript starts near the clock's seconds,
+  /// so a running app never hands out the same number twice.
+  private static var nextOwner = 0
+  func mintOwner() -> Int {
+    Self.nextOwner += 1
+    return Self.nextOwner
+  }
+
+  /// Files from outside the picker, kept under their owner until the send
+  /// screen opens them; close discards them.
+  func stage(owner: Int, picks: HomeFilePickStore) {
+    let token = String(owner)
+    parked.removeValue(forKey: token)?.close()
+    parked[token] = picks
+  }
+
   func close(owner: Int) {
     let token = String(owner)
     picker.cancel(owner: token)

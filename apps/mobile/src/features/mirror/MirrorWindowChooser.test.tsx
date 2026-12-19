@@ -18,6 +18,12 @@ import type {
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { MirrorStage } from "./MirrorStage";
 
+// The native menu is a view the platform draws; its JS module is not a web
+// dependency, so tests stand in a passthrough that keeps its trigger.
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: ({ children }: { children?: ReactNode }) => <>{children}</>,
+}));
+
 const harness = vi.hoisted(() => ({
   width: 390,
   height: 844,
@@ -101,6 +107,7 @@ function session(overrides: Record<string, unknown> = {}) {
       setKeyboard: async () => null,
       inputMode: null,
       keys: null,
+      pasteText: null,
     },
     disconnecting: false,
     displaced: false,
@@ -153,16 +160,16 @@ vi.mock("expo-keep-awake", () => ({
   activateKeepAwakeAsync: async () => {},
   deactivateKeepAwake: async () => {},
 }));
-vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
-vi.mock("./MirrorOverflowMenu", () => ({ MirrorOverflowMenu: () => null }));
+vi.mock("./MirrorOverflowMenu", () => ({
+  useMirrorMenuActions: () => [],
+  MirrorMenu: (props: { children?: ReactNode }) => <>{props.children}</>,
+}));
 vi.mock("./MirrorDisplayPopover", () => ({ MirrorDisplayPopover: () => null }));
 vi.mock("./MirrorChromeSurface", () => ({
-  floatingDuoWidth: () => 0,
   MirrorCornerButtons: () => null,
   MirrorDismissLayer: () => null,
-  MirrorDuoRail: () => null,
   MirrorHelpPopover: () => null,
-  MirrorKeyStrip: () => null,
+  MirrorKeyStrip: () => <div data-key-strip="true" />,
   MirrorTopBar: () => null,
 }));
 
@@ -205,11 +212,15 @@ vi.mock("react-native", () => {
     accessibilityLabel,
     placeholder,
     onChangeText,
+    onFocus,
+    onBlur,
     value,
   }: {
     accessibilityLabel?: string;
     placeholder?: string;
     onChangeText?: (text: string) => void;
+    onFocus?: () => void;
+    onBlur?: () => void;
     value?: string;
   }) => (
     <input
@@ -217,6 +228,8 @@ vi.mock("react-native", () => {
       placeholder={placeholder}
       value={value}
       onChange={(event) => onChangeText?.(event.target.value)}
+      onFocus={onFocus}
+      onBlur={onBlur}
     />
   );
   return {
@@ -310,6 +323,24 @@ vi.mock("react-native-gesture-handler", () => ({
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ addListener: () => () => {}, setOptions: () => {} }),
 }));
+// The system bar's items are UIKit bar buttons; here each one draws as a labelled button.
+vi.mock("../../components/ui/Toolbar", () => ({
+  Toolbar: Object.assign((props: { readonly children?: ReactNode }) => <>{props.children}</>, {
+    Button: (props: {
+      readonly accessibilityLabel: string;
+      readonly disabled?: boolean;
+      readonly onPress?: () => void;
+    }) => (
+      <button
+        aria-label={props.accessibilityLabel}
+        disabled={props.disabled}
+        onClick={props.onPress}
+      />
+    ),
+    Spacer: () => null,
+  }),
+}));
+vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
 vi.mock("expo", () => ({
   Platform: { OS: "ios" },
   requireNativeView: () => () => null,
@@ -347,11 +378,15 @@ vi.mock("../../components/ui/AppText", () => ({
     accessibilityLabel,
     placeholder,
     onChangeText,
+    onFocus,
+    onBlur,
     value,
   }: {
     accessibilityLabel?: string;
     placeholder?: string;
     onChangeText?: (text: string) => void;
+    onFocus?: () => void;
+    onBlur?: () => void;
     value?: string;
   }) => (
     <input
@@ -359,6 +394,8 @@ vi.mock("../../components/ui/AppText", () => ({
       placeholder={placeholder}
       value={value}
       onChange={(event) => onChangeText?.(event.target.value)}
+      onFocus={onFocus}
+      onBlur={onBlur}
     />
   ),
 }));
@@ -377,6 +414,9 @@ vi.mock("../../components/ui/ListToggleRow", () => ({ ListToggleRow: () => null 
 vi.mock("../../components/ui/OverlayPortal", () => ({
   OverlayPortal: ({ children }: { children?: ReactNode }) => children,
 }));
+// The themed list rows read their ripple color through uniwind; its runtime
+// needs a native appearance this harness does not mock.
+vi.mock("uniwind", () => ({ useResolveClassNames: () => ({}) }));
 vi.mock("../../components/ui/Sheet", () => ({
   Sheet: ({ children }: { children?: ReactNode }) => <section>{children}</section>,
 }));
@@ -522,6 +562,24 @@ it("lists the Mac’s windows and narrows them by app and search", async () => {
   expect(ui.button("Safari, Pull request #294")).not.toBeNull();
 });
 
+it("says the share ended over the chooser when its window is gone", async () => {
+  current = session({ windowResumeNote: "The window share ended. Choose a window." });
+  await using ui = await renderStage();
+  expect(ui.text()).toContain("The window share ended. Choose a window.");
+  // The chooser still lists the Mac's windows: the line is not a dead end.
+  expect(ui.button("Safari, Pull request #294")).not.toBeNull();
+});
+
+it("keeps the chooser hidden only while a returning window is being resolved", async () => {
+  current = session({ windowResuming: true });
+  await using ui = await renderStage();
+  expect(ui.text()).not.toContain("Choose a window");
+
+  current = session({ windowResuming: false });
+  await ui.rerender();
+  expect(ui.text()).toContain("Choose a window");
+});
+
 it("draws every window filter chip at the 44 pt target and keeps the pick marked", async () => {
   await using ui = await renderStage();
   for (const label of ["All, 4", "Safari, 2", "Xcode, 2"]) {
@@ -544,6 +602,14 @@ it("names the Mac and says Connected only while it is", async () => {
   await ui.rerender();
   expect(ui.text()).toContain("Reconnecting");
   expect(ui.text()).not.toContain("Connected");
+});
+
+it("falls back to the Mac's raw id when no name is known", async () => {
+  current = session({
+    connection: { phase: "connected", macId: "mac-1", macName: "", owner: "attempt-a" },
+  });
+  await using ui = await renderStage();
+  expect(ui.text()).toContain("mac-1 · Connected · 4 windows");
 });
 
 it("sends the live choice id on a pick and keeps Cancel reachable", async () => {
@@ -578,6 +644,19 @@ it("keeps the chooser mounted when the keyboard leaves the card no room", async 
   await ui.rerender();
   expect(ui.field()).not.toBeNull();
   expect(ui.button("Safari, Pull request #294")).not.toBeNull();
+});
+
+it("keeps the Mac key row off the chooser's local search field", async () => {
+  harness.keyboardHeight = 336;
+  await using ui = await renderStage();
+  const keyStrip = () => ui.container.querySelector('[data-key-strip="true"]');
+  // The Mac's key row rides the IME while it belongs to the Mac...
+  expect(keyStrip()).not.toBeNull();
+  // ...but the chooser's search is a local field, so it takes no Mac row.
+  await act(async () => ui.field()!.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
+  expect(keyStrip()).toBeNull();
+  await act(async () => ui.field()!.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+  expect(keyStrip()).not.toBeNull();
 });
 
 it("stacks the row and keeps the filters at 3.12× text", async () => {
@@ -945,6 +1024,175 @@ it("asks for installed apps from the header and opens one by opaque id only", as
   // A chip is a window filter: the installed section hides.
   await ui.press("Safari, 2");
   expect(ui.button("Open an app")).toBeNull();
+});
+
+it("refreshes the list once per open, and never for a refusal", async () => {
+  const restarts = { count: 0 };
+  const outcomes: InstalledAppOpenResult[] = [];
+  current = session({
+    restartWindow: () => {
+      restarts.count += 1;
+    },
+  });
+  harness.nativeModule.requestInstalledApps = async () => [{ id: "c1", app: "Safari" }];
+  harness.nativeModule.openInstalledApp = async (opts) => {
+    harness.openAsks.push(opts);
+    return outcomes.shift() ?? { outcome: "couldNotOpen" };
+  };
+  await using ui = await renderStage();
+  await ui.press("Open an app");
+
+  // The opened app's window is not in the frozen list: one refresh asks again.
+  outcomes.push({ outcome: "opened" });
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  expect(restarts.count).toBe(1);
+  expect(ui.text()).toContain("Opened on your Mac.");
+
+  // Already open still means the window may be missing from the list.
+  outcomes.push({ outcome: "alreadyOpen" });
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  expect(restarts.count).toBe(2);
+
+  // A refusal changes nothing on the Mac, so nothing refreshes.
+  outcomes.push({ outcome: "couldNotOpen" });
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  expect(restarts.count).toBe(2);
+  expect(ui.text()).toContain("Couldn’t open Safari.");
+});
+
+it("keeps the Opened note through the restart’s pending state", async () => {
+  const restarts = { count: 0 };
+  current = session({
+    restartWindow: () => {
+      restarts.count += 1;
+    },
+  });
+  harness.nativeModule.requestInstalledApps = async () => [{ id: "c1", app: "Safari" }];
+  harness.nativeModule.openInstalledApp = async () => ({ outcome: "opened" });
+  await using ui = await renderStage();
+  await ui.press("Open an app");
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  expect(restarts.count).toBe(1);
+
+  // The retry clears the offer and remounts the installed section: the note
+  // lives in the chooser now, beside the pending wait, never an empty list.
+  current = session({
+    restarting: true,
+    windowRestart: { phase: "running" },
+    pendingOffer: undefined,
+    sources: {
+      screen: { offered: true, canControl: false, displays: [] },
+      window: { offered: false },
+    },
+  });
+  await ui.rerender();
+  expect(ui.text()).toContain("Opened on your Mac.");
+  expect(ui.text()).toContain("Loading windows…");
+  expect(ui.text()).not.toContain("No windows are available");
+});
+
+it("ignores an open answer that lands after a window was picked", async () => {
+  const restarts = { count: 0 };
+  let releaseOpen: (() => void) | undefined;
+  current = session({
+    restartWindow: () => {
+      restarts.count += 1;
+    },
+  });
+  harness.nativeModule.requestInstalledApps = async () => [{ id: "c1", app: "Safari" }];
+  harness.nativeModule.openInstalledApp = async () => {
+    await new Promise<void>((resolve) => {
+      releaseOpen = resolve;
+    });
+    return { outcome: "opened" };
+  };
+  await using ui = await renderStage();
+  await ui.press("Open an app");
+  await ui.press("Safari, no open window. Opens on your Mac.");
+
+  // The person picks a window while the open is still in flight.
+  await ui.press("Safari, Pull request #294");
+  expect(harness.picked).toEqual(["w1"]);
+  await act(async () => {
+    releaseOpen?.();
+  });
+  // The picked share owns the chooser: the late answer restarts nothing.
+  expect(restarts.count).toBe(0);
+});
+
+it("still ignores a late answer once the pick was accepted", async () => {
+  const restarts = { count: 0 };
+  let releaseOpen: (() => void) | undefined;
+  const restartWindow = () => {
+    restarts.count += 1;
+  };
+  current = session({ restartWindow });
+  harness.nativeModule.requestInstalledApps = async () => [{ id: "c1", app: "Safari" }];
+  harness.nativeModule.openInstalledApp = async () => {
+    await new Promise<void>((resolve) => {
+      releaseOpen = resolve;
+    });
+    return { outcome: "opened" };
+  };
+  await using ui = await renderStage();
+  await ui.press("Open an app");
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  await ui.press("Safari, Pull request #294");
+
+  // The pick is accepted: choosing goes true, then false, and the chooser
+  // stays mounted on the pending window.
+  current = session({ choosing: true, restartWindow });
+  await ui.rerender();
+  current = session({
+    choosing: false,
+    pendingOffer: undefined,
+    restartWindow,
+    sources: {
+      screen: { offered: true, canControl: false, displays: [] },
+      window: { offered: false },
+    },
+  });
+  await ui.rerender();
+  await act(async () => {
+    releaseOpen?.();
+  });
+  expect(restarts.count).toBe(0);
+});
+
+it("refreshes again after a restart tore the pick down", async () => {
+  const restarts = { count: 0 };
+  const restartWindow = () => {
+    restarts.count += 1;
+  };
+  current = session({ restartWindow });
+  harness.nativeModule.requestInstalledApps = async () => [{ id: "c1", app: "Safari" }];
+  harness.nativeModule.openInstalledApp = async () => ({ outcome: "opened" });
+  await using ui = await renderStage();
+
+  // A pick owns the chooser...
+  await ui.press("Safari, Pull request #294");
+  current = session({ choosing: true, restartWindow });
+  await ui.rerender();
+  // ...until Refresh tears it down: the list goes pending, then comes back.
+  current = session({
+    choosing: false,
+    restarting: true,
+    windowRestart: { phase: "running" },
+    pendingOffer: undefined,
+    restartWindow,
+    sources: {
+      screen: { offered: true, canControl: false, displays: [] },
+      window: { offered: false },
+    },
+  });
+  await ui.rerender();
+  current = session({ restartWindow });
+  await ui.rerender();
+
+  // The next open refreshes the chooser again.
+  await ui.press("Open an app");
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  expect(restarts.count).toBe(1);
 });
 
 it("keeps the Open an app header when the catalog comes back empty", async () => {

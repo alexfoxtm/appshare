@@ -34,13 +34,12 @@ public final class T3KeyboardCommandsView: ExpoView {
   }
 
   public override var keyCommands: [UIKeyCommand]? {
-    let isPad = UIDevice.current.userInterfaceIdiom == .pad
+    // The caller enables what its layout offers; ⌘K falls back to search where no palette is.
     var commands = [
       enabledCommand("newTask", input: "n", modifiers: .command, action: #selector(newTask), title: "New Task"),
       enabledCommand("focusSearch", input: "f", modifiers: .command, action: #selector(focusSearch), title: "Find"),
-      isPad
-        ? enabledCommand("commandPalette", input: "k", modifiers: .command, action: #selector(openCommandPalette), title: "Command Palette")
-        : enabledCommand("focusSearch", input: "k", modifiers: .command, action: #selector(focusSearch), title: "Focus Search"),
+      enabledCommand("commandPalette", input: "k", modifiers: .command, action: #selector(openCommandPalette), title: "Command Palette")
+        ?? enabledCommand("focusSearch", input: "k", modifiers: .command, action: #selector(focusSearch), title: "Focus Search"),
       enabledCommand("paletteNext", input: UIKeyCommand.inputDownArrow, modifiers: [], action: #selector(paletteNext), title: "Next Result"),
       enabledCommand("palettePrevious", input: UIKeyCommand.inputUpArrow, modifiers: [], action: #selector(palettePrevious), title: "Previous Result"),
       enabledCommand("paletteDismiss", input: UIKeyCommand.inputEscape, modifiers: [], action: #selector(paletteDismiss), title: "Close Command Palette"),
@@ -58,16 +57,14 @@ public final class T3KeyboardCommandsView: ExpoView {
       enabledCommand("toggleSidebar", input: "\\", modifiers: .command, action: #selector(handleToggleSidebar), title: "Toggle Sidebar"),
       enabledCommand("cycleHost", input: "h", modifiers: [.command, .shift], action: #selector(cycleHost), title: "Next Machine"),
     ].compactMap { $0 }
-    if isPad {
-      commands += (1...9).compactMap { index in
-        enabledCommand(
-          "thread.jump.\(index)",
-          input: String(index),
-          modifiers: .command,
-          action: #selector(jumpToThread(_:)),
-          title: "Go to Thread \(index)"
-        )
-      }
+    commands += (1...9).compactMap { index in
+      enabledCommand(
+        "thread.jump.\(index)",
+        input: String(index),
+        modifiers: .command,
+        action: #selector(jumpToThread(_:)),
+        title: "Go to Thread \(index)"
+      )
     }
     return commands
   }

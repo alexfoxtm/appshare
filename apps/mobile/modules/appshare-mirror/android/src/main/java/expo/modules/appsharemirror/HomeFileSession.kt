@@ -133,18 +133,22 @@ internal class HomeFileSession(
     openLink()
   }
 
-  /** Adds an already opened pick; false when the list is full or the name is unusable. */
-  fun add(source: HomeFileSource): Boolean {
-    val entry = picks.add(source) ?: return false
-    synchronized(lock) {
+  /**
+   * Adds an already opened pick and returns the new row's id; null when the
+   * list is full or the name is unusable.
+   */
+  fun add(source: HomeFileSource): String? {
+    val entry = picks.add(source) ?: return null
+    return synchronized(lock) {
       if (closed) {
         picks.remove(entry.id)
-        return false
+        null
+      } else {
+        items[entry.id] = HomeFileItem(entry.id, entry.name, entry.declaredSize, HomeFileState.READY)
+        publishLocked()
+        entry.id
       }
-      items[entry.id] = HomeFileItem(entry.id, entry.name, entry.declaredSize, HomeFileState.READY)
-      publishLocked()
     }
-    return true
   }
 
   fun remove(id: String) {
@@ -806,6 +810,9 @@ internal class HomeFileSession(
       }
       publishLocked()
     }
+    // The receipt is final: the bytes are on the Mac, and the pick's slot is
+    // free for the next batch. The sent row stays in the list.
+    picks.remove(id)
   }
 
   private fun handleCancel(id: String, reason: String) {

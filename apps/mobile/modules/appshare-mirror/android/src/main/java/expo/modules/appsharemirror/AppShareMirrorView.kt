@@ -5,9 +5,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -16,6 +20,7 @@ import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
 import android.view.Choreographer
+import android.view.DragEvent
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -50,10 +55,11 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private val onViewportChange by EventDispatcher()
   private val onPictureReady by EventDispatcher()
   private val onTakeControl by EventDispatcher()
+  private val onDropFiles by EventDispatcher()
 
   var startAt: String = "fit"
     set(value) {
-      field = if (value == "cover") "cover" else "fit"
+      field = if (value == "cover" || value == "auto") value else "fit"
     }
   var pinchEnabled: Boolean = true
 
@@ -228,6 +234,14 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
   /** The light overlay that shows where a sent touch landed; never the picture itself. */
   private val feedback = MirrorTouchFeedbackPainter(this)
+  /** A drag over the picture: offered, then highlighted only when it may carry a file. */
+  private var dropArmed = false
+  private var dropHighlight = false
+  private val dropTint = Paint().apply { color = 0x2EFFFFFF }
+  private val dropEdge = Paint().apply {
+    color = 0xB3FFFFFF.toInt()
+    style = Paint.Style.STROKE
+  }
   private var installedKeyboard: ((Boolean) -> Unit)? = null
   private var installedControlKey: (() -> MirrorControlLease?)? = null
   /** The live IME editor and the keys it holds down, each bound to its lease. */
@@ -239,6 +253,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var imeInsetVisible = false
   /** True only while this view's surface actually shows the session's picture. */
   private var pictureShown = false
+  /** True while a hardware pointer hovers inside the Mac picture. */
+  private var pointerInFrame = false
+  /** The Mac's cursor as a platform icon; null before one arrives. */
+  private var cursorIcon: PointerIcon? = null
+  /** The shape [cursorIcon] was built from, so a repeat is not decoded again. */
+  private var cursorShape: MirrorCursorShape? = null
+  private var installedCursorShape: ((MirrorCursorShape?) -> Unit)? = null
 
   // Touchpad mode (relative pointer): the pure interpreter owns the cursor
   // and the button bookkeeping; this view owns the hold timer and the lease.
@@ -293,6 +314,22 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private val baseFloor: Double get() =
     if (base == MirrorBaseScale.FILL) coverZoom else MirrorGeometry.MIN_ZOOM
 
+  /**
+   * Fill's base is a floor even when a touch stops its animation: the drawing
+   * lands on the cover instead of resting letterboxed while still reporting
+   * Fill. Fit is not held, so a Fit animation still stops where it is.
+   */
+  private fun holdBaseFloor() {
+    if (base != MirrorBaseScale.FILL) return
+    val picture = picture ?: return
+    if (!MirrorGeometry.isDrawable(pane, picture)) return
+    val floor = baseFloor
+    if (zoom >= floor) return
+    zoom = floor
+    val fitted = MirrorGeometry.fittedSize(pane, picture)
+    pan = MirrorGeometry.clampPan(pan, MirrorGeometry.panLimits(pane, fitted, floor))
+  }
+
   init {
     // The JavaScript chrome replaces this with its translated label when it
     // mounts; the native fallback keeps the picture from being an unnamed stop.
@@ -339,6 +376,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val inputMode: (String) -> Unit = { mode -> applyInputMode(mode) }
     installedInputMode = inputMode
     session.onControlInputMode = inputMode
+    val cursor: (MirrorCursorShape?) -> Unit = { shape -> applyCursorShape(shape) }
+    installedCursorShape = cursor
+    session.onCursorShape = cursor
+    applyCursorShape(session.cursorShape)
     // A re-attach with unchanged bounds runs no layout: consume here what
     // the layout pass would, emitting at most once.
     deliverForLayout(paneChanged = false)
@@ -358,6 +399,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     releasePointer(null, null, tap = false)
     discardTrackpad()
     feedback.clear()
+    dropArmed = false
+    dropHighlight = false
     doubleTap.cancel()
     // Nothing of this view outlives it: the classified stroke's pane, picture
     // and ceiling are frozen to the old surface, and the queued delivery would
@@ -379,6 +422,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (session.onControlKeyboard === installedKeyboard) session.onControlKeyboard = null
     if (session.controlKeyLease === installedControlKey) session.controlKeyLease = null
     if (session.onControlInputMode === installedInputMode) session.onControlInputMode = null
+    if (session.onCursorShape === installedCursorShape) session.onCursorShape = null
     installedFirstFrame = null
     installedSizeChanged = null
     installedShareEnded = null
@@ -386,11 +430,109 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     installedKeyboard = null
     installedControlKey = null
     installedInputMode = null
+    installedCursorShape = null
+    pointerInFrame = false
+    pointerIcon = null
+    cursorIcon = null
+    cursorShape = null
   }
 
   override fun dispatchDraw(canvas: Canvas) {
     super.dispatchDraw(canvas)
     feedback.draw(canvas)
+    drawDropHighlight(canvas)
+  }
+
+  // MARK: - Drag and drop
+
+  /**
+   * A file dragged from another app in split screen is a send. The drop opens
+   * every URI while its grant is live and stages them; the event hands the
+   * send run its token, and text-only items are never files.
+   */
+  override fun onDragEvent(event: DragEvent): Boolean = when (event.action) {
+    DragEvent.ACTION_DRAG_STARTED -> {
+      dropArmed = MirrorDrop.accepts(event.mimeTypes())
+      setDropHighlight(false)
+      dropArmed
+    }
+    DragEvent.ACTION_DRAG_ENTERED -> {
+      setDropHighlight(dropArmed && MirrorDrop.highlights(event.mimeTypes()))
+      dropArmed
+    }
+    DragEvent.ACTION_DRAG_LOCATION -> dropArmed
+    DragEvent.ACTION_DRAG_EXITED -> {
+      setDropHighlight(false)
+      dropArmed
+    }
+    DragEvent.ACTION_DROP -> {
+      dropArmed = false
+      setDropHighlight(false)
+      dropFiles(event)
+    }
+    DragEvent.ACTION_DRAG_ENDED -> {
+      dropArmed = false
+      setDropHighlight(false)
+      true
+    }
+    else -> super.onDragEvent(event)
+  }
+
+  /** A drag's MIME types; a drag without a description offers none. */
+  private fun DragEvent.mimeTypes(): List<String> {
+    val description = clipDescription ?: return emptyList()
+    return MirrorDrop.mimeTypes(description.mimeTypeCount, description::getMimeType)
+  }
+
+  private fun dropFiles(event: DragEvent): Boolean {
+    val clip = event.clipData ?: return false
+    val uris = (0 until clip.itemCount).map { index -> clip.getItemAt(index).uri?.toString() }
+    val files = MirrorDrop.fileUris(uris)
+    if (files.isEmpty()) return false
+    // A cross-app drag grants read only for the drop: keep that grant while
+    // the files are opened, as the composer does, and give it back after.
+    val permissions = try {
+      appContext.currentActivity?.requestDragAndDropPermissions(event)
+    } catch (_: Exception) {
+      null
+    }
+    val sources = if (permissions == null) {
+      emptyList()
+    } else {
+      try {
+        files.mapNotNull { uri ->
+          try {
+            AndroidHomeFileSource.open(context, Uri.parse(uri))
+          } catch (_: Exception) {
+            null
+          }
+        }
+      } finally {
+        runCatching { permissions.release() }
+      }
+    }
+    if (sources.isEmpty()) {
+      // The drag carried files, so silence would read as a lost drop.
+      onDropFiles(mapOf("failed" to true))
+      return false
+    }
+    val token = MirrorDropStaging.stage(sources)
+    onDropFiles(mapOf("token" to token))
+    return true
+  }
+
+  private fun setDropHighlight(on: Boolean) {
+    if (dropHighlight == on) return
+    dropHighlight = on
+    invalidate()
+  }
+
+  private fun drawDropHighlight(canvas: Canvas) {
+    if (!dropHighlight) return
+    val edge = 2 * resources.displayMetrics.density
+    dropEdge.strokeWidth = edge
+    canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dropTint)
+    canvas.drawRect(edge, edge, width - edge, height - edge, dropEdge)
   }
 
   override fun onAttachedToWindow() {
@@ -646,7 +788,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     picture = size
     this.target = target
     // A window share always starts at fit and ignores startAt.
-    base = if (target == MirrorSession.ShareTarget.WINDOW || startAt == "fit") {
+    base = if (
+      target == MirrorSession.ShareTarget.WINDOW || !MirrorGeometry.startsFilled(startAt, pane, size)
+    ) {
       MirrorBaseScale.FIT
     } else {
       MirrorBaseScale.FILL
@@ -718,6 +862,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     surfaceController?.showPicture(false)
     pictureShown = false
     picture = null
+    pointerInFrame = false
+    pointerIcon = null
     zoom = MirrorGeometry.MIN_ZOOM
     base = MirrorBaseScale.FIT
     pan = MirrorGeometry.Point.ZERO
@@ -940,9 +1086,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       !picturePresented()
     ) return currentViewport()
     cancelZoomAnimation()
+    val baseChanged = base != MirrorBaseScale.FIT
     base = MirrorBaseScale.FIT
     gesture = "idle"
-    return moveZoomTo(picture, ceilingZoom, null, MirrorGeometry.MIN_ZOOM, animated)
+    return moveZoomTo(
+      picture, ceilingZoom, null, MirrorGeometry.MIN_ZOOM,
+      MirrorZoomAnimation.animates(animated, baseChanged),
+    )
   }
 
   /** The presented picture, or the same `noPicture` rejection as a failed draw. */
@@ -1122,7 +1272,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   /** §5.5 state update without emission: the layout pass emits exactly once below. */
   private fun updatePane(next: MirrorGeometry.Size) {
-    // The animation froze the old pane; a resize supersedes it.
+    // A resize supersedes the animation's frozen pane, not its command: land
+    // on the target so Fit stays at 1 and Fill retargets the new cover.
+    // Stopping at the last frame would stick a Fit from Fill at, say, 1.4x.
+    zoomAnimation?.let { animation ->
+      zoom = animation.targetZoom
+      pan = animation.targetPan
+    }
     cancelZoomAnimation()
     val picture = picture
     val oldPane = pane
@@ -1259,8 +1415,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       }
       return true
     }
-    // A contact owns the drawing: a zoom command still moving stops here.
-    if (event.actionMasked == MotionEvent.ACTION_DOWN) cancelZoomAnimation()
+    // A contact owns the drawing: a zoom command still moving stops here, and
+    // a stopped Fill lands on its cover rather than a letterboxed frame.
+    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+      cancelZoomAnimation()
+      holdBaseFloor()
+    }
     when (event.actionMasked) {
       // This view owns the whole stream, multi-touch included: an ancestor
       // must not steal a pinch halfway (its ACTION_CANCEL would end it).
@@ -1644,6 +1804,48 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private fun sendTrackpad(events: List<MirrorTrackpadEvent>) {
     val lease = trackpadLease ?: return
     sendPointerEvents(events, lease)
+  }
+
+  // MARK: - Flex control surface
+
+  /**
+   * One sample from the Flex control surface, the lower page's touchpad. The
+   * point is surface-local dp and the surface's width is the isotropic
+   * divisor, so the sample never depends on where the picture sits. The
+   * interpreter, the lease and the hold timer are the ones a finger on the
+   * picture uses; the surface is a touchpad by nature, so it does not wait for
+   * the picture's own mode to say Touchpad.
+   */
+  fun trackpadEvent(
+    phase: String,
+    time: Double,
+    surfaceWidth: Double,
+    x: Double,
+    y: Double,
+  ) {
+    val picture = picture
+    val point = MirrorTouchpadSurface.relative(MirrorGeometry.Point(x, y), surfaceWidth)
+      ?: return
+    when (phase) {
+      "begin" -> {
+        if (trackpadActive) discardTrackpad()
+        val lease = currentLease() ?: return
+        trackpadActive = true
+        trackpadLease = lease
+        lease.pendingFieldTap = null
+        sendTrackpad(trackpad.begin(point, picture, time))
+        scheduleTrackpadHold()
+      }
+      "move" -> if (trackpadActive) sendTrackpad(trackpad.move(point, picture, time))
+      "end" -> {
+        if (!trackpadActive) return
+        sendTrackpad(trackpad.end(point, picture, time))
+        cancelTrackpadHold()
+        trackpadLease = null
+        trackpadActive = false
+      }
+      else -> discardTrackpad()
+    }
   }
 
   private fun sendPointerEvents(events: List<MirrorTrackpadEvent>, lease: MirrorControlLease) {
@@ -2345,26 +2547,93 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private fun MotionEvent.isHardwarePointer() =
     isFromSource(InputDevice.SOURCE_MOUSE) || isFromSource(InputDevice.SOURCE_TOUCHPAD)
 
+  /**
+   * Whether a hardware pointer is over the Mac picture this view draws: the
+   * one rule the pointer icon and its hover tracking share.
+   */
+  private fun pointerOverPicture(event: MotionEvent, index: Int): Boolean {
+    val picture = picture ?: return false
+    if (densityChanged || canStartTrackpad) return false
+    if (currentLease()?.picture?.window != null) return false
+    val raw = MirrorGeometry.frameFraction(pointerIndex(event, index), pane, picture, zoom, pan)
+    return raw != null && MirrorGeometry.isInsideFrame(raw)
+  }
+
   override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
-    val picture = picture
-    if (event.isHardwarePointer() && !densityChanged && picture != null && !canStartTrackpad &&
-      currentLease()?.let { it.picture.window == null } == true
-    ) {
-      val raw = MirrorGeometry.frameFraction(this.pointerIndex(event, pointerIndex), pane, picture, zoom, pan)
-      if (raw != null && MirrorGeometry.isInsideFrame(raw)) {
-        return PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
-      }
+    if (event.isHardwarePointer() && pointerOverPicture(event, pointerIndex)) {
+      // No shape yet: hide the system pointer, as before the Mac streamed one.
+      return cursorIcon ?: PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
     }
     return super.onResolvePointerIcon(event, pointerIndex)
   }
 
   override fun onHoverEvent(event: MotionEvent): Boolean {
     if (!event.isHardwarePointer()) return super.onHoverEvent(event)
+    val inFrame = event.actionMasked != MotionEvent.ACTION_HOVER_EXIT && pointerOverPicture(event, 0)
+    if (inFrame != pointerInFrame) {
+      pointerInFrame = inFrame
+      pointerIcon = if (inFrame) {
+        cursorIcon ?: PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
+      } else {
+        null
+      }
+    }
     if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT || event.buttonState != 0) {
       hardware.cancel()
       return super.onHoverEvent(event)
     }
     return hardwareSample(event) || super.onHoverEvent(event)
+  }
+
+  /**
+   * The Mac's cursor shape changed (kind 14): build its platform icon once.
+   * A blob the bitmap decoder cannot use keeps the last icon.
+   */
+  private fun applyCursorShape(shape: MirrorCursorShape?) {
+    if (shape === cursorShape) return
+    if (shape == null) {
+      cursorShape = null
+      cursorIcon = null
+    } else {
+      val icon = buildPointerIcon(shape) ?: return
+      cursorShape = shape
+      cursorIcon = icon
+      Log.i(TAG, "cursorShape applied ${shape.width.toInt()}x${shape.height.toInt()}")
+    }
+    // A shape change with a still pointer has no hover event to wait for.
+    if (pointerInFrame) {
+      pointerIcon = cursorIcon ?: PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
+    }
+  }
+
+  /** One PNG to an icon whose hotspot is in bitmap pixels, not Mac points. */
+  private fun buildPointerIcon(shape: MirrorCursorShape): PointerIcon? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(shape.png, 0, shape.png.size, bounds)
+    if (bounds.outWidth !in 1..MirrorCursorShape.MAX_BITMAP_PX ||
+      bounds.outHeight !in 1..MirrorCursorShape.MAX_BITMAP_PX
+    ) {
+      Log.i(TAG, "cursorShape kept: bitmap ${bounds.outWidth}x${bounds.outHeight}")
+      return null
+    }
+    val bitmap: Bitmap = BitmapFactory.decodeByteArray(
+      shape.png, 0, shape.png.size,
+      BitmapFactory.Options().apply {
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+        inScaled = false
+        inSampleSize = 1
+      },
+    ) ?: run {
+      Log.i(TAG, "cursorShape kept: unreadable png")
+      return null
+    }
+    val (hotX, hotY) = shape.hotspotInPixels(bitmap.width, bitmap.height)
+    return try {
+      PointerIcon.create(bitmap, hotX, hotY)
+    } catch (_: IllegalArgumentException) {
+      Log.i(TAG, "cursorShape kept: hotspot $hotX,$hotY outside ${bitmap.width}x${bitmap.height}")
+      null
+    }
   }
 
   override fun onGenericMotionEvent(event: MotionEvent): Boolean {

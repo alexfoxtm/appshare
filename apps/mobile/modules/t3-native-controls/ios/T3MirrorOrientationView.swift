@@ -74,13 +74,20 @@ final class T3MirrorOrientationView: ExpoView {
   }
 
   private func apply(_ focused: Bool, to window: UIWindow, binding: Binding) {
-    guard UIDevice.current.userInterfaceIdiom == .phone else { return }
     let exiting = binding.mirror && !focused
+    // allowsMirror reads this flag, so it must change even when no request is needed.
+    binding.mirror = focused
+    // A window that already follows the device (a Duo, or a tablet-sized window) has no
+    // portrait lock to lift or restore, so nothing here may request a geometry change for it.
+    guard !T3WorkspaceOrientationSubscriber.rotatesFreely(window) else {
+      binding.needsRestore = false
+      finishRestore()
+      return
+    }
     if exiting {
       binding.needsRestore = true
       restore.begin()
     }
-    binding.mirror = focused
     if focused {
       binding.needsRestore = false
       finishRestore()
@@ -97,9 +104,9 @@ final class T3MirrorOrientationView: ExpoView {
     if let delegate = scene.delegate as? UIWindowSceneDelegate,
        let primary = delegate.window ?? nil, primary !== window { return }
     let mask = ExpoAppDelegateSubscriberManager.application(.shared, supportedInterfaceOrientationsFor: window)
-    let current = scene.effectiveGeometry.interfaceOrientation
-    guard current != .unknown, mask.contains(.portrait) else { return }
-    if mask.contains(UIInterfaceOrientationMask(rawValue: 1 << current.rawValue)) {
+    let bounds = window.bounds
+    guard bounds.width > 0, bounds.height > 0, mask.contains(.portrait) else { return }
+    if bounds.width <= bounds.height || !mask.isDisjoint(with: .landscape) {
       // Already in an allowed orientation: no restore is owed.
       binding.needsRestore = false
       finishRestore()

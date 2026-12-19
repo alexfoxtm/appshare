@@ -1,7 +1,7 @@
 /**
  * Removal-memory regressions: only a confirmed `forgotten` removal forgets
- * the Mac's remembered display and quality picks in one store write, and a
- * failed write rejects instead of vanishing into a voided promise.
+ * the Mac's remembered display, quality and Fit/Fill picks in one store write,
+ * and a failed write rejects instead of vanishing into a voided promise.
  */
 
 import { expect, it, vi } from "vite-plus/test";
@@ -15,6 +15,7 @@ import {
 type Memory = {
   readonly mirrorLastDisplayByMac?: Readonly<Record<string, string>>;
   readonly mirrorQualityByMac?: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  readonly mirrorZoomModeByMac?: Readonly<Record<string, "fit" | "fill">>;
 };
 
 it("forgets the remembered display only on a confirmed removal", () => {
@@ -38,13 +39,14 @@ it("drops the removed Mac's entry through the store", async () => {
   expect(patches).toEqual([{ mirrorLastDisplayByMac: { "mac-b": "d9" } }]);
 });
 
-it("drops the removed Mac's display and quality in a single store write", async () => {
+it("drops the removed Mac's display, quality and Fit/Fill in a single store write", async () => {
   const patches: unknown[] = [];
   const updatePreferences = vi.fn((transform: (current: Memory) => unknown) => {
     patches.push(
       transform({
         mirrorLastDisplayByMac: { "mac-a": "d1", "mac-b": "d9" },
         mirrorQualityByMac: { "mac-a": { maxFPS: 120 }, "mac-b": { maxFPS: 60 } },
+        mirrorZoomModeByMac: { "mac-a": "fill", "mac-b": "fit" },
       }),
     );
     return Promise.resolve();
@@ -55,6 +57,7 @@ it("drops the removed Mac's display and quality in a single store write", async 
     {
       mirrorLastDisplayByMac: { "mac-b": "d9" },
       mirrorQualityByMac: { "mac-b": { maxFPS: 60 } },
+      mirrorZoomModeByMac: { "mac-b": "fit" },
     },
   ]);
 });

@@ -2,6 +2,14 @@ import Foundation
 import ImageIO
 import os
 
+/// The Mac's current pointer, ready to draw: its image and where its tip sits
+/// in that image, in Mac points (the image is drawn 1:1, as on the Mac).
+struct MirrorCursorSprite {
+  let image: CGImage
+  let hotspot: CGPoint
+  let size: CGSize
+}
+
 @MainActor
 final class MirrorSession {
   enum Connection: Equatable {
@@ -77,6 +85,11 @@ final class MirrorSession {
     /// ("macLocked") or another user is on its console ("otherUserOnScreen").
     /// Nil when the list says neither. Never a guess from a missing list.
     var unavailable: String? = nil
+    /// Why a shared window's picture stopped moving: the Mac's own
+    /// word ("minimized", "otherSpace", "appHidden"), nil while it moves.
+    /// Absent from a Mac that never sends the wait, so the picture behaves
+    /// as before.
+    var windowWait: MirrorSharedWindowWait.Reason? = nil
   }
 
   var connection: Connection = .idle {
@@ -111,6 +124,19 @@ final class MirrorSession {
   /// One accepted window icon crossed to JavaScript; never a file, never logged.
   var onWindowArtwork: ((MirrorWindowArtwork) -> Void)?
   var onCapturePointerRelease: (() -> Data?)?
+  /// The Mac's pointer shape changed (kind 14), was cleared, or a link
+  /// retired. The view redraws its pointer from `cursorSprite`.
+  var onCursorShapeChanged: (() -> Void)?
+  /// The Mac's current pointer image and tip; nil before one arrives and
+  /// after the link retires.
+  private(set) var cursorSprite: MirrorCursorSprite?
+  /// Whether that image is one of macOS's standard cursors (kind 50). An
+  /// absent flag is standard, as on the Mac.
+  private(set) var cursorIsStandard = true
+  /// Kind 50's flag, held for the kind 14 that follows it.
+  private var pendingCursorStandard: Bool?
+  private static let cursorLog = Logger(
+    subsystem: Bundle.main.bundleIdentifier ?? "dev.appshare.ipad", category: "MirrorCursor")
   private(set) var lastFrame: (id: Int, size: MirrorGeometry.Size, target: AppShareMirrorView.ShareTarget)?
   var transport: MirrorTransport?
   let decoder: MirrorFrameDecoder
@@ -234,6 +260,10 @@ final class MirrorSession {
   private var keyframeFlush: DispatchWorkItem?
   private var keyframeFlushAt: UInt64?
   private var windowFocus: MirrorRouteFocus?
+  /// The Mac's last word on why the shared window's picture waits.
+  /// Kept beside the published sources so every rebuild carries it, and
+  /// cleared when the picture moves, the wait ends or the link closes.
+  private var windowWait: MirrorSharedWindowWait.Reason?
   private var pictureSequence: UInt64?
   /// The registration whose surface last accepted a frame. Session-wide
   /// sequence numbers survive a rehost; this does not, so a freshly attached
@@ -540,9 +570,10 @@ final class MirrorSession {
     return token
   }
 
-  func connectRoute(macId: String, attempt: String, admission: MirrorModuleLifecycle.Admission? = nil)
-    async throws -> [String: String]
-  {
+  func connectRoute(
+    macId: String, attempt: String, macName: String? = nil,
+    admission: MirrorModuleLifecycle.Admission? = nil
+  ) async throws -> [String: String] {
     guard let pendingRoute, pendingRoute.token == attempt,
       pendingRoute.macId == macId, pendingRoute.admission === admission
     else { throw MirrorModuleError.cancelled }
@@ -559,8 +590,11 @@ final class MirrorSession {
       throw MirrorModuleError.superseded
     }
     routeGate = pendingRoute.gate.map { (attempt: attempt, token: $0) }
+    let label = macName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     do {
-      let turn = try beginConnect(macId: macId, macName: macId, admission: admission, routeAttempt: attempt, selection: pendingRoute.selection)
+      let turn = try beginConnect(
+        macId: macId, macName: label.isEmpty ? macId : label, admission: admission,
+        routeAttempt: attempt, selection: pendingRoute.selection)
       return try await turn.value.get()
     } catch {
       releaseRouteGate(attempt)
@@ -853,6 +887,12 @@ final class MirrorSession {
     offerWait = nil
     windowList = nil
     artwork.clear()
+    pendingCursorStandard = nil
+    cursorIsStandard = true
+    if cursorSprite != nil {
+      cursorSprite = nil
+      onCursorShapeChanged?()
+    }
     reservedGeneration = nil
     retireControlState()
     // The link is going away: the host releases everything it holds, so no
@@ -868,6 +908,7 @@ final class MirrorSession {
     pictureSequence = nil
     picturePresentation = nil
     committedViewport = nil
+    windowWait = nil
     share = ended ?? .none
     sources = Sources()
     settleShare(error)
@@ -1149,6 +1190,21 @@ final class MirrorSession {
       receiveInstalledOpenReply(inbound.payload)
       return
     }
+    if inbound.kind == .cursorKind {
+      // The flag for the shape that follows. Kept private: it only says
+      // standard or app-owned, and this client changes no Pencil behavior.
+      pendingCursorStandard =
+        (try? JSONDecoder().decode(MirrorCursorKind.self, from: inbound.payload))?.standard
+      return
+    }
+    if inbound.kind == .cursorShape {
+      receiveCursorShape(inbound.payload)
+      return
+    }
+    if inbound.kind == .sharedWindowWait {
+      receiveSharedWindowWait(inbound.payload)
+      return
+    }
     guard inbound.kind == .windowList else { return }
     let list = try? JSONDecoder().decode(MirrorWindowList.self, from: inbound.payload)
     // The deadline also fences a late offer queued ahead of the timeout on MainActor.
@@ -1245,6 +1301,19 @@ final class MirrorSession {
     applyControlHostState(owner: inbound.owner)
     guard isCurrent(owner: inbound.owner) else { return }
     publishSources()
+  }
+
+  /// Kind 226: the shared window's picture stopped moving for a named reason,
+  /// or is back (`{}`, the host's nil reason). Only the exact window share can
+  /// wait; a malformed body or a reason this build does not know is ignored,
+  /// so the last word stands instead of clearing on a guess.
+  private func receiveSharedWindowWait(_ payload: Data) {
+    guard let message = try? JSONDecoder().decode(MirrorSharedWindowWait.self, from: payload),
+      message.reason != windowWait
+    else { return }
+    windowWait = message.reason
+    // Publish at once: the list may be quiet for the whole wait.
+    sources.windowWait = message.reason
   }
 
   /// Kind 16: the Mac's settings, or its answer to this device's change
@@ -1446,7 +1515,8 @@ final class MirrorSession {
       spaces: spaces.offer, canSelectSpaces: spaces.canSelect, spacesOwnership: spaces.ownership,
       switchingSpace: spaces.switchingSpace,
       hostVersion: windowList.hostVersion,
-      deniedPermission: reservedGeneration == windowList.viewerModes?.generation ? nil : windowList.viewerModes?.deniedPermission)
+      deniedPermission: reservedGeneration == windowList.viewerModes?.generation ? nil : windowList.viewerModes?.deniedPermission,
+      windowWait: windowWait)
   }
 
   /// Bind the Spaces state to one attachment and the Mac's current offer.
@@ -1477,6 +1547,7 @@ final class MirrorSession {
     var next = Sources()
     next.hostVersion = list.hostVersion
     next.deniedPermission = list.viewerModes?.deniedPermission
+    next.windowWait = windowWait
     if next.deniedPermission == nil, let pending = pendingShare, pending.sent, pending.grant == nil, !pending.choiceSent,
       pending.request.singleWindow == 2,
       let single = list.viewerModes?.singleWindow, single.phase == .pending,
@@ -2136,6 +2207,45 @@ final class MirrorSession {
     return true
   }
 
+  /// Kind 14: the Mac's pointer. The body is bounded and validated before the
+  /// PNG becomes an image; any doubt keeps the shape already shown.
+  private func receiveCursorShape(_ payload: Data) {
+    let standard = pendingCursorStandard ?? true
+    pendingCursorStandard = nil
+    guard let shape = MirrorCursorShape.decode(payload) else {
+      Self.cursorLog.error("Ignored a malformed cursor shape (\(payload.count) bytes)")
+      return
+    }
+    guard let image = cursorImage(shape.png) else {
+      Self.cursorLog.error("Ignored a cursor shape whose PNG does not decode")
+      return
+    }
+    cursorSprite = MirrorCursorSprite(
+      image: image,
+      hotspot: CGPoint(x: shape.hotspot.x, y: shape.hotspot.y),
+      size: CGSize(width: shape.size.width, height: shape.size.height))
+    cursorIsStandard = standard
+    onCursorShapeChanged?()
+  }
+
+  /// The largest cursor bitmap accepted: far over any real cursor.
+  private static let maxCursorPixels = 4096
+
+  /// One bounded cursor PNG. ImageIO reads the size first so a hostile header
+  /// never allocates a huge bitmap, and caching stays off.
+  private func cursorImage(_ png: Data) -> CGImage? {
+    guard let source = CGImageSourceCreateWithData(png as CFData, nil),
+      CGImageSourceGetCount(source) == 1,
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = properties[kCGImagePropertyPixelWidth] as? Int,
+      let height = properties[kCGImagePropertyPixelHeight] as? Int,
+      (1...Self.maxCursorPixels).contains(width),
+      (1...Self.maxCursorPixels).contains(height)
+    else { return nil }
+    return CGImageSourceCreateImageAtIndex(
+      source, 0, [kCGImageSourceShouldCache: false] as CFDictionary)
+  }
+
   private func performShareOperation(
     _ admit: (UUID, CheckedContinuation<Void, Error>) throws -> Void
   ) async throws {
@@ -2231,6 +2341,7 @@ final class MirrorSession {
       deadline: deadline, continuation: continuation, timeout: timeout, focus: focus,
       isAppActive: isAppActive)
     retireAudio()
+    windowWait = nil
     if window { sources = Sources() }
     else {
       sources.deniedPermission = nil
@@ -2523,6 +2634,12 @@ final class MirrorSession {
     guard pictureGrant(owner: grant.owner) == grant,
       size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0
     else { return false }
+    // A frame is the picture moving again: the wait and its note end here even
+    // if the Mac's own "back" message never arrived.
+    if windowWait != nil {
+      windowWait = nil
+      sources.windowWait = nil
+    }
     // This registration's surface has now shown a frame of this picture.
     let previousPresentation = picturePresentation
     // An ACK proves the picture was presented, not that control can be
@@ -2604,6 +2721,23 @@ final class MirrorSession {
       localCursor)
     let previous = self.displayFPS
     self.displayFPS = displayFPS
+    if pendingShare?.sent == false, pendingShare?.request.control == false {
+      if streamPreferences?.fps(on: previous) != streamPreferences?.fps(on: displayFPS) {
+        enqueueShare()
+      }
+    } else {
+      enqueueViewport()
+    }
+  }
+
+  /// The screen behind this session changed without a pane resize: its window
+  /// moved between Stage Manager screens, or that screen's mode changed. Re-ask
+  /// at the new rate so the Mac never sends frames this screen cannot show.
+  func displayFPSDidChange(_ displayFPS: Int) {
+    guard displayFPS > 0 else { return }
+    let previous = self.displayFPS
+    self.displayFPS = displayFPS
+    guard previous != displayFPS else { return }
     if pendingShare?.sent == false, pendingShare?.request.control == false {
       if streamPreferences?.fps(on: previous) != streamPreferences?.fps(on: displayFPS) {
         enqueueShare()
@@ -3530,6 +3664,30 @@ final class MirrorSession {
     }
     await wireTurn?.value
     guard tap.sent else { throw MirrorModuleError.notOffered }
+  }
+
+  /// Send one committed string (a clipboard paste) under the exact control
+  /// presentation. The guards are the key row's, and the text is paced like
+  /// the keyboard's committed text. Nothing here asks the Mac for control or
+  /// changes keyboard state.
+  func sendText(owner: String, focus: MirrorRouteFocus?, text: String, revision: String) async throws {
+    guard ownerToken == owner, focus?.isActive != false else {
+      throw MirrorModuleError.notOffered
+    }
+    guard let issuingFocus = focus, issuingFocus === eligibleControlFocus,
+      issuingFocus.id == controlRevisionBasis?.focusID, revision == controlRevision
+    else { throw MirrorModuleError.superseded }
+    if let focus {
+      guard case let .connected(macId, _) = connection, macId == focus.macId else {
+        throw MirrorModuleError.superseded
+      }
+    }
+    let events = MirrorCommittedText.events(text)
+    guard !events.isEmpty else { return }
+    guard controlInputArmed, let host = liveViewHost,
+      let lease = currentPointerLease(from: host, registration: viewCallbackOwner)
+    else { throw MirrorModuleError.notOffered }
+    writeCommittedText(events, lease: lease, keyboardEpoch: keyboardEpoch)
   }
 
   private final class RepeatingTap {

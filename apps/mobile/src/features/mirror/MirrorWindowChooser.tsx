@@ -46,11 +46,10 @@ function rowLabel(choice: WindowChoice, title: string): string {
 }
 
 /**
- * A row's fixed 40 pt slot: the Mac's app icon with its window still drawn
- * aspect-fit over it, or the window symbol until one paints. Both share the
- * slot while they decode, so it is never blank. The slot asks once for its
- * own still while it is drawn; a still another row arrives with never touches
- * this one.
+ * A row's fixed 40 pt slot: the app icon with its still drawn aspect-fit
+ * over it, or the window symbol until one paints; both share the slot while
+ * they decode, so it is never blank. It asks once for its own still while
+ * drawn, and another row's still never touches this one.
  */
 function WindowIconSlot(props: {
   readonly artwork: WindowArtworkStore;
@@ -143,6 +142,8 @@ export function MirrorWindowChooser(props: {
   readonly state: WindowListState;
   /** The fixed title row's line: the wait, a refusal, an error or the list. */
   readonly label: string;
+  /** What the return from a background has to say, e.g. that the share ended. */
+  readonly note?: string | null;
   readonly choosing: boolean;
   /** Ready windows, or null while the Mac prepares them. */
   readonly choices: readonly WindowChoice[] | null;
@@ -165,12 +166,28 @@ export function MirrorWindowChooser(props: {
   /** One manual retry: Refresh while a list shows, Try again at a dead end. */
   readonly onRestart: () => void;
   readonly restarting: boolean;
+  /** The local search owns the IME while it is focused, not the Mac. */
+  readonly onSearchFocusChange: (focused: boolean) => void;
 }) {
   const gt = useGT();
   const resolve = useMessages();
   const [query, setQuery] = useState("");
   const [app, setApp] = useState<string | null>(null);
   const [slowHint, setSlowHint] = useState(false);
+  // Kept here, not in the installed section: the refresh an open starts
+  // remounts that section, and the note must outlive it.
+  const [openedNote, setOpenedNote] = useState<string | null>(null);
+  // A pick owns the share: an open answer that lands later must not restart
+  // it. The ref, not a prop, because the in-flight open holds an old render.
+  const pickedRef = useRef(false);
+  // A restart (Try again, Refresh) or a refused pick abandons the pick: only
+  // then may the next open refresh the chooser. An accepted pick leaves the
+  // chooser on its pending window with no choosing flag, and stays guarded.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors the pick's live owner into the ref the in-flight open reads
+  useEffect(() => {
+    if (props.restarting || (props.state === "choices" && !props.choosing))
+      pickedRef.current = false;
+  }, [props.restarting, props.state, props.choosing]);
   // The window this chooser is opening, kept from the press itself with the
   // icon already on the phone: the list is withdrawn once the choice is sent,
   // and the wait still shows which window is coming.
@@ -252,9 +269,11 @@ export function MirrorWindowChooser(props: {
   })();
 
   // Only the live phase may say Connected: a list from the Mac is not proof
-  // that the link is up now, and a name is only known while it is.
+  // that the link is up now, and a name is only known while it is. A Mac that
+  // sends no name is still named by its id, never left blank.
   const connection = props.connection;
-  const macName = connection?.phase === "connected" ? connection.macName.trim() : "";
+  const macName =
+    connection?.phase === "connected" ? connection.macName.trim() || connection.macId : "";
   const connectionText =
     connection?.phase === "connected"
       ? resolve(msg("Connected"))
@@ -274,6 +293,7 @@ export function MirrorWindowChooser(props: {
     props.state === "choices" ||
     props.state === "failed" ||
     props.state === "empty" ||
+    props.state === "denied" ||
     props.state === "closed";
   const refreshControl =
     canRefresh || props.restarting ? (
@@ -365,7 +385,10 @@ export function MirrorWindowChooser(props: {
               {resolve(msg("Refresh"))}
             </AppText>
           </Pressable>
-        ) : props.state === "failed" || props.state === "empty" || props.state === "closed" ? (
+        ) : props.state === "failed" ||
+          props.state === "empty" ||
+          props.state === "denied" ||
+          props.state === "closed" ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={resolve(msg("Try again"))}
@@ -400,6 +423,14 @@ export function MirrorWindowChooser(props: {
         keyboardDismissMode="interactive"
         refreshControl={refreshControl}
       >
+        {(openedNote ?? props.note) ? (
+          <AppText
+            accessibilityLiveRegion="polite"
+            className="rounded-xl bg-secondary px-3 py-2 text-sm text-secondary-foreground"
+          >
+            {openedNote ?? props.note}
+          </AppText>
+        ) : null}
         {choices.length > 0 ? (
           <View className="flex-row items-center gap-2">
             <AppTextInput
@@ -408,6 +439,8 @@ export function MirrorWindowChooser(props: {
               autoCorrect={false}
               className="min-h-11 flex-1 rounded-xl px-3.5"
               onChangeText={setQuery}
+              onBlur={() => props.onSearchFocusChange(false)}
+              onFocus={() => props.onSearchFocusChange(true)}
               placeholder={gt`Search windows`}
               returnKeyType="search"
               value={query}
@@ -451,6 +484,7 @@ export function MirrorWindowChooser(props: {
                   accessibilityLabel={rowLabel(row.choice, row.title)}
                   disabled={props.disconnecting}
                   onPress={() => {
+                    pickedRef.current = true;
                     setPickedUri(windowArtworkUri(artwork.pictures(), choices, row.choice));
                     props.onChoose(row.choice.id);
                   }}
@@ -506,6 +540,11 @@ export function MirrorWindowChooser(props: {
           hidden={app !== null}
           fontScale={props.fontScale}
           offerId={installedListable ? props.artworkOfferId : null}
+          onOpened={(note) => {
+            if (pickedRef.current) return;
+            setOpenedNote(note);
+            props.onRestart();
+          }}
           query={query}
           rowWidth={rowWidth}
         />

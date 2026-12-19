@@ -1,8 +1,9 @@
 const { AndroidConfig, withAndroidManifest, withMainActivity } = require("expo/config-plugins");
 
 // FULL_USER respects rotation lock. Foldables change smallestScreenWidthDp without recreating
-// the activity, so configuration changes re-evaluate only while Mirror is focused; onResume is
-// the one evaluation that also restores portrait after leaving Mirror.
+// the activity, so configuration changes re-evaluate; onResume also restores portrait. A
+// split-screen or freeform window is never asked to rotate, and onMultiWindowModeChanged
+// re-evaluates when that mode changes.
 
 const ORIENTATION_METHODS = `
   private val mirrorOrientation = expo.modules.t3nativecontrols.T3MirrorOrientation(::applyTabletOrientation)
@@ -19,15 +20,25 @@ const ORIENTATION_METHODS = `
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
-    if (expo.modules.t3nativecontrols.T3OrientationPolicy.appliesOnConfigurationChange(mirrorOrientation.focused)) {
+    if (expo.modules.t3nativecontrols.T3OrientationPolicy.appliesOnConfigurationChange(
+        focused = mirrorOrientation.focused,
+        smallestScreenWidthDp = newConfig.smallestScreenWidthDp,
+        inMultiWindow = isInMultiWindowMode,
+      )) {
       applyTabletOrientation()
     }
+  }
+
+  override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+    super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+    applyTabletOrientation()
   }
 
   private fun applyTabletOrientation() {
     val target = expo.modules.t3nativecontrols.T3OrientationPolicy.target(
       focused = mirrorOrientation.focused,
       smallestScreenWidthDp = resources.configuration.smallestScreenWidthDp,
+      inMultiWindow = isInMultiWindowMode,
     )
     val requested = when (target) {
       expo.modules.t3nativecontrols.T3OrientationPolicy.Target.FULL_USER ->

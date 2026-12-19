@@ -312,16 +312,37 @@ vi.mock("../../components/ui/IconButton", () => ({
 const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
 
 const duo = vi.hoisted(() => ({ on: false }));
-// The real rail draws; only the Duo check is pinned per test. The inset is the
-// shared resolver's: its geometry has its own tests, so this file only pins how
-// the Terminal consumes it.
-vi.mock("../../components/ui/DuoEdgeRail", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../components/ui/DuoEdgeRail")>();
-  return {
-    ...actual,
-    useDuoEdgeRail: () => duo.on,
-    useDuoEdgeRailInset: () => (duo.on ? Math.max(56, mocks.safe.right) : 0),
-  };
+// The rail is the system's own bar; only the Duo check is pinned per test.
+vi.mock("../../native/useSystemBars", () => ({ useSystemBars: () => duo.on }));
+vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
+// The system bar's items are UIKit bar buttons; here each one draws as a
+// labelled button inside its toolbar, so slots, labels and order are readable.
+vi.mock("../../components/ui/Toolbar", async () => {
+  const { createElement } = await import("react");
+  const Button = (props: {
+    accessibilityLabel: string;
+    disabled?: boolean;
+    onPress?: () => void;
+  }) =>
+    createElement("button", {
+      "aria-label": props.accessibilityLabel,
+      disabled: props.disabled,
+      onClick: props.onPress,
+    });
+  const MenuAction = (props: { children?: unknown; disabled?: boolean; onPress?: () => void }) =>
+    createElement(
+      "button",
+      { disabled: props.disabled, onClick: props.onPress },
+      props.children as never,
+    );
+  const Menu = Object.assign(
+    (props: { accessibilityLabel: string }) =>
+      createElement("div", { "data-menu": "true", "aria-label": props.accessibilityLabel }),
+    { Action: MenuAction },
+  );
+  const Root = (props: { placement?: string; children?: unknown }) =>
+    createElement("div", { "data-toolbar": props.placement }, props.children as never);
+  return { Toolbar: Object.assign(Root, { Button, Menu, MenuAction }) };
 });
 vi.mock("../../components/ui/GlassSurface", async () => {
   const { createElement } = await import("react");
@@ -1294,54 +1315,7 @@ it("viewerActive false gates input without ending or wiping the attachment", asy
   }
 });
 
-it("puts Back, End and Keyboard on the iPhone Duo's edge rail, with no top bar", async () => {
-  reset();
-  duo.on = true;
-  const screen = setup();
-  try {
-    await screen.start();
-    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
-    const rail = screen.container.querySelector('[data-testid="terminal-duo-rail"]')!;
-    expect(rail).not.toBeNull();
-    // Every control is on the rail, once: no top bar title and no corner button.
-    for (const label of ["Back", "End terminal", "Show keyboard"]) {
-      expect(screen.container.querySelectorAll(`[aria-label="${label}"]`), label).toHaveLength(1);
-      expect(rail.querySelector(`[aria-label="${label}"]`), label).not.toBeNull();
-    }
-    expect(screen.container.textContent).not.toContain("Terminal");
-    // Every rail target is the Terminal variant: 48x48 in the 56 pt column,
-    // so 4 pt on each side. The native menu trigger draws its own 48 pt child.
-    const railWidth = Number.parseFloat((rail as HTMLElement).style.width);
-    expect(railWidth).toBe(56);
-    const targets = [...rail.querySelectorAll<HTMLElement>("button")];
-    expect(targets.length).toBeGreaterThan(0);
-    for (const target of targets) {
-      const rect =
-        target.getAttribute("data-menu") === "true"
-          ? (target.firstElementChild as HTMLElement).style
-          : { width: `${target.dataset.width}px`, height: `${target.dataset.height}px` };
-      expect([rect.width, rect.height], target.getAttribute("aria-label") ?? "menu").toEqual([
-        "48px",
-        "48px",
-      ]);
-    }
-    expect((railWidth - 48) / 2).toBe(4);
-    // Keyboard is pinned to the rail's foot.
-    const bottom = rail.querySelector('[data-testid="duo-edge-rail-bottom"]')!;
-    expect(bottom.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();
-    await screen.press("Show keyboard");
-    expect(mocks.sendKey).toHaveBeenCalledOnce();
-    await screen.press("End terminal");
-    await confirmDialog();
-    expect(mocks.cancel).toHaveBeenCalledTimes(1);
-    expect(mocks.goBack).toHaveBeenCalledTimes(1);
-  } finally {
-    await screen.dispose();
-    duo.on = false;
-  }
-});
-
-it("orders the Duo rail exactly, with the text size control between Back and End", async () => {
+it("puts Back, the text size control, End and Keyboard on the Duo's one system rail", async () => {
   reset();
   duo.on = true;
   fontMenu.withItems = true;
@@ -1349,33 +1323,32 @@ it("orders the Duo rail exactly, with the text size control between Back and End
   try {
     await screen.start();
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
-    const rail = screen.container.querySelector('[data-testid="terminal-duo-rail"]')!;
-    // The real rail: buttons in draw order, the group rule as its 24x1 View.
-    const order = [...rail.querySelectorAll<HTMLElement>("button, div")]
-      .filter((element) => element.tagName === "BUTTON" || element.style.height === "1px")
-      .map((element) =>
-        element.tagName === "BUTTON" ? element.getAttribute("aria-label") : "divider",
-      );
-    // iOS: one native Terminal options menu; Android: the two size buttons.
-    // The pinned group draws its own divider above Keyboard.
-    expect(order).toEqual(
-      isAndroid
-        ? [
-            "Back",
-            "divider",
-            "Smaller text",
-            "Larger text",
-            "End terminal",
-            "divider",
-            "Show keyboard",
-          ]
-        : ["Back", "divider", "Terminal options", "End terminal", "divider", "Show keyboard"],
-    );
-    if (!isAndroid) {
-      expect(rail.querySelector('[aria-label="Terminal options"]')!.getAttribute("data-menu")).toBe(
-        "true",
-      );
+    const rail = screen.container.querySelector('[data-toolbar="right"]');
+    expect(rail).not.toBeNull();
+    // Every control is on the rail, once: no top bar title and no corner button.
+    for (const label of ["Back", "End terminal", "Show keyboard"]) {
+      expect(screen.container.querySelectorAll(`[aria-label="${label}"]`), label).toHaveLength(1);
+      expect(rail!.querySelector(`[aria-label="${label}"]`), label).not.toBeNull();
     }
+    expect(screen.container.textContent).not.toContain("Terminal");
+    // The shared slot order: Back leads, the screen's actions follow, and
+    // Keyboard is last at the foot. The text size control is one native
+    // menu, on Android too, between Back and End.
+    const order = [...rail!.querySelectorAll("button, [data-menu]")].map((item) =>
+      item.getAttribute("aria-label"),
+    );
+    expect(order[0]).toBe("Back");
+    expect(order[order.length - 1]).toBe("Show keyboard");
+    expect(order.indexOf("End terminal")).toBeGreaterThan(1);
+    expect(order).toContain("Terminal options");
+    expect(order).not.toContain("Smaller text");
+    expect(order).not.toContain("Larger text");
+    await screen.press("Show keyboard");
+    expect(mocks.sendKey).toHaveBeenCalledOnce();
+    await screen.press("End terminal");
+    await confirmDialog();
+    expect(mocks.cancel).toHaveBeenCalledTimes(1);
+    expect(mocks.goBack).toHaveBeenCalledTimes(1);
   } finally {
     await screen.dispose();
     duo.on = false;
@@ -1390,12 +1363,11 @@ it("names the Duo rail's Keyboard control for what it does in each keyboard stat
   try {
     await screen.start();
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
-    const keyboardLabel = () =>
-      screen.container
-        .querySelector(
-          '[data-testid="terminal-duo-rail"] [data-testid="duo-edge-rail-bottom"] button',
-        )!
-        .getAttribute("aria-label");
+    // Keyboard is the rail's last slot, at the foot of the bar.
+    const keyboardLabel = () => {
+      const buttons = [...screen.container.querySelectorAll<HTMLElement>("[data-toolbar] button")];
+      return buttons[buttons.length - 1]!.getAttribute("aria-label");
+    };
     expect(keyboardLabel()).toBe("Show keyboard");
     // Asked for keys with no IME (a hardware keyboard): the key row alone is up.
     await screen.press("Show keyboard");
@@ -1416,7 +1388,8 @@ it("keeps the top bar and the corner Keyboard off the Duo", async () => {
   try {
     await screen.start();
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
-    expect(screen.container.querySelector('[data-testid="terminal-duo-rail"]')).toBeNull();
+    // Not a Duo: no system rail is drawn at all.
+    expect(screen.container.querySelector("[data-toolbar]")).toBeNull();
     expect(screen.container.textContent).toContain("Terminal");
     expect(screen.container.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();
   } finally {
@@ -1476,10 +1449,10 @@ it("reserves the Duo band once on the live Terminal and clears the IME above it"
     // Suspended input is not a reason to let the terminal run under the IME.
     await screen.blur();
     expect(slot().style.paddingBottom).toBe("300px");
-    // A system band narrower than the design column keeps the 56 pt column.
+    // The system bar decides its band: a narrow safe area reserves only itself.
     mocks.safe.right = 47;
     await act(async () => ime.set({ isVisible: false, height: 0 }));
-    expect(slot().style.marginRight).toBe("56px");
+    expect(slot().style.marginRight).toBe("47px");
   } finally {
     await act(async () => ime.set({ isVisible: false, height: 0 }));
     await screen.dispose();
@@ -1504,7 +1477,7 @@ it("reserves the Duo band once on the refused Terminal and still dismisses it", 
       },
     });
     expect(screen.container.textContent).toContain("Another Terminal is still running.");
-    // The refusal's Back column reserves the same single band: max(56, 84).
+    // The refusal's Back rail reserves the same single system band, 84 pt.
     const refusal = [...screen.container.querySelectorAll<HTMLElement>("div")].find(
       (element) =>
         element.style.marginRight !== "" &&
@@ -1570,18 +1543,16 @@ it("keeps two complete rows and one Dismiss above the IME on a short Galaxy wind
     expect(screen.container.querySelector('[aria-label="Dismiss keyboard"]')).toBeNull();
 
     await act(async () => ime.set({ isVisible: true, height: 224 }));
-    // The key row gives way to the two-row grid; Dismiss, Back, both text size
-    // controls and End stay reachable, and the corner control does not double
+    // The key row gives way to the two-row grid; Dismiss, Back, the one text
+    // size menu and End stay reachable, and the corner control does not double
     // the Hide target.
     expect(screen.container.querySelector('[aria-label="Dismiss keyboard"]')).not.toBeNull();
     expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
-    for (const label of [
-      "Back",
-      ...(isAndroid ? ["Smaller text", "Larger text"] : ["Terminal options"]),
-      "End terminal",
-    ]) {
+    for (const label of ["Back", "Terminal options", "End terminal"]) {
       expect(screen.container.querySelectorAll(`[aria-label="${label}"]`), label).toHaveLength(1);
     }
+    expect(screen.container.querySelector('[aria-label="Smaller text"]')).toBeNull();
+    expect(screen.container.querySelector('[aria-label="Larger text"]')).toBeNull();
     // One native attachment, still admitted, and no second reservation.
     expect(screen.container.querySelectorAll("[data-terminal-surface]")).toHaveLength(1);
     expect(mocks.reserve).toHaveBeenCalledTimes(1);
@@ -1922,8 +1893,9 @@ it("keeps the keyboard trigger and the grid stable when the corner row cannot fi
 
 it("fills the screen edge to edge on a folded and an unfolded phone", async () => {
   // The cover and the inner display differ only in width: the grid still owns
-  // the whole safe column, and the corner key row below it is Terminal-colored
-  // chrome rather than a gray band over the screen background.
+  // the whole safe column, the corner key row below it is Terminal-colored
+  // chrome rather than a gray band over the screen background, and the native
+  // surface keeps one readable text margin of its own.
   for (const width of [412, 800]) {
     reset();
     mocks.window.width = width;
@@ -1936,6 +1908,8 @@ it("fills the screen edge to edge on a folded and an unfolded phone", async () =
       )!;
       expect(slot.style.marginLeft, `${width} dp left gutter`).toBe("0px");
       expect(slot.style.marginRight, `${width} dp right gutter`).toBe("0px");
+      // The readable margin belongs to the renderer itself, in every posture.
+      expect(mocks.surfaceProps?.contentInsetLeft, `${width} dp text inset`).toBe(10);
       const row = screen.container.querySelector('[aria-label="Show keyboard"]')
         ?.parentElement as HTMLElement | null;
       expect(row?.style.minHeight, `${width} dp key row`).toBe("48px");
@@ -1946,5 +1920,30 @@ it("fills the screen edge to edge on a folded and an unfolded phone", async () =
     } finally {
       await screen.dispose();
     }
+  }
+});
+
+it("reserves each safe-area side on the wrapper and the text margin in the surface", async () => {
+  // The three window obstructions are separate sources: the capsule side, the
+  // Duo rail side and the home indicator each keep their own edge, never one
+  // symmetric padding, and the renderer adds its readable margin inside them.
+  reset();
+  mocks.safe.left = 59;
+  mocks.safe.right = 84;
+  mocks.safe.bottom = 34;
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const slot = [...screen.container.querySelectorAll<HTMLElement>("div")].find(
+      (element) => element.style.marginRight !== "" && element.style.paddingBottom !== "",
+    )!;
+    expect(slot.style.marginLeft).toBe("59px");
+    expect(slot.style.marginRight).toBe("84px");
+    expect(slot.style.paddingBottom).toBe("34px");
+    // Text and selection start from the renderer's own inset, not the wrapper.
+    expect(mocks.surfaceProps?.contentInsetLeft).toBe(10);
+  } finally {
+    await screen.dispose();
   }
 });

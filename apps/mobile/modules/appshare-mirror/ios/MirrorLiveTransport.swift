@@ -492,8 +492,10 @@ private final class MirrorLiveSocket: MirrorLink, MirrorRoundTripLink {
       let cap: Int
       switch bytes[0] {
       case 1: cap = 32 << 20
+      case 14: cap = MirrorCursorShape.headerBytes + MirrorCursorShape.maxPNGBytes
       case 32: cap = 12 << 20
       case 43: cap = 16 << 10
+      case 50: cap = 64 // one CursorKind JSON
       case 207: cap = 512
       case 209: cap = 45 + (64 << 10)
       case 210: cap = 37 + 4096 // MacTerminal.Frame header plus its maximum chunk
@@ -503,6 +505,12 @@ private final class MirrorLiveSocket: MirrorLink, MirrorRoundTripLink {
       if bytes[0] == 215, length > cap, length <= 4 << 20, !terminalMode {
         // Artwork is optional: drain an oversized body instead of ending the
         // link, up to the ordinary packet limit.
+        discard(length, end: end)
+        return
+      }
+      if bytes[0] == 14 || bytes[0] == 50, length > cap, length <= 4 << 20, !terminalMode {
+        // The Mac's pointer shape is display-only too: an oversized body is
+        // dropped, never the link.
         discard(length, end: end)
         return
       }

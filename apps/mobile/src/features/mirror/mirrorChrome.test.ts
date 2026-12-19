@@ -1,8 +1,8 @@
 /**
- * Chrome geometry matrix from the Neon rail spec: one horizontal grammar for
- * Galaxy and iPad (top bar + bottom corner band), the right rail only for the
- * Duo, the banner and IME bands reserved before the picture, and the picture
- * slot never overlapping a control.
+ * Chrome geometry matrix from the Neon rail spec: the horizontal grammar (top
+ * bar + bottom corner band) on Galaxy, iPad and iPhone, the system's side bar
+ * wherever UIKit stands its bars on an edge, the banner and IME bands reserved
+ * before the picture, and the picture slot never overlapping a control.
  */
 
 import { describe, expect, test } from "vite-plus/test";
@@ -12,15 +12,14 @@ import {
   deriveChooserSlot,
   deriveMatchRequestRect,
   deriveMirrorChrome,
-  duoRailSlots,
-  duoRailStackHeight,
+  foldBarAuditLine,
   matchRequestSize,
   mirrorBarPlacement,
   mirrorChromeDevice,
-  mirrorHingeOpening,
   mirrorTopBarFit,
   mirrorTopBarRow,
   restingChromeInput,
+  windowIsSmallerThanScreen,
   type MirrorChromeInput,
 } from "./mirrorChrome.ts";
 import type { MirrorHinge, MirrorRect } from "./mirrorLayout.ts";
@@ -105,45 +104,11 @@ describe("device class resolution", () => {
   });
 });
 
-describe("session controls: the side bar only on an open Duo held sideways", () => {
-  const sideways = { width: 951, height: 669 };
-  const upright = { width: 669, height: 951 };
-  const square = { width: 700, height: 700 };
-  const at = (
-    verticalBarEdge: "none" | "left" | "right",
-    hinge: "open" | "flat" | "unknown",
-    surface: { width: number; height: number },
-  ) => mirrorBarPlacement({ verticalBarEdge, hinge, surface });
-
-  test("sideways, an open hinge and a left or right edge choose the side bar", () => {
-    for (const edge of ["left", "right"] as const) {
-      expect(at(edge, "open", sideways), edge).toBe("verticalBar");
-    }
-  });
-
-  test("upright, square, flat, unknown and missing edge stay horizontal", () => {
-    expect(at("right", "open", upright)).toBe("topStrip");
-    expect(at("right", "open", square)).toBe("topStrip");
-    expect(at("right", "flat", sideways)).toBe("topStrip");
-    expect(at("right", "unknown", sideways)).toBe("topStrip");
-    expect(at("none", "open", sideways)).toBe("topStrip");
-  });
-
-  test("the hinge signal folds into open, flat or unknown", () => {
-    expect(mirrorHingeOpening({ hinge: verticalHinge(446, 1350), hasHinge: true })).toBe("open");
-    expect(
-      mirrorHingeOpening({
-        hinge: { ...verticalHinge(446, 1350), bent: false },
-        hasHinge: true,
-      }),
-    ).toBe("flat");
-    expect(mirrorHingeOpening({ hinge: null, hasHinge: false })).toBe("unknown");
-    expect(mirrorHingeOpening({ hinge: null, hasHinge: true, verticalBarEdge: "right" })).toBe(
-      "open",
-    );
-    expect(mirrorHingeOpening({ hinge: null, hasHinge: true, verticalBarEdge: "none" })).toBe(
-      "flat",
-    );
+describe("session controls follow the system's vertical bar", () => {
+  test("a reported left or right edge chooses the side bar, none keeps the strip", () => {
+    expect(mirrorBarPlacement({ verticalBarEdge: "left" })).toBe("verticalBar");
+    expect(mirrorBarPlacement({ verticalBarEdge: "right" })).toBe("verticalBar");
+    expect(mirrorBarPlacement({ verticalBarEdge: "none" })).toBe("topStrip");
   });
 });
 
@@ -161,7 +126,7 @@ describe("reserved bands and picture slot", () => {
         }),
       );
       expect(chrome.device).toBe("ipad");
-      expect(chrome.duoRail).toBeNull();
+      expect(chrome.sideBar).toBeNull();
       expect(chrome.topBar).toEqual({ x: 0, y: 28, width: window.width, height: 52 });
       expect(chrome.content.width).toBe(window.width);
     }
@@ -178,49 +143,146 @@ describe("reserved bands and picture slot", () => {
     );
     expect(chrome.device).toBe("duo");
     expect(chrome.vertical).toBe(false);
-    expect(chrome.duoRail).toBeNull();
-    // The strip clears the safe top and the picture starts under it.
-    expect(chrome.topBar).toEqual({ x: 0, y: 36, width: 900, height: 52 });
+    expect(chrome.sideBar).toBeNull();
+    // The strip clears the safe top and the picture starts under it. The
+    // strip itself keeps the fold's page, so it never spans the band.
+    expect(chrome.topBar).toEqual({ x: 0, y: 36, width: 438, height: 52 });
     expect(chrome.content.y).toBe(92);
-    expect(chrome.content.width).toBe(900);
+    // The fold is in the way: the picture keeps one page, clear of the band
+    // (the wider side; a tie keeps the leading page).
+    expect(chrome.content.x).toBe(0);
+    expect(chrome.content.width).toBe(438);
   });
 
-  test("Duo landscape: the same flush edge rail, picture full up to the rail", () => {
-    const window = { width: 1350, height: 900 };
-    const safeArea = { top: 32, bottom: 20, left: 0, right: 0 };
-    const chrome = deriveMirrorChrome(
-      base({
-        platform: "ios",
-        window,
-        safeArea,
-        hinge: verticalHinge(671, 900),
-        metrics: {
-          ...window,
-          safeArea,
-          hasHinge: true,
-          horizontalSizeClass: "regular",
-          verticalBarEdge: "right",
-        },
-      }),
-    );
-    expect(chrome.duoRail).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
-    expect(chrome.duoRailItems).toEqual({ x: 1294, y: 32, width: 56, height: 848 });
-    expect(chrome.content).toEqual({ x: 0, y: 32, width: 1294, height: 848 });
-    expect(overlap(chrome.content, chrome.duoRail!)).toBe(false);
-  });
-
-  test("Duo upright with a vertical crease: the horizontal strip, no rail", () => {
-    const window = { width: 900, height: 1350 };
-    const safeArea = { top: 32, bottom: 20, left: 0, right: 0 };
+  test("Duo folded portrait: the top bar shares the band with the status block", () => {
+    const window = { width: 466, height: 678 };
+    // The status bar hidden by the Mirror leaves a short safe top; the block
+    // still reaches below it and is the band that matters.
+    const safeArea = { top: 24, bottom: 34, left: 0, right: 0 };
+    const status = { kind: "occlusion" as const, x: 266, y: 0, width: 200, height: 82 };
+    const camera = { kind: "occlusion" as const, x: 399.67, y: 29.33, width: 37, height: 37 };
     const chrome = deriveMirrorChrome(
       base({
         platform: "ios",
         duo: true,
         window,
         safeArea,
-        hinge: verticalHinge(446, 1350),
-        // Even with the system's side bar reported, an upright surface keeps
-        // the strip: the picture is not wider than it is tall.
+        metrics: {
+          ...window,
+          safeArea,
+          hasHinge: true,
+          horizontalSizeClass: "compact",
+          verticalBarEdge: "none",
+          reservedRegions: [camera, status],
+        },
+      }),
+    );
+    expect(chrome.device).toBe("duo");
+    expect(chrome.topBar).not.toBeNull();
+    // The bar keeps the free end of the band: no control sits under the
+    // status block, and the page below clears the whole band.
+    expect(overlap(chrome.topBar!, status)).toBe(false);
+    expect(chrome.topBar!.x + chrome.topBar!.width).toBeLessThanOrEqual(status.x);
+    expect(chrome.topBar!.y).toBe(0);
+    expect(chrome.content.y).toBeGreaterThanOrEqual(status.height);
+  });
+
+  test("Duo folded portrait: a leading status block pushes the bar right", () => {
+    const window = { width: 466, height: 678 };
+    const safeArea = { top: 82, bottom: 34, left: 0, right: 0 };
+    const status = { kind: "occlusion" as const, x: 0, y: 0, width: 200, height: 82 };
+    const chrome = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        duo: true,
+        window,
+        safeArea,
+        metrics: {
+          ...window,
+          safeArea,
+          hasHinge: true,
+          horizontalSizeClass: "compact",
+          verticalBarEdge: "none",
+          reservedRegions: [status],
+        },
+      }),
+    );
+    expect(chrome.topBar).not.toBeNull();
+    expect(overlap(chrome.topBar!, status)).toBe(false);
+    expect(chrome.topBar!.x).toBeGreaterThanOrEqual(status.x + status.width);
+  });
+
+  test("Duo portrait keeps the Keyboard toggle in the bar, never beside the key strip", () => {
+    const window = { width: 900, height: 1350 };
+    const safeArea = { top: 32, bottom: 20, left: 0, right: 0 };
+    for (const keys of [{ keyboardReservedHeight: 300 }, { keysOpen: true }]) {
+      const chrome = deriveMirrorChrome(
+        base({
+          platform: "ios",
+          duo: true,
+          window,
+          safeArea,
+          hinge: verticalHinge(446, 1350),
+          ...keys,
+        }),
+      );
+      expect(chrome.device).toBe("duo");
+      expect(chrome.keysStrip).not.toBeNull();
+      // The bar owns the one toggle, and its slot sits inside the bar.
+      expect(chrome.keyboardInTopBar).toBe(true);
+      expect(chrome.keyboardButton).not.toBeNull();
+      expect(overlap(chrome.keyboardButton!, chrome.topBar!)).toBe(true);
+      // Nothing round floats at the strip's end.
+      expect(overlap(chrome.keyboardButton!, chrome.keysStrip!)).toBe(false);
+    }
+  });
+
+  test("Duo landscape: the system bar floats, the picture runs under it to the edge", () => {
+    const window = { width: 1350, height: 900 };
+    const safeArea = { top: 32, bottom: 20, left: 0, right: 56 };
+    const at = (bent: boolean | null) =>
+      deriveMirrorChrome(
+        base({
+          platform: "ios",
+          window,
+          safeArea,
+          hinge: { ...verticalHinge(671, 900), bent },
+          metrics: {
+            ...window,
+            safeArea,
+            hasHinge: true,
+            horizontalSizeClass: "regular",
+            verticalBarEdge: "right",
+          },
+        }),
+      );
+    // A flat report is one picture across the crease, up to the bar.
+    const flat = at(false);
+    expect(flat.sideBar).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
+    expect(flat.sideBarItems).toEqual({ x: 1294, y: 32, width: 56, height: 848 });
+    expect(flat.content).toEqual({ x: 0, y: 32, width: 1350, height: 848 });
+    // iOS reports the active band with no angle: it still divides, and the
+    // picture keeps the wider page on the far side of the bar.
+    for (const bent of [true, null]) {
+      const chrome = at(bent);
+      expect(chrome.content, `bent ${bent}`).toEqual({ x: 687, y: 32, width: 663, height: 848 });
+      // The bar floats over the picture; the crease is what the picture avoids.
+      expect(chrome.content.x, `bent ${bent}`).toBeGreaterThanOrEqual(671 + 8);
+    }
+  });
+
+  test("Duo landscape: the stream centres between the insets, deeper one on both ends", () => {
+    const window = { width: 951, height: 669 };
+    // The real Duo's inner display in landscape: no status area above, the home
+    // indicator below, and the system bar's column on the right.
+    const safeArea = { top: 0, bottom: 34, left: 0, right: 84 };
+    const chrome = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        window,
+        safeArea,
+        duo: true,
+        hinge: null,
         metrics: {
           ...window,
           safeArea,
@@ -230,15 +292,52 @@ describe("reserved bands and picture slot", () => {
         },
       }),
     );
-    expect(chrome.device).toBe("duo");
-    expect(chrome.vertical).toBe(false);
-    expect(chrome.topBar).not.toBeNull();
-    expect(chrome.duoRail).toBeNull();
+    // One inset on both ends, so the slot's centre is the window's: a Fit picture
+    // inside it has the same black band above and below, never a top offset.
+    expect(chrome.content.y).toBe(34);
+    expect(chrome.content.y + chrome.content.height).toBe(669 - 34);
+    expect(chrome.content.y + chrome.content.height / 2).toBe(669 / 2);
+    // The bar's own lane still starts at the true safe top.
+    expect(chrome.sideBarItems?.y).toBe(0);
+  });
+
+  test("Duo upright with a vertical crease: the strip until the system reports its bar", () => {
+    const window = { width: 900, height: 1350 };
+    const safeArea = { top: 32, bottom: 20, left: 0, right: 56 };
+    const at = (verticalBarEdge: "none" | "right") =>
+      deriveMirrorChrome(
+        base({
+          platform: "ios",
+          duo: true,
+          window,
+          safeArea,
+          hinge: verticalHinge(446, 1350),
+          metrics: {
+            ...window,
+            safeArea,
+            hasHinge: true,
+            horizontalSizeClass: "regular",
+            verticalBarEdge,
+          },
+        }),
+      );
+    const strip = at("none");
+    expect(strip.vertical).toBe(false);
+    expect(strip.topBar).not.toBeNull();
+    expect(strip.sideBar).toBeNull();
+    // Without the bar the picture still keeps one page of the fold.
+    expect(strip.content.x).toBe(0);
+    expect(strip.content.width).toBe(438);
+    // With the bar reported, the picture keeps to the wider pane, clear of the fold.
+    const bar = at("right");
+    expect(bar.vertical).toBe(true);
+    expect(bar.sideBar).toEqual({ x: 844, y: 0, width: 56, height: 1350 });
+    expect(bar.content).toEqual({ x: 462, y: 32, width: 438, height: 1298 });
   });
 
   test("Duo landscape, horizontal crease at 420: split picture stops above it, merged spans", () => {
     const window = { width: 900, height: 840 };
-    const safeArea = { top: 24, bottom: 20, left: 0, right: 0 };
+    const safeArea = { top: 24, bottom: 20, left: 0, right: 56 };
     const metrics = {
       ...window,
       safeArea,
@@ -260,19 +359,51 @@ describe("reserved bands and picture slot", () => {
     );
     expect(split.device).toBe("duo");
     expect(split.vertical).toBe(true);
-    expect(split.content).toEqual({ x: 0, y: 24, width: 844, height: 388 });
+    expect(split.content).toEqual({ x: 0, y: 24, width: 900, height: 388 });
     expect(split.content.y + split.content.height).toBe(420 - 8);
     // Split off (no hinge passed): one picture spans the fold to the safe floor.
     const merged = deriveMirrorChrome(
       base({ platform: "ios", duo: true, window, safeArea, hinge: null, metrics }),
     );
-    expect(merged.content).toEqual({ x: 0, y: 24, width: 844, height: 796 });
+    expect(merged.content).toEqual({ x: 0, y: 24, width: 900, height: 796 });
     expect(merged.content.y + merged.content.height).toBe(840 - 20);
   });
 
-  test("Duo key strip stops at the rail so the rail stays one column", () => {
-    const window = { width: 1350, height: 900 };
+  test("Duo clamshell: the bar takes the lower page, the picture the upper one", () => {
+    const window = { width: 900, height: 1350 };
     const safeArea = { top: 32, bottom: 20, left: 0, right: 0 };
+    const hinge = horizontalHinge(700, 900);
+    const chrome = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        duo: true,
+        window,
+        safeArea,
+        hinge,
+        metrics: {
+          ...window,
+          safeArea,
+          hasHinge: true,
+          horizontalSizeClass: "compact",
+          verticalBarEdge: "none",
+          reservedRegions: [],
+        },
+      }),
+    );
+    expect(chrome.device).toBe("duo");
+    expect(chrome.vertical).toBe(false);
+    // The picture owns the upper page, from the safe top to the crease.
+    expect(chrome.content).toEqual({ x: 0, y: 32, width: 900, height: 700 - 8 - 32 });
+    // The controls own the lower page, wholly under the crease.
+    expect(chrome.topBar).toEqual({ x: 0, y: 700 + 8 + 8 + 4, width: 900, height: 52 });
+    expect(overlap(chrome.content, chrome.topBar!)).toBe(false);
+    const creaseBand = { x: 0, y: 692, width: 900, height: 16 };
+    expect(overlap(chrome.topBar!, creaseBand)).toBe(false);
+  });
+
+  test("Duo key strip spans the keyboard width; the rail floats over its end", () => {
+    const window = { width: 1350, height: 900 };
+    const safeArea = { top: 32, bottom: 20, left: 0, right: 56 };
     const chrome = deriveMirrorChrome(
       base({
         platform: "ios",
@@ -290,58 +421,14 @@ describe("reserved bands and picture slot", () => {
         },
       }),
     );
-    expect(chrome.keysStrip).toEqual({ x: 0, y: 500 - 44, width: 1294, height: 44 });
-    expect(overlap(chrome.keysStrip!, chrome.duoRail!)).toBe(false);
-    // The panel extends behind the IME and keeps its Keyboard item just above it.
-    expect(chrome.duoRail).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
-    expect(chrome.duoRailItems).toEqual({ x: 1294, y: 32, width: 56, height: 468 });
-  });
-
-  test("Duo right band: one width, the bar limits only move targets inside it", () => {
-    const metrics = {
-      width: 1350,
-      height: 900,
-      safeArea: { top: 32, bottom: 20, left: 44, right: 44 },
-      hasHinge: true,
-      horizontalSizeClass: "regular" as const,
-      verticalBarEdge: "right" as const,
-    };
-    const pending = deriveMirrorChrome(
-      base({
-        platform: "ios",
-        duo: true,
-        window: { width: 1350, height: 900 },
-        safeArea: metrics.safeArea,
-        hinge: null,
-        metrics,
-      }),
-    );
-    // No bar report yet: R = max(56, 44) is one flush band (1350 - 56 = 1294).
-    // The bar's own limits only move the targets inside that panel, and none
-    // are reported here.
-    expect(pending.duoRail).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
-    expect(pending.duoRailItems).toEqual({ x: 1294, y: 32, width: 56, height: 848 });
-    expect(pending.content.x + pending.content.width).toBe(1294);
-
-    const confirmed = deriveMirrorChrome(
-      base({
-        platform: "ios",
-        duo: true,
-        window: { width: 1350, height: 900 },
-        safeArea: metrics.safeArea,
-        hinge: null,
-        metrics: {
-          ...metrics,
-          rightBarInsets: { top: 60, bottom: 20, left: 0, right: 0 },
-        },
-      }),
-    );
-    // Confirmed bar: the band is reclaimed once, still the 56 pt design
-    // column (44 is narrower), and the axis is W - R/2.
-    expect(confirmed.duoRail).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
-    expect(confirmed.duoRailItems).toEqual({ x: 1294, y: 60, width: 56, height: 820 });
-    expect(confirmed.duoRailLayout!.axisX).toBe(1322);
-    expect(confirmed.content.x + confirmed.content.width).toBe(1294);
+    // The row is as wide as the keyboard under it; the rail draws over the end,
+    // so the row's content keeps a trailing pad for the rail instead of stopping
+    // short of it and leaving a bare gap.
+    expect(chrome.keysStrip).toEqual({ x: 0, y: 500 - 44, width: 1350, height: 44 });
+    expect(overlap(chrome.keysStrip!, chrome.sideBar!)).toBe(true);
+    // The column runs behind the IME; its items stop at the safe floor.
+    expect(chrome.sideBar).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
+    expect(chrome.sideBarItems).toEqual({ x: 1294, y: 32, width: 56, height: 848 });
   });
 
   test("keyboard open: the accessory strip is reserved above the IME", () => {
@@ -376,9 +463,9 @@ describe("reserved bands and picture slot", () => {
 
 /**
  * The Galaxy grammar (rail spec §2.1, §3.2, §7): Android is always the Galaxy
- * chrome. Folded cover, unfolded flat, book and tabletop keep the same
- * horizontal top bar and justified bottom band; the right column is the Duo's
- * alone, even when a vertical (book) crease is reported.
+ * chrome. Folded cover and unfolded flat keep the horizontal top bar and
+ * justified bottom band; the right column is the Duo's alone. A bent fold
+ * splits the window into pages (below).
  */
 describe("Galaxy grammar (rail spec §2.1, §3.2, §7): exact-rect posture fixtures", () => {
   type GalaxyFixture = {
@@ -438,28 +525,6 @@ describe("Galaxy grammar (rail spec §2.1, §3.2, §7): exact-rect posture fixtu
       keyboardInTopBar: false,
       content: { x: 0, y: 84, width: 844, height: 552 },
     },
-    {
-      name: "book posture, vertical hinge 712x844",
-      window: { width: 712, height: 844 },
-      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
-      hinge: verticalHinge(356, 844),
-      topBar: { x: 0, y: 24, width: 712, height: 56 },
-      bottomBand: { x: 0, y: 772, width: 712, height: 56 },
-      keyboardButton: { x: 652, y: 776, width: 48, height: 48 },
-      keyboardInTopBar: false,
-      content: { x: 0, y: 84, width: 712, height: 684 },
-    },
-    {
-      name: "tabletop, horizontal hinge at 420",
-      window: { width: 712, height: 844 },
-      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
-      hinge: horizontalHinge(420, 712),
-      topBar: { x: 0, y: 24, width: 712, height: 56 },
-      bottomBand: { x: 0, y: 772, width: 712, height: 56 },
-      keyboardButton: { x: 652, y: 776, width: 48, height: 48 },
-      keyboardInTopBar: false,
-      content: { x: 0, y: 84, width: 712, height: 328 },
-    },
   ])("$name: horizontal top bar, justified bottom, picture between", (fixture) => {
     const chrome = deriveMirrorChrome(
       base({ window: fixture.window, safeArea: fixture.safeArea, hinge: fixture.hinge }),
@@ -468,8 +533,8 @@ describe("Galaxy grammar (rail spec §2.1, §3.2, §7): exact-rect posture fixtu
     // Duo's right column, never a vertical rail.
     expect(chrome.device).toBe("galaxy");
     expect(chrome.vertical).toBe(false);
-    expect(chrome.duoRail).toBeNull();
-    expect(chrome.duoRailItems).toBeNull();
+    expect(chrome.sideBar).toBeNull();
+    expect(chrome.sideBarItems).toBeNull();
     // Exact reserved bands (§3.2.1, §3.2.3): the top bar, the bottom band
     // justified to the safe edge, and the round button inside one of them.
     expect(chrome.topBar).toEqual(fixture.topBar);
@@ -506,16 +571,7 @@ describe("Galaxy grammar (rail spec §2.1, §3.2, §7): exact-rect posture fixtu
     for (const band of [chrome.topBar!, chrome.bottomBand, chrome.keyboardButton!]) {
       expect(overlap(dock, band)).toBe(false);
     }
-    if (fixture.hinge?.orientation === "horizontal") {
-      // Tabletop (§3.2.4): the picture is capped above the hinge and the
-      // controls stay in the lower deck below it.
-      expect(chrome.content.y + chrome.content.height).toBeLessThanOrEqual(
-        fixture.hinge.rect.y - 8,
-      );
-      expect(chrome.bottomBand.y).toBeGreaterThanOrEqual(
-        fixture.hinge.rect.y + fixture.hinge.rect.height + 8,
-      );
-    }
+    expect(chrome.fold).toBeNull();
   });
 
   test("keys toggled on in the collapsed folded landscape keep a real row", () => {
@@ -533,21 +589,134 @@ describe("Galaxy grammar (rail spec §2.1, §3.2, §7): exact-rect posture fixtu
     expect(chrome.content.y + chrome.content.height).toBe(300 - 4);
     expect(overlap(chrome.keysStrip!, chrome.topBar!)).toBe(false);
   });
+});
 
-  test("tabletop with the IME: picture capped by the hinge, strip in the lower deck", () => {
-    const chrome = deriveMirrorChrome(
-      base({
-        hinge: horizontalHinge(420, 712),
-        keyboardReservedHeight: 300,
-      }),
+/**
+ * A bent Galaxy fold is two pages (Samsung Flex guidance): the stream alone on one, the bar,
+ * corner button and key row on the other, and nothing within 8 dp of the crease.
+ */
+describe("Galaxy fold pages", () => {
+  const crease = (hinge: MirrorHinge): MirrorRect => ({
+    x: hinge.rect.x - 8,
+    y: hinge.rect.y - 8,
+    width: hinge.rect.width + 16,
+    height: hinge.rect.height + 16,
+  });
+  const drawn = (chrome: ReturnType<typeof deriveMirrorChrome>): MirrorRect[] =>
+    [chrome.content, chrome.topBar, chrome.keyboardButton, chrome.keysStrip].filter(
+      (rect): rect is MirrorRect => rect !== null,
     );
+
+  test("Flex: the stream takes the top page, the action row its bottom edge", () => {
+    const hinge = horizontalHinge(420, 712);
+    const chrome = deriveMirrorChrome(base({ hinge }));
+    expect(chrome.content).toEqual({ x: 0, y: 24, width: 712, height: 388 });
+    // One row on the controls page's bottom edge: Keyboard is in it, not in a corner.
+    expect(chrome.topBar).toEqual({ x: 0, y: 772, width: 712, height: 56 });
+    expect(chrome.keyboardButton).toBeNull();
+    expect(chrome.keyboardInTopBar).toBe(true);
+    // The touchpad fills what the crease and the row leave.
+    expect(chrome.fold).toEqual({
+      posture: "flex",
+      picturePage: chrome.content,
+      controlsPage: { x: 0, y: 436, width: 712, height: 392 },
+      glass: { x: 0, y: 0, width: 712, height: 412 },
+      actionRow: { x: 0, y: 772, width: 712, height: 56 },
+      touchpad: { x: 0, y: 436, width: 712, height: 332 },
+    });
+    for (const rect of drawn(chrome)) expect(overlap(rect, crease(hinge))).toBe(false);
+    expect(overlap(chrome.content, chrome.topBar!)).toBe(false);
+  });
+
+  test("Flex: the key row sits between the touchpad and the action row", () => {
+    const chrome = deriveMirrorChrome(base({ hinge: horizontalHinge(420, 712), keysOpen: true }));
+    expect(chrome.keysStrip).toEqual({ x: 0, y: 720, width: 712, height: 48 });
+    expect(chrome.fold?.posture).toBe("flex");
+    if (chrome.fold?.posture !== "flex") throw new Error("expected a Flex plan");
+    expect(chrome.fold.touchpad).toEqual({ x: 0, y: 436, width: 712, height: 280 });
+  });
+
+  test("Flex with the IME under the row keeps the dock; one over it falls back", () => {
+    const hinge = horizontalHinge(420, 712);
+    const docked = deriveMirrorChrome(base({ hinge, keyboardReservedHeight: 300 }));
+    expect(docked.fold?.posture).toBe("flex");
+    // The row rides the IME's top; the touchpad keeps the least real height.
+    expect(docked.topBar).toEqual({ x: 0, y: 488, width: 712, height: 56 });
+    // No room for the key row between the crease and the row: the bar owns Keyboard.
+    expect(docked.keysStrip).toBeNull();
+    expect(docked.keyboardInTopBar).toBe(true);
+    expect(docked.content).toEqual({ x: 0, y: 24, width: 712, height: 388 });
+
+    // The IME reaches the crease: the flat grammar keeps the bar in view above it.
+    const covered = deriveMirrorChrome(base({ hinge, keyboardReservedHeight: 400 }));
+    expect(covered.fold).toBeNull();
+    expect(covered.topBar).toEqual({ x: 0, y: 24, width: 712, height: 56 });
+    expect(covered.content).toEqual({ x: 0, y: 84, width: 712, height: 328 });
+  });
+
+  test("Flex: a page too short for a touchpad and the row falls back to the flat grammar", () => {
+    // Crease bottom 736 leaves 32 pt above the row: under the least touchpad.
+    const chrome = deriveMirrorChrome(base({ hinge: horizontalHinge(720, 712) }));
+    expect(chrome.fold).toBeNull();
     expect(chrome.topBar).toEqual({ x: 0, y: 24, width: 712, height: 56 });
-    expect(chrome.keysStrip).toEqual({ x: 0, y: 496, width: 712, height: 48 });
-    expect(chrome.content).toEqual({ x: 0, y: 84, width: 712, height: 328 });
-    // The hinge caps the picture; the strip sits below hinge + clearance.
-    expect(chrome.content.y + chrome.content.height).toBe(420 - 8);
-    expect(chrome.keysStrip!.y).toBeGreaterThanOrEqual(420 + 8 + 8);
-    expect(overlap(chrome.keysStrip!, chrome.content)).toBe(false);
+  });
+
+  test("book: the controls take one page, the stream the other", () => {
+    const hinge = verticalHinge(356, 844);
+    const chrome = deriveMirrorChrome(base({ hinge }));
+    expect(chrome.vertical).toBe(false);
+    expect(chrome.sideBar).toBeNull();
+    // A centred crease gives the controls the left page, as the layout's book card does.
+    expect(chrome.topBar).toEqual({ x: 0, y: 24, width: 348, height: 56 });
+    expect(chrome.keyboardButton).toEqual({ x: 288, y: 776, width: 48, height: 48 });
+    expect(chrome.topBarHelp).toBe(false);
+    expect(chrome.content).toEqual({ x: 372, y: 24, width: 340, height: 804 });
+    expect(chrome.fold).toEqual({
+      posture: "book",
+      picturePage: chrome.content,
+      controlsPage: { x: 0, y: 24, width: 348, height: 804 },
+      glass: { x: 372, y: 0, width: 340, height: 844 },
+    });
+    for (const rect of drawn(chrome)) expect(overlap(rect, crease(hinge))).toBe(false);
+    expect(overlap(chrome.content, chrome.topBar!)).toBe(false);
+  });
+
+  test("book: a crease left of centre puts the controls on the right page", () => {
+    const hinge = verticalHinge(200, 844);
+    const chrome = deriveMirrorChrome(base({ hinge }));
+    // Hinge centre 204 is left of the window's 356: the wider right page
+    // holds the controls and the stream keeps the left one.
+    expect(chrome.topBar).toEqual({ x: 216, y: 24, width: 496, height: 56 });
+    expect(chrome.keyboardButton).toEqual({ x: 652, y: 776, width: 48, height: 48 });
+    expect(chrome.topBarHelp).toBe(true);
+    expect(chrome.content).toEqual({ x: 0, y: 24, width: 192, height: 804 });
+    expect(chrome.fold).toEqual({
+      posture: "book",
+      picturePage: chrome.content,
+      controlsPage: { x: 216, y: 24, width: 496, height: 804 },
+      glass: { x: 0, y: 0, width: 192, height: 844 },
+    });
+    for (const rect of drawn(chrome)) expect(overlap(rect, crease(hinge))).toBe(false);
+  });
+
+  test("the fold audit names the crease and the bar, and proves they miss", () => {
+    const hinge = verticalHinge(356, 844);
+    const chrome = deriveMirrorChrome(base({ hinge }));
+    expect(foldBarAuditLine(hinge, chrome.topBar!)).toBe(
+      "[mirror] fold=vertical hinge={x:356 y:0 w:8 h:844} bar={x:0 y:24 w:348 h:56} intersect=false",
+    );
+    // The verdict is measured, not written: a bar moved onto the band reports it.
+    expect(foldBarAuditLine(hinge, { x: 350, y: 24, width: 48, height: 56 })).toContain(
+      "intersect=true",
+    );
+  });
+
+  test("an unbent fold and the iOS grammar never split", () => {
+    const flat: MirrorHinge = { ...horizontalHinge(420, 712), bent: false };
+    expect(deriveMirrorChrome(base({ hinge: flat })).fold).toBeNull();
+    expect(
+      deriveMirrorChrome(base({ platform: "ios", hinge: horizontalHinge(420, 712) })).fold,
+    ).toBeNull();
   });
 });
 
@@ -600,7 +769,7 @@ describe("iPad grammar (rail spec §3.1–§3.2, §7)", () => {
       const chrome = ipad(window, safeArea);
       expect(chrome.device).toBe("ipad");
       expect(chrome.vertical).toBe(false);
-      expect(chrome.duoRail).toBeNull();
+      expect(chrome.sideBar).toBeNull();
       // Reserved bands: exact rects, never a right rail on iPad.
       expect(chrome.topBar).toEqual(topBar);
       expect(chrome.topBar!.y).toBe(Math.max(safeArea.top, 24) + 4);
@@ -701,8 +870,8 @@ describe("iPhone grammar (Astra review: the horizontal Neon bar in both orientat
     // The ordinary iPhone is the horizontal grammar in portrait too: no rail.
     expect(portrait.device).toBe("iphone");
     expect(portrait.vertical).toBe(false);
-    expect(portrait.duoRail).toBeNull();
-    expect(portrait.duoRailItems).toBeNull();
+    expect(portrait.sideBar).toBeNull();
+    expect(portrait.sideBarItems).toBeNull();
     expect(portrait.topBar).toEqual({ x: 0, y: 63, width: 393, height: 52 });
     expect(portrait.bottomBand).toEqual({ x: 0, y: 766, width: 393, height: 52 });
     expect(portrait.content).toEqual({ x: 0, y: 119, width: 393, height: 643 });
@@ -895,283 +1064,6 @@ describe("session pill metrics: compact when the regular row does not fit", () =
   });
 });
 
-describe("Duo rail slots (Astra review: Direct Touch, Help, More; Keyboard stays)", () => {
-  const window = { width: 1350, height: 900 };
-  const safeArea = { top: 32, bottom: 20, left: 0, right: 0 };
-  const duoChrome = (overrides: Partial<MirrorChromeInput> = {}) =>
-    deriveMirrorChrome(
-      base({
-        platform: "ios",
-        window,
-        safeArea,
-        hinge: verticalHinge(671, 900),
-        footerSize: 44,
-        metrics: {
-          ...window,
-          safeArea,
-          hasHinge: true,
-          horizontalSizeClass: "regular",
-          verticalBarEdge: "right",
-        },
-        ...overrides,
-      }),
-    );
-  const layoutOf = (chrome: ReturnType<typeof deriveMirrorChrome>) => chrome.duoRailLayout!;
-
-  test("Astra's exact geometry: 44 buttons on the band axis, safe top to safe floor", () => {
-    const chrome = duoChrome();
-    // Flush panel: no outer top/right/bottom margin, square corners.
-    expect(chrome.duoRail).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
-    expect(chrome.duoRailItems).toEqual({ x: 1294, y: 32, width: 56, height: 848 });
-    // The safe top is the only top limit (no pill row); the safe floor the bottom.
-    expect(chrome.duoRailItems!.y).toBe(32);
-    expect(900 - (chrome.duoRailItems!.y + chrome.duoRailItems!.height)).toBe(20);
-    const layout = layoutOf(chrome);
-    expect(layout.axisX).toBe(1322);
-    expect(layout.first).toEqual({ x: 1300, y: 34, width: 44, height: 44 });
-    const slots = duoRailSlots(layout, {
-      inputMode: true,
-      help: true,
-      keyboard: true,
-    });
-    // 44 pt buttons in the 56 pt column: 6 pt on each side.
-    expect(slots.display.x - chrome.duoRailItems!.x).toBe(6);
-    expect(
-      chrome.duoRailItems!.x + chrome.duoRailItems!.width - (slots.display.x + slots.display.width),
-    ).toBe(6);
-    expect(slots.display.width).toBe(44);
-    expect(slots.display.height).toBe(44);
-    // One 4 pt gap, the overlaid 1 pt divider, one 4 pt gap.
-    expect(slots.display.y - layout.first.y).toBe(44 + 4 + 4);
-    expect(slots.inputMode!.y - (slots.display.y + slots.display.height)).toBe(4);
-    // Keyboard is pinned to the last confirmed edge, inside its 2 pt hit slop.
-    expect(slots.keyboard!.y + slots.keyboard!.height).toBe(900 - 20 - 2);
-  });
-
-  test("orders Display, Direct Touch, Help, More and pins Keyboard to the bottom", () => {
-    const slots = duoRailSlots(layoutOf(duoChrome()), {
-      inputMode: true,
-      help: true,
-      keyboard: true,
-    });
-    // Disconnect's first hit frame at 34, then 52 to Display and 48 pt steps.
-    expect(slots.display).toEqual({ x: 1300, y: 86, width: 44, height: 44 });
-    expect(slots.inputMode).toEqual({ x: 1300, y: 134, width: 44, height: 44 });
-    expect(slots.help).toEqual({ x: 1300, y: 182, width: 44, height: 44 });
-    expect(slots.overflow).toEqual({ x: 1300, y: 230, width: 44, height: 44 });
-    expect(slots.keyboard).toEqual({ x: 1300, y: 834, width: 44, height: 44 });
-  });
-
-  test("More moves up when Help folds into it", () => {
-    const slots = duoRailSlots(layoutOf(duoChrome()), {
-      inputMode: true,
-      help: false,
-      keyboard: false,
-    });
-    expect(slots.help).toBeNull();
-    expect(slots.overflow.y).toBe(182);
-    expect(slots.keyboard).toBeNull();
-  });
-
-  test("upper slots follow the rail's scroll and stay inside the scroller", () => {
-    // A cramped column: the IME leaves 168 pt, Keyboard pinned at y154, so
-    // the scroller ends at 150 (one gap above the footer).
-    const cramped = layoutOf(duoChrome({ keyboardReservedHeight: 700 }));
-    expect(cramped.viewport).toEqual({ x: 1294, y: 32, width: 56, height: 168 });
-    expect(cramped.footer).toEqual({ x: 1300, y: 154, width: 44, height: 44 });
-    expect(cramped.scroller).toEqual({ x: 1294, y: 32, width: 56, height: 118 });
-    const options = { inputMode: true, help: true, keyboard: true };
-    const unscrolled = duoRailSlots(cramped, options);
-    expect(unscrolled.display.y).toBe(86);
-    expect(unscrolled.inputMode!.y).toBe(104);
-    // Help and More sit below the fold: clamped to the last visible slot.
-    expect(unscrolled.help!.y).toBe(104);
-    expect(unscrolled.overflow.y).toBe(104);
-    const scrolled = duoRailSlots(cramped, options, 100);
-    // Display scrolled past the top: clamped to the scroller's top.
-    expect(scrolled.display.y).toBe(34);
-    expect(scrolled.inputMode!.y).toBe(34);
-    expect(scrolled.help!.y).toBe(82);
-    expect(scrolled.overflow.y).toBe(104);
-    // Keyboard is pinned and never scrolls.
-    expect(scrolled.keyboard).toEqual(unscrolled.keyboard);
-    expect(scrolled.keyboard!.y).toBe(154);
-    // An overscroll bounce above the top counts as no scroll.
-    expect(duoRailSlots(cramped, options, -30)).toEqual(unscrolled);
-  });
-
-  test("the stack height counts every drawn item", () => {
-    expect(duoRailStackHeight({ inputMode: true, help: true, keyboard: true })).toBe(
-      5 * 44 + 5 * 4 + 4 + 4 + 44,
-    );
-    expect(duoRailStackHeight({ inputMode: false, help: false, keyboard: false })).toBe(
-      3 * 44 + 3 * 4,
-    );
-  });
-});
-
-describe("Duo right band (one width, native bar limits)", () => {
-  const saved = {
-    width: 951,
-    height: 669,
-    safeArea: { top: 0, bottom: 34, left: 0, right: 84 },
-  };
-  const duoChrome = ({
-    metrics,
-    window = { width: saved.width, height: saved.height },
-    safeArea = saved.safeArea,
-    ...overrides
-  }: Partial<MirrorChromeInput> = {}) =>
-    deriveMirrorChrome(
-      base({
-        platform: "ios",
-        duo: true,
-        window,
-        safeArea,
-        hinge: null,
-        ...overrides,
-        metrics: {
-          width: window.width,
-          height: window.height,
-          safeArea,
-          hasHinge: true,
-          horizontalSizeClass: "regular",
-          verticalBarEdge: "right",
-          ...metrics,
-        },
-      }),
-    );
-  const layoutOf = (chrome: ReturnType<typeof deriveMirrorChrome>) => chrome.duoRailLayout!;
-
-  test("951x669 with an 84 pt band: panel 867..951, axis 909, 44/48 targets centred", () => {
-    const bar = { top: 46, bottom: 34, left: 0, right: 0 };
-    const chrome = duoChrome({
-      metrics: { ...saved, rightBarInsets: bar },
-      footerSize: 44,
-    });
-    // One panel of the band itself, flush right; the old code started it at 811.
-    expect(chrome.duoRail).toEqual({ x: 867, y: 0, width: 84, height: 669 });
-    // The tallest observed capsule reserves the top; the safe floor ends the items.
-    expect(chrome.duoRailItems).toEqual({ x: 867, y: 224, width: 84, height: 411 });
-    const layout = layoutOf(chrome);
-    // The panel midpoint stays W - R/2; the controls sit on the capsule's
-    // optical center W - 48.
-    expect(layout.axisX).toBe(909);
-    expect(layout.centerX).toBe(903);
-    expect(layout.first.x).toBe(881);
-    expect(layout.first.x + layout.first.width).toBe(925);
-    expect(layout.centerX - 24).toBe(879);
-    expect(layout.centerX + 24).toBe(927);
-
-    // The capsule floor is a bar limit, not a clearance added to the safe
-    // top: the first hit frame starts at the largest reserve. A 0 or 60-ish
-    // top cannot establish a short capsule, so the photographed tallest
-    // state stays provisional.
-    for (const [safeTop, capsuleBottom, obstruction] of [
-      [0, 46, 0],
-      [20, 46, 0],
-      [46, 20, 0],
-      [46, 80, 0],
-      [0, 46, 80],
-    ] as const) {
-      const varied = duoChrome({
-        metrics: {
-          ...saved,
-          safeArea: { ...saved.safeArea, top: safeTop },
-          rightBarInsets: { ...bar, top: capsuleBottom },
-          ...(obstruction > 0
-            ? {
-                reservedRegions: [
-                  { kind: "occlusion", x: 867, y: 0, width: 84, height: obstruction },
-                ],
-              }
-            : {}),
-        },
-        footerSize: 44,
-      });
-      expect(varied.duoRail, `safe ${safeTop} capsule ${capsuleBottom}`).toEqual(chrome.duoRail);
-      expect(
-        layoutOf(varied).first.y - 2,
-        `safe ${safeTop} capsule ${capsuleBottom} obstruction ${obstruction}`,
-      ).toBe(224);
-    }
-
-    // Scroll moves anchors, never the panel or the pinned footer.
-    const slots = duoRailSlots(layout, { inputMode: true, help: true, keyboard: true }, 120);
-    expect(slots.keyboard).toEqual(layout.footer);
-    expect(chrome.duoRail).toEqual({ x: 867, y: 0, width: 84, height: 669 });
-
-    // The saved small window with a confirmed free lane: 841 x 673, right 47
-    // stays the 56 pt design column, panel 785..841, axis 813.
-    const narrow = duoChrome({
-      window: { width: 841, height: 673 },
-      safeArea: { top: 0, bottom: 34, left: 0, right: 47 },
-      metrics: {
-        width: 841,
-        height: 673,
-        safeArea: { top: 0, bottom: 34, left: 0, right: 47 },
-        rightBarInsets: { top: 0, bottom: 0, left: 0, right: 0 },
-      },
-      footerSize: 44,
-    });
-    expect(narrow.duoRail).toEqual({ x: 785, y: 0, width: 56, height: 673 });
-    expect(layoutOf(narrow).axisX).toBe(813);
-
-    // Zero right inset is the design column, flush.
-    const plain = duoChrome({
-      safeArea: { ...saved.safeArea, right: 0 },
-    });
-    expect(plain.duoRail).toEqual({ x: 895, y: 0, width: 56, height: 669 });
-
-    // Safe top, IME and a stale off-owner frame move the viewport, never the panel.
-    const raised = duoChrome({
-      metrics: {
-        ...saved,
-        safeArea: { ...saved.safeArea, top: 40 },
-        rightBarInsets: bar,
-      },
-      footerSize: 44,
-    });
-    const typing = duoChrome({
-      metrics: { ...saved, rightBarInsets: bar },
-      keyboardReservedHeight: 300,
-      footerSize: 44,
-    });
-    const stale = duoChrome({
-      metrics: {
-        ...saved,
-        rightBarInsets: bar,
-        reservedRegions: [{ kind: "occlusion", x: 951, y: 0, width: 84, height: 669 }],
-      },
-      footerSize: 44,
-    });
-    for (const varied of [raised, typing, stale]) {
-      expect(varied.duoRail).toEqual(chrome.duoRail);
-    }
-    expect(layoutOf(typing).footer!.y + 44 + 2).toBeLessThanOrEqual(669 - 300);
-    expect(layoutOf(stale).fallback).toBe(false);
-  });
-
-  test("a full-height exclusion never leaves a tap inside the band", () => {
-    const chrome = duoChrome({
-      metrics: {
-        ...saved,
-        reservedRegions: [{ kind: "occlusion", x: 867, y: 0, width: 84, height: 669 }],
-      },
-      footerSize: 44,
-    });
-    const layout = layoutOf(chrome);
-    expect(layout.fallback).toBe(true);
-    // The system keeps the band; the 140 pt panel reaches the hardware edge.
-    expect(chrome.duoRail!.x + chrome.duoRail!.width).toBe(951);
-    expect(layout.contentReservation).toBe(140);
-    for (const target of [layout.first, layout.footer!]) {
-      expect(target.x + target.width + 2).toBeLessThanOrEqual(867);
-      expect(target.y + target.height + 2).toBeLessThanOrEqual(669 - 34);
-    }
-  });
-});
-
 describe("picture floor above the IME (iPad 5, Fold H3)", () => {
   test("Galaxy cover landscape keeps a picture row and moves Hide to the bar", () => {
     const chrome = deriveMirrorChrome(
@@ -1198,12 +1090,11 @@ describe("picture floor above the IME (iPad 5, Fold H3)", () => {
       window: { width: 678, height: 466 },
       safeArea: { top: 0, bottom: 34, left: 84, right: 0 },
       keyboardReservedHeight: 306,
-      footerSize: 44,
     });
     const chrome = deriveMirrorChrome(input);
     // The closed cover is not the open inner display: no side bar.
     expect(chrome.device).toBe("duo");
-    expect(chrome.duoRail).toBeNull();
+    expect(chrome.sideBar).toBeNull();
     expect(chrome.topBar).not.toBeNull();
     expect(chrome.content.height).toBeGreaterThanOrEqual(44);
     // A short pane folds the key strip into the bar instead of squeezing the
@@ -1213,7 +1104,6 @@ describe("picture floor above the IME (iPad 5, Fold H3)", () => {
     expect(chrome.keyboardButton).not.toBeNull();
 
     const cramped = deriveMirrorChrome({ ...input, keyboardReservedHeight: 350 });
-    expect(cramped.duoRailLayout).toBeNull();
     expect(cramped.keysStrip).toBeNull();
     expect(cramped.keyboardInTopBar).toBe(true);
   });
@@ -1373,7 +1263,7 @@ test("the chooser header clears the top bar and the Duo rail on every form", () 
       safeArea: form.input.safeArea,
       slot,
       topBar: chrome.topBar,
-      rail: chrome.duoRail,
+      rail: chrome.sideBar,
       bottom: 0,
     });
     // The header row's box: px-4 inside the resolved padding, one 48 pt row.
@@ -1384,7 +1274,7 @@ test("the chooser header clears the top bar and the Duo rail on every form", () 
       height: 48,
     };
     if (chrome.topBar !== null) expect(overlap(header, chrome.topBar), form.name).toBe(false);
-    if (chrome.duoRail !== null) expect(overlap(header, chrome.duoRail), form.name).toBe(false);
+    if (chrome.sideBar !== null) expect(overlap(header, chrome.sideBar), form.name).toBe(false);
   }
 });
 
@@ -1408,16 +1298,16 @@ test("a left rail reserves only its overlap, so the window list keeps its width"
     }),
   );
   // The card pane starts at the left rail's right edge.
-  expect(chrome.duoRail).not.toBeNull();
-  expect(chrome.duoRail!.x).toBe(0);
-  expect(chrome.content.x).toBe(chrome.duoRail!.width);
+  expect(chrome.sideBar).not.toBeNull();
+  expect(chrome.sideBar!.x).toBe(0);
+  expect(chrome.content.x).toBe(chrome.sideBar!.width);
 
   const padding = deriveChooserPadding({
     window,
     safeArea,
     slot: chrome.content,
     topBar: chrome.topBar,
-    rail: chrome.duoRail,
+    rail: chrome.sideBar,
     bottom: 0,
   });
   // The rail is behind the slot's left edge, never its right boundary: no
@@ -1426,6 +1316,39 @@ test("a left rail reserves only its overlap, so the window list keeps its width"
   const listWidth = chrome.content.width - padding.left - padding.right - 32;
   expect(listWidth).toBe(chrome.content.width - 32);
   expect(listWidth).toBeGreaterThan(332);
+});
+
+test("the chooser scrolls its list above the local keyboard", () => {
+  const window = { width: 390, height: 844 };
+  const safeArea = { top: 0, bottom: 0, left: 0, right: 0 };
+  // A slot that reaches behind the IME (the overlay grammar's full window):
+  // the list keeps a bottom inset equal to the covered part, so the last
+  // section can scroll above the keyboard instead of hiding under it.
+  const behind: MirrorRect = { x: 0, y: 0, width: window.width, height: window.height };
+  expect(
+    deriveChooserPadding({
+      window,
+      safeArea,
+      slot: behind,
+      topBar: null,
+      rail: null,
+      bottom: 12,
+      keyboardHeight: 336,
+    }).bottom,
+  ).toBe(336);
+  // A slot already above the IME takes no extra inset.
+  const above: MirrorRect = { x: 0, y: 0, width: window.width, height: window.height - 336 };
+  expect(
+    deriveChooserPadding({
+      window,
+      safeArea,
+      slot: above,
+      topBar: null,
+      rail: null,
+      bottom: 12,
+      keyboardHeight: 336,
+    }).bottom,
+  ).toBe(12);
 });
 
 test("the window chooser stays on one page of an active Duo fold", () => {
@@ -1505,7 +1428,20 @@ test("the window chooser stays on one page of an active Duo fold", () => {
     picture,
   );
 
-  // Open flat (an inactive band) and the closed cover keep the full width.
+  // An active band divides whether or not iOS reports an angle; only a flat
+  // report (or the closed cover, with no band) keeps the full width.
+  for (const bent of [true, null]) {
+    const confined = deriveChooserPadding({
+      window,
+      safeArea,
+      slot,
+      topBar: null,
+      rail: null,
+      bottom: 0,
+      hinge: { ...book, bent },
+    });
+    expect(confined, `bent ${bent}`).toEqual(padding);
+  }
   const flat = deriveChooserPadding({
     window,
     safeArea,
@@ -1518,4 +1454,100 @@ test("the window chooser stays on one page of an active Duo fold", () => {
   expect(flat).toEqual(
     deriveChooserPadding({ window, safeArea, slot, topBar: null, rail: null, bottom: 0 }),
   );
+});
+
+test("a tucked chrome reserves nothing: the picture takes the whole window", () => {
+  const window = { width: 1366, height: 1024 };
+  const chrome = deriveMirrorChrome(
+    base({
+      platform: "ios",
+      iphone: false,
+      window,
+      safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+      tucked: true,
+    }),
+  );
+  expect(chrome.topBar).toBeNull();
+  expect(chrome.keysStrip).toBeNull();
+  expect(chrome.sideBar).toBeNull();
+  expect(chrome.keyboardButton).toBeNull();
+  expect(chrome.content).toEqual({ x: 0, y: 0, width: window.width, height: window.height });
+});
+
+test("the Galaxy corner band follows the Android height class", () => {
+  const at = (height: number) =>
+    deriveMirrorChrome(
+      base({
+        platform: "android",
+        window: { width: 840, height },
+        safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      }),
+    );
+  // Compact height (< 480) has no room for the resting band; medium keeps it.
+  expect(at(479).bottomBand.height).toBe(0);
+  expect(at(480).bottomBand.height).toBe(56);
+});
+
+test("an iPad window is windowed only when it is smaller than its screen", () => {
+  const screen = { width: 802, height: 802 };
+  // Full screen, both orientations: the window is the screen.
+  expect(windowIsSmallerThanScreen(screen, screen)).toBe(false);
+  expect(windowIsSmallerThanScreen({ width: 802, height: 802 }, screen)).toBe(false);
+  // Split View halves and Stage Manager windows are smaller in one axis.
+  expect(windowIsSmallerThanScreen({ width: 401, height: 802 }, screen)).toBe(true);
+  expect(windowIsSmallerThanScreen({ width: 802, height: 401 }, screen)).toBe(true);
+  expect(windowIsSmallerThanScreen({ width: 600, height: 800 }, screen)).toBe(true);
+  expect(windowIsSmallerThanScreen({ width: 840, height: 700 }, screen)).toBe(true);
+  // A 1 pt rounding difference is still full screen.
+  expect(windowIsSmallerThanScreen({ width: 801, height: 802 }, screen)).toBe(false);
+});
+
+describe("Galaxy split-screen and freeform windows", () => {
+  const inside = (rect: MirrorRect, window: { width: number; height: number }): boolean =>
+    rect.x >= 0 &&
+    rect.y >= 0 &&
+    rect.width >= 0 &&
+    rect.height >= 0 &&
+    rect.x + rect.width <= window.width &&
+    rect.y + rect.height <= window.height;
+
+  test.each([
+    {
+      name: "split top half",
+      window: { width: 802, height: 401 },
+      safeArea: { top: 24, bottom: 0, left: 0, right: 0 },
+    },
+    {
+      name: "split bottom half",
+      window: { width: 802, height: 401 },
+      safeArea: { top: 0, bottom: 24, left: 0, right: 0 },
+    },
+    {
+      name: "split left half",
+      window: { width: 401, height: 802 },
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+    },
+    {
+      name: "split right half with the nav bar on the left",
+      window: { width: 401, height: 802 },
+      safeArea: { top: 24, bottom: 16, left: 24, right: 0 },
+    },
+    {
+      name: "freeform drag-size",
+      window: { width: 600, height: 800 },
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+    },
+  ])("$name keeps every control inside the window", ({ window, safeArea }) => {
+    for (const keyboardReservedHeight of [0, 300]) {
+      const chrome = deriveMirrorChrome(base({ window, safeArea, keyboardReservedHeight }));
+      const rects = [
+        chrome.topBar,
+        chrome.bottomBand,
+        chrome.keyboardButton,
+        chrome.keysStrip,
+        chrome.content,
+      ].filter((rect): rect is MirrorRect => rect !== null);
+      for (const rect of rects) expect(inside(rect, window)).toBe(true);
+    }
+  });
 });

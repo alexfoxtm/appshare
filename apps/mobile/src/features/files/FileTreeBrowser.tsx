@@ -32,6 +32,36 @@ function cachedFileTree(entries: ReadonlyArray<ProjectEntry>): ReadonlyArray<Fil
   return tree;
 }
 
+const DirectoryErrorRow = function DirectoryErrorRow(props: {
+  readonly depth: number;
+  readonly error: string;
+  readonly retrying: boolean;
+  readonly onRetry: () => void;
+}) {
+  const gt = useGT();
+
+  return (
+    <View
+      className="mb-1 mr-2 rounded-[12px] bg-subtle px-3 py-2"
+      style={{ marginLeft: 8 + (props.depth + 1) * 18 }}
+    >
+      <Text accessibilityRole="alert" className="text-xs font-t3-medium text-foreground">
+        <T>Couldn't open this folder</T>
+      </Text>
+      <Text className="mt-1 text-xs leading-normal text-foreground-muted">{props.error}</Text>
+      <View className="mt-2">
+        <Button
+          label={gt`Try Again`}
+          tone="secondary"
+          size="compact"
+          loading={props.retrying}
+          onPress={props.onRetry}
+        />
+      </View>
+    </View>
+  );
+};
+
 const FileTreeRow = function FileTreeRow(props: {
   readonly item: VisibleFileTreeNode;
   readonly selected: boolean;
@@ -43,12 +73,17 @@ const FileTreeRow = function FileTreeRow(props: {
 }) {
   const { node, depth } = props.item;
   const gt = useGT();
+  const isDirectory = node.kind === "directory";
 
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={node.path}
-      accessibilityState={{ selected: props.selected }}
+      accessibilityLabel={node.name}
+      accessibilityState={
+        isDirectory
+          ? { selected: props.selected, expanded: props.expanded }
+          : { selected: props.selected }
+      }
       onPressIn={() => {
         if (node.kind === "file") {
           props.onPreviewFile?.(node.path);
@@ -67,22 +102,28 @@ const FileTreeRow = function FileTreeRow(props: {
       )}
       style={{ paddingLeft: 8 + depth * 18 }}
     >
-      {node.kind === "directory" ? (
+      <View
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        className="flex-row items-center gap-2"
+      >
+        {isDirectory ? (
+          <SymbolView
+            name={props.expanded ? "chevron.down" : "chevron.right"}
+            size={12}
+            tintColorClassName="accent-icon-muted"
+            type="monochrome"
+          />
+        ) : (
+          <View className="w-3" />
+        )}
         <SymbolView
-          name={props.expanded ? "chevron.down" : "chevron.right"}
-          size={12}
+          name={isDirectory ? "folder" : "doc.text"}
+          size={17}
           tintColorClassName="accent-icon-muted"
           type="monochrome"
         />
-      ) : (
-        <View className="w-3" />
-      )}
-      <SymbolView
-        name={node.kind === "directory" ? "folder" : "doc.text"}
-        size={17}
-        tintColorClassName="accent-icon-muted"
-        type="monochrome"
-      />
+      </View>
       <Text
         className={cn(
           "min-w-0 flex-1 text-sm leading-normal",
@@ -114,6 +155,7 @@ export function FileTreeBrowser(props: {
   ) => void;
   readonly entries: ReadonlyArray<ProjectEntry>;
   readonly error: string | null;
+  readonly directoryErrors: ReadonlyMap<string, string>;
   readonly isPending: boolean;
   readonly isRefreshing: boolean;
   readonly searchQuery: string;
@@ -208,19 +250,41 @@ export function FileTreeBrowser(props: {
     }, OPTIMISTIC_SELECTION_TIMEOUT_MS);
     onSelectFile(path);
   };
-  const renderItem = ({ item }: { readonly item: VisibleFileTreeNode }) => (
-    <FileTreeRow
-      item={item}
-      selected={item.node.kind === "file" && item.node.path === selectedPath}
-      expanded={expandedPaths.has(item.node.path)}
-      loading={loadingDirectories.has(item.node.path)}
-      onPressDirectory={toggleDirectory}
-      onPreviewFile={onPreviewFile}
-      onPressFile={handleSelectFile}
-    />
-  );
+  const renderItem = ({ item }: { readonly item: VisibleFileTreeNode }) => {
+    const expanded = expandedPaths.has(item.node.path);
+    const directoryError =
+      item.node.kind === "directory" && expanded
+        ? props.directoryErrors.get(item.node.path)
+        : undefined;
+    return (
+      <>
+        <FileTreeRow
+          item={item}
+          selected={item.node.kind === "file" && item.node.path === selectedPath}
+          expanded={expanded}
+          loading={loadingDirectories.has(item.node.path)}
+          onPressDirectory={toggleDirectory}
+          onPreviewFile={onPreviewFile}
+          onPressFile={handleSelectFile}
+        />
+        {directoryError ? (
+          <DirectoryErrorRow
+            depth={item.depth}
+            error={directoryError}
+            retrying={loadingDirectories.has(item.node.path)}
+            onRetry={() => onLoadDirectory(item.node.path, true)}
+          />
+        ) : null}
+      </>
+    );
+  };
 
-  const extraData = { expandedPaths, loadingDirectories, selectedPath };
+  const extraData = {
+    expandedPaths,
+    loadingDirectories,
+    selectedPath,
+    directoryErrors: props.directoryErrors,
+  };
 
   // Keep the list as direct screen content so UIKit can apply header insets.
   return (

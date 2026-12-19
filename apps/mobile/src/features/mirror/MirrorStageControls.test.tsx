@@ -15,6 +15,8 @@ const harness = vi.hoisted(() => ({
   fontScale: 1,
   keyboardHeight: 0,
   restarts: 0,
+  retries: 0,
+  chooseAnother: 0,
   announce: vi.fn(),
   send: {
     begins: [] as unknown[],
@@ -29,6 +31,11 @@ const harness = vi.hoisted(() => ({
     verticalBarEdge: "none" | "left" | "right";
     safeArea: { top: number; bottom: number; left: number; right: number };
     reservedRegions: never[];
+  },
+  posture: null as null | {
+    orientation: "horizontal" | "vertical";
+    bent: boolean | null;
+    rect: { x: number; y: number; width: number; height: number };
   },
 }));
 
@@ -62,6 +69,7 @@ function session(overrides: Record<string, unknown> = {}) {
       setKeyboard: async () => null,
       inputMode: null,
       keys: null,
+      pasteText: null,
     },
     disconnecting: false,
     displaced: false,
@@ -78,6 +86,13 @@ function session(overrides: Record<string, unknown> = {}) {
     restartWindow: () => {
       harness.restarts += 1;
     },
+    retryWindow: () => {
+      harness.retries += 1;
+    },
+    chooseAnotherWindow: () => {
+      harness.chooseAnother += 1;
+    },
+    windowWait: null,
     restarting: false,
     windowRestart: null,
     windowDeadEnd: false,
@@ -109,16 +124,28 @@ vi.mock("./useMirrorKeyboard", () => ({
     reservedHeight: harness.keyboardHeight,
   }),
 }));
-vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => null }));
+vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => harness.posture }));
 vi.mock("./useMirrorDisconnectName", () => ({
   useMirrorDisconnectName: () => ({ name: "Studio", owner: "attempt-a", isCurrent: () => true }),
 }));
-vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
 vi.mock("./MirrorOverflowMenu", () => ({
-  MirrorOverflowMenu: (props: { sendFiles?: { onPress: () => void } | null }) =>
-    props.sendFiles ? (
-      <button aria-label="Send File to Mac…" onClick={props.sendFiles.onPress} />
-    ) : null,
+  useMirrorMenuActions: (props: { sendFiles?: { onPress: () => void } | null }) =>
+    props.sendFiles
+      ? [{ key: "send-files", label: "Send File to Mac…", onPress: props.sendFiles.onPress }]
+      : [],
+  MirrorMenu: (props: {
+    children?: ReactNode;
+    actions?: readonly { key: string; label: string; onPress?: () => void }[];
+  }) => (
+    <>
+      {props.children}
+      {props.actions?.map((action) => (
+        <button key={action.key} aria-label={action.label} onClick={action.onPress}>
+          {action.label}
+        </button>
+      ))}
+    </>
+  ),
 }));
 vi.mock("../send-files/sendFilesNative", () => ({ isSendFilesAvailable: () => true }));
 vi.mock("../send-files/sendFilesSelection", () => ({
@@ -236,6 +263,82 @@ vi.mock("@react-navigation/native", () => ({
     replace: (name: string, params: unknown) => ({ type: "replace", name, params }),
   },
 }));
+// The system bar's items are UIKit bar buttons; here each one draws as a labelled button.
+// The native menu draws its rows only after a press; here every action is a
+// button and a press dispatches by id, as MenuView reports it.
+vi.mock("../../components/ui/Menu", () => {
+  type Row = { id?: string; title: string; subactions?: Row[] };
+  const rows = (list: Row[], onPressAction?: (event: { nativeEvent: { event: string } }) => void) =>
+    list.map((row) => (
+      <div key={row.id ?? row.title}>
+        <button
+          aria-label={row.title}
+          onClick={() => {
+            if (row.id !== undefined) onPressAction?.({ nativeEvent: { event: row.id } });
+          }}
+        >
+          {row.title}
+        </button>
+        {row.subactions === undefined ? null : rows(row.subactions, onPressAction)}
+      </div>
+    ));
+  return {
+    Menu: (props: {
+      children?: ReactNode;
+      actions?: Row[];
+      onPressAction?: (event: { nativeEvent: { event: string } }) => void;
+    }) => (
+      <>
+        {props.children}
+        {props.actions === undefined ? null : rows(props.actions, props.onPressAction)}
+      </>
+    ),
+  };
+});
+vi.mock("../../components/ui/Toolbar", () => {
+  const MenuAction = (props: {
+    readonly children?: ReactNode;
+    readonly disabled?: boolean;
+    readonly onPress?: () => void;
+  }) => (
+    <button
+      aria-label={typeof props.children === "string" ? props.children : undefined}
+      disabled={props.disabled}
+      onClick={props.onPress}
+    >
+      {props.children}
+    </button>
+  );
+  return {
+    Toolbar: Object.assign((props: { readonly children?: ReactNode }) => <>{props.children}</>, {
+      Button: (props: {
+        readonly accessibilityLabel: string;
+        readonly disabled?: boolean;
+        readonly onPress?: () => void;
+      }) => (
+        <button
+          aria-label={props.accessibilityLabel}
+          disabled={props.disabled}
+          onClick={props.onPress}
+        />
+      ),
+      // The native menu draws its rows only after a press; here they stay in
+      // the tree so the same action can be pressed again after a cancel.
+      Menu: Object.assign(
+        (props: { readonly accessibilityLabel?: string; readonly children?: ReactNode }) => (
+          <>
+            <button aria-label={props.accessibilityLabel} />
+            {props.children}
+          </>
+        ),
+        { Action: MenuAction },
+      ),
+      MenuAction,
+      Spacer: () => null,
+    }),
+  };
+});
+vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
 vi.mock("expo", () => ({
   Platform: { OS: "ios" },
   requireNativeView: () => () => null,
@@ -287,8 +390,13 @@ vi.mock("../../components/ui/ListToggleRow", () => ({ ListToggleRow: () => null 
 vi.mock("../../components/ui/OverlayPortal", () => ({
   OverlayPortal: ({ children }: { children?: ReactNode }) => children,
 }));
+// The themed list rows read their ripple color through uniwind; its runtime
+// needs a native appearance this harness does not mock.
+vi.mock("uniwind", () => ({ useResolveClassNames: () => ({}) }));
 vi.mock("../../components/ui/Sheet", () => ({
-  Sheet: ({ children }: { children?: ReactNode }) => <section>{children}</section>,
+  Sheet: ({ children, title }: { children?: ReactNode; title?: string }) => (
+    <section aria-label={title}>{children}</section>
+  ),
 }));
 
 const stageProps = {
@@ -341,7 +449,10 @@ beforeEach(() => {
   harness.fontScale = 1;
   harness.keyboardHeight = 0;
   harness.restarts = 0;
+  harness.retries = 0;
+  harness.chooseAnother = 0;
   harness.metrics = null;
+  harness.posture = null;
   harness.announce.mockClear();
   harness.send.begins.length = 0;
   harness.send.dispatch.mockClear();
@@ -372,6 +483,89 @@ it("keeps an open Display card closable while a window request blocks new ones",
   expect(ui.button("Open display options")!.disabled).toBe(true);
   await ui.press("Open display options");
   expect(ui.card()).toBeNull();
+});
+
+it("keeps the input toggle during a window share, disabled: Direct Touch is the only input", async () => {
+  await using ui = await renderStage();
+  expect(ui.button("Switch to Trackpad")).not.toBeNull();
+
+  current = session({
+    share: {
+      phase: "sharing",
+      target: "window",
+      app: "Finder",
+      title: "Desktop",
+      picture: { width: 100, height: 100 },
+    },
+  });
+  await ui.rerender();
+  // One rail, one control set: a window share cannot interpret Touchpad, so
+  // the toggle stays and refuses instead of disappearing.
+  const toggle = ui.button("Switch to Trackpad");
+  expect(toggle).not.toBeNull();
+  expect(toggle!.disabled).toBe(true);
+});
+
+it("keeps the Duo rail up for 8 s after it opens, even on a reported hinge", async () => {
+  vi.useFakeTimers();
+  try {
+    harness.width = 951;
+    harness.height = 669;
+    harness.metrics = {
+      width: 951,
+      height: 669,
+      hasHinge: true,
+      horizontalSizeClass: "compact",
+      verticalBarEdge: "right",
+      safeArea: { top: 0, bottom: 34, left: 0, right: 84 },
+      reservedRegions: [],
+    };
+    // A flat-open Duo still reports its hinge. That must not pin the rail:
+    // the picture already keeps off the fold, so the rail can leave.
+    harness.posture = {
+      orientation: "vertical",
+      bent: null,
+      rect: { x: 474, y: 0, width: 3, height: 669 },
+    };
+    current = session({
+      share: {
+        phase: "sharing",
+        target: "screen",
+        displayId: "a",
+        picture: { width: 1600, height: 1000 },
+      },
+      control: {
+        phase: "active",
+        keyboardVisible: false,
+        canToggleKeyboard: false,
+        setKeyboard: async () => null,
+        inputMode: {
+          mode: "touchpad",
+          pending: false,
+          canSelect: true,
+          select: async () => null,
+        },
+        keys: null,
+        pasteText: null,
+      },
+    });
+    await using ui = await renderStage();
+    // Pointer mode is on and the rail is up.
+    expect(ui.button("Switch to Direct Touch")).not.toBeNull();
+    expect(ui.button("More options")).not.toBeNull();
+    // The rail is a column of targets: it keeps a full 8 s, not the top
+    // strip's glance, and leaves only after the last of it.
+    await ui.advance(7_999);
+    expect(ui.button("More options")).not.toBeNull();
+    await ui.advance(1);
+    expect(ui.button("More options")).toBeNull();
+    expect(ui.button("Open display options")).toBeNull();
+    // The glass handle brings it back.
+    await ui.press("Show controls");
+    expect(ui.button("More options")).not.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("stages a stalled window start, offers Try again, and a late picture removes both", async () => {
@@ -407,6 +601,44 @@ it("stages a stalled window start, offers Try again, and a late picture removes 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("names a chosen window that sends nothing, with both ways out, until a frame", async () => {
+  current = session({ share: null, windowWait: { app: "Safari", ageMs: 0, reason: null } });
+  await using ui = await renderStage();
+  expect(ui.text()).not.toContain("Safari is not sending a picture yet");
+  expect(ui.button("Choose another window")).toBeNull();
+
+  current = session({ share: null, windowWait: { app: "Safari", ageMs: 15_000, reason: null } });
+  await ui.rerender();
+  expect(ui.text()).toContain("Safari is not sending a picture yet");
+  await ui.press("Try again");
+  expect(harness.retries).toBe(1);
+  await ui.press("Choose another window");
+  expect(harness.chooseAnother).toBe(1);
+
+  // The Mac's own reason replaces the timeout line.
+  current = session({
+    share: null,
+    windowWait: { app: "Safari", ageMs: 15_000, reason: "minimized" },
+  });
+  await ui.rerender();
+  expect(ui.text()).toContain("The window is minimized on the Mac.");
+  expect(ui.text()).not.toContain("Safari is not sending a picture yet");
+
+  // The first frame clears the line and both actions.
+  current = session({
+    share: {
+      phase: "sharing",
+      target: "window",
+      app: "Safari",
+      title: "Docs",
+      picture: { width: 100, height: 100 },
+    },
+  });
+  await ui.rerender();
+  expect(ui.text()).not.toContain("Safari is not sending a picture yet");
+  expect(ui.button("Choose another window")).toBeNull();
 });
 
 it("never offers Try again for a stalled screen start", async () => {
@@ -471,7 +703,8 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   expect(ui.button("Microphone")).not.toBeNull();
   expect(harness.announce).toHaveBeenCalledOnce();
   expect(harness.announce).toHaveBeenCalledWith("Phone microphone stopped");
-  expect(ui.text()).not.toContain("Phone microphone stopped");
+  // The same sentence is now drawn, not only spoken.
+  expect(ui.text()).toContain("Phone microphone stopped");
 
   // The same off publication again is not a second stop.
   await ui.rerender();
@@ -515,12 +748,14 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   await ui.rerender();
   expect(harness.announce).toHaveBeenCalledTimes(2);
   expect(harness.announce).toHaveBeenLastCalledWith("Another phone took the microphone");
+  expect(ui.text()).toContain("Another phone took the microphone");
 
   // The button's on command is the arm string, not the older mic feature.
   await ui.press("Microphone");
   expect(setMirrorAudio).toHaveBeenLastCalledWith("microphone.arm", true);
 
-  // The same control in the Duo rail: a hinged, wide phone keeps it too.
+  // The vertical side bar lists only the spec's items: the microphone is a
+  // More row there, never a bar glyph of its own.
   harness.width = 844;
   harness.height = 390;
   harness.metrics = {
@@ -533,7 +768,139 @@ it("mounts the session microphone from the Mac's publication and sends its comma
     reservedRegions: [],
   };
   await ui.rerender();
-  expect(ui.button("Microphone")).not.toBeNull();
+  expect(ui.button("Microphone")).toBeNull();
+});
+
+it("sends one arm for a double tap before the Mac answers", async () => {
+  harness.width = 320;
+  const setMirrorAudio = vi.fn(async () => null);
+  const micSources = {
+    screen: {
+      ...sources.screen,
+      mirrorAudio: { revision: "audio-1", sound: "off" as const, mic: "off" as const },
+    },
+    window: { offered: false },
+  };
+  current = session({
+    share: {
+      phase: "sharing",
+      target: "screen",
+      displayId: "a",
+      picture: { width: 100, height: 100 },
+    },
+    sources: micSources,
+    sourcePublication: micSources,
+    setMirrorAudio,
+  });
+  await using ui = await renderStage();
+
+  // The first tap records arming before the Mac publishes it, so the second
+  // tap of a fast double tap finds the button pending and sends nothing.
+  await ui.press("Microphone");
+  await ui.press("Microphone");
+  expect(setMirrorAudio).toHaveBeenCalledOnce();
+  expect(setMirrorAudio).toHaveBeenCalledWith("microphone.arm", true);
+});
+
+it("names a phone denial and a trust refusal in the notice line", async () => {
+  harness.width = 320;
+  const share = {
+    phase: "sharing" as const,
+    target: "screen" as const,
+    displayId: "a",
+    picture: { width: 100, height: 100 },
+  };
+  const micSources = {
+    screen: {
+      ...sources.screen,
+      mirrorAudio: { revision: "audio-1", sound: "off" as const, mic: "denied" as const },
+    },
+    window: { offered: false },
+  };
+  current = session({
+    share,
+    sources: micSources,
+    sourcePublication: micSources,
+    // The Mac's refusal also fails the command with its generic bridge line.
+    setMirrorAudio: async () => "This Mac is not offering that.",
+  });
+  await using ui = await renderStage();
+
+  // A refused state nobody asked for is the phone's own denial.
+  expect(ui.text()).toContain("Microphone access was denied");
+
+  // An arm answered with denied is the Mac's one-time trust question, and
+  // the generic bridge line never replaces the specific one.
+  await ui.press("Microphone");
+  expect(ui.text()).toContain("The Mac needs microphone permission");
+  expect(ui.text()).not.toContain("This Mac is not offering that.");
+});
+
+it("keeps the mic pending while the Mac answers, and frees it when it never does", async () => {
+  vi.useFakeTimers();
+  try {
+    harness.width = 320;
+    // The keyboard holds the chrome up, so the long waits below never tuck
+    // the button away before the timeout under test.
+    harness.keyboardHeight = 200;
+    const setMirrorAudio = vi.fn(async () => null);
+    const share = {
+      phase: "sharing" as const,
+      target: "screen" as const,
+      displayId: "a",
+      picture: { width: 100, height: 100 },
+    };
+    const micSources = (mic: "off" | "pending" | "denied") => ({
+      screen: {
+        ...sources.screen,
+        mirrorAudio: { revision: "audio-1", sound: "off" as const, mic },
+      },
+      window: { offered: false },
+    });
+    current = session({
+      share,
+      sources: micSources("off"),
+      sourcePublication: micSources("off"),
+      setMirrorAudio,
+    });
+    await using ui = await renderStage();
+
+    // No answer: the short wait frees the button.
+    await ui.press("Microphone");
+    expect(ui.button("Microphone")?.disabled).toBe(true);
+    // Past the local wait, still inside the chrome's idle window.
+    await ui.advance(3_100);
+    expect(ui.button("Microphone")?.disabled).toBe(false);
+
+    // A denial that arrives after the wait still belongs to the arm: it is
+    // the Mac's trust question, not a plain denial.
+    const denied = micSources("denied");
+    current = session({ share, sources: denied, sourcePublication: denied, setMirrorAudio });
+    await ui.rerender();
+    expect(ui.text()).toContain("The Mac needs microphone permission");
+
+    // The Mac takes the next ask: its sheet may stay open, so the button
+    // stays pending past the local timeout instead of looking idle.
+    await ui.press("Microphone");
+    const pending = micSources("pending");
+    current = session({
+      share,
+      sources: pending,
+      sourcePublication: pending,
+      setMirrorAudio,
+    });
+    await ui.rerender();
+    await ui.advance(10_000);
+    expect(ui.button("Microphone")?.disabled).toBe(true);
+
+    // A plain off after pending is the Mac's answer: the button goes idle.
+    const off = micSources("off");
+    current = session({ share, sources: off, sourcePublication: off, setMirrorAudio });
+    await ui.rerender();
+    expect(ui.button("Microphone")?.disabled).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("confirms before leaving a live Mirror session to send files", async () => {

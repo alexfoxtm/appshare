@@ -236,7 +236,13 @@ enum HomeTerminalDelivery {
     if wireKind == 215 { return !terminalMode }
     if terminalMode { return wireKind == 210 }
     if filesMode { return wireKind == 209 }
+    // The Mac's pointer shape (14) and its standard flag (50): display-only,
+    // so they ride whatever the picture grant is doing.
+    if wireKind == 14 || wireKind == 50 { return true }
     if wireKind == 207 || wireKind == 16 || wireKind == 43 { return true }
+    // A shared window's wait is a reason, not a picture: the Mac sends it
+    // exactly while the capture is suspended, so it needs no picture grant.
+    if wireKind == 226 { return true }
     return pictureGranted && (wireKind == 0 || wireKind == 1)
   }
 }

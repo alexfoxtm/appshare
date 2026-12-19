@@ -1,5 +1,5 @@
 import { useGT } from "gt-react-native";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Platform, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 
@@ -15,6 +15,8 @@ import {
   MIN_TERMINAL_FONT_SIZE,
   TERMINAL_FONT_SIZE_STEP,
 } from "../../lib/appearancePreferences";
+import { useKeyHoldRepeat } from "../../lib/keyHoldRepeat";
+import { useScreenReaderEnabled } from "../../lib/useScreenReaderEnabled";
 import type { HostPlatform, PendingModifier } from "./terminalInput";
 import {
   stripKeySequence,
@@ -29,6 +31,9 @@ export const TERMINAL_ACCESSORY_HEIGHT =
   (Platform.OS === "android" ? 48 : 44) +
   TERMINAL_ACCESSORY_VERTICAL_PADDING * 2 +
   TERMINAL_ACCESSORY_BORDER_WIDTH;
+
+/** Arrows repeat while held; every other key stays one press. */
+const REPEATABLE_KEYS: ReadonlySet<string> = new Set(["up", "down", "left", "right"]);
 
 export type TerminalToolbarAction =
   | {
@@ -46,6 +51,8 @@ export type TerminalToolbarAction =
         | "dash";
       readonly label: string;
       readonly data: string;
+      /** A hold's repeat: the modifier the hold started with, kept for every repeat. */
+      readonly holdModifier?: PendingModifier | null;
     }
   | { readonly kind: "clear"; readonly key: "clear"; readonly label: string }
   | {
@@ -54,6 +61,14 @@ export type TerminalToolbarAction =
       readonly label: string;
       readonly modifier: PendingModifier;
     };
+
+/** A hold's repeat action: the send keeps the modifier captured at its start. */
+function heldRepeat(
+  action: TerminalToolbarAction,
+  modifier: PendingModifier | null,
+): TerminalToolbarAction {
+  return action.kind === "send" ? { ...action, holdModifier: modifier } : action;
+}
 
 export function useTerminalFontMenu(props: {
   readonly fontSize: number;
@@ -145,10 +160,26 @@ export function TerminalAccessory({
         return gt`Slash key`;
       case "dash":
         return gt`Dash key`;
+      case "cmd":
+        return gt`Command key`;
+      case "ctrl":
+        return gt`Control key`;
+      case "alt":
+        // A Mac calls this key Option; every other host shows ALT.
+        return hostPlatform === "mac" ? gt`Option key` : gt`Alt key`;
+      case "clear":
+        return gt`Clear`;
       default:
         return undefined;
     }
   };
+  const screenReader = useScreenReaderEnabled();
+  const hold = useKeyHoldRepeat({ enabled: screenReader !== true });
+  const onPressRef = useRef(onPress);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a running hold must call the latest send path, not the one from its first render
+  useEffect(() => {
+    onPressRef.current = onPress;
+  }, [onPress]);
   const terminalToolbarActions = useMemo<ReadonlyArray<TerminalToolbarAction>>(() => {
     const modifierActions: ReadonlyArray<TerminalToolbarAction> =
       hostPlatform === "mac"
@@ -210,9 +241,11 @@ export function TerminalAccessory({
             contentPaddingRight={2}
             fadeOpaque={terminalTheme.background}
             fadeTransparent={`${terminalTheme.background}00`}
+            onScrollBeginDrag={hold.stop}
           >
             {terminalToolbarActions.map((action) => {
               const active = action.kind === "modifier" && pendingModifier === action.modifier;
+              const repeatable = action.kind === "send" && REPEATABLE_KEYS.has(action.key);
 
               return (
                 <ComposerToolbarButton
@@ -222,7 +255,22 @@ export function TerminalAccessory({
                   label={action.label}
                   maxWidth={120}
                   minWidth={action.label.length > 1 ? 56 : 44}
-                  onPress={() => onPress(action)}
+                  onPress={() => {
+                    // A hold that already repeated owns its release: not also a tap.
+                    if (repeatable && hold.consumeRepeated()) return;
+                    onPress(action);
+                  }}
+                  onPressIn={
+                    // A hold pins the latch it started with: every repeat carries
+                    // it, while the route's one-shot latch is spent once.
+                    repeatable
+                      ? () => {
+                          const held = heldRepeat(action, pendingModifier);
+                          hold.start(() => onPressRef.current(held));
+                        }
+                      : undefined
+                  }
+                  onPressOut={repeatable ? hold.stop : undefined}
                   showChevron={false}
                   textTransform={
                     action.kind === "modifier" || action.kind === "clear" ? "uppercase" : "none"

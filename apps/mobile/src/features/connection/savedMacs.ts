@@ -4,6 +4,8 @@ import type { Row } from "../../connection/homePairing";
 export type ViewIntent = "screen" | "window";
 
 export type HomeSelection = Pick<Row, "macId" | "revision"> & {
+  /** The saved Mac's display name at press time; the Mirror stage labels the connection with it. */
+  readonly macName?: string;
   readonly intent?: ViewIntent;
   /** Distinguishes two presses on the same Mac and revision. */
   readonly press?: number;
@@ -71,6 +73,69 @@ export function filterSavedMacRows(
   });
 }
 
+/** The grid's gutter, shared with the rendered rows. */
+export const SAVED_MACS_GRID_GAP = 20;
+/**
+ * A card narrower than this is not worth a column: its caption and actions
+ * crowd. It is small enough that two cards still fit the split's list pane on
+ * the Duo inner display and on a 1024-class iPad.
+ */
+export const SAVED_MACS_GRID_MIN_CARD_WIDTH = 180;
+/**
+ * Regular width, where the list and the selected Mac's detail share the screen.
+ * Width against height only, never the idiom: a phone in landscape is still
+ * too short for two readable panes, while the Duo inner display and an iPad
+ * in either orientation are not.
+ */
+export const SAVED_MACS_SPLIT_MIN_WIDTH = 700;
+export const SAVED_MACS_SPLIT_MIN_HEIGHT = 500;
+/**
+ * A window this narrow is a phone (or a compact window): its grid keeps one
+ * column, so a card is never squeezed beside another just because the window
+ * itself would fit two.
+ */
+export const SAVED_MACS_COMPACT_MAX_WIDTH = 600;
+
+export function isSavedMacsSplitWidth(input: {
+  readonly width: number;
+  readonly height: number;
+}): boolean {
+  return input.width >= SAVED_MACS_SPLIT_MIN_WIDTH && input.height >= SAVED_MACS_SPLIT_MIN_HEIGHT;
+}
+
+/**
+ * Cards per row: an adaptive even count, never more than the cards can fill,
+ * one for a lone card, and `maxColumns` caps a compact window at one column.
+ */
+export function savedMacsGridColumns(input: {
+  readonly availableWidth: number;
+  readonly cardCount: number;
+  readonly layout: SavedMacsLayout;
+  readonly maxColumns?: number;
+}): number {
+  if (input.layout === "list" || input.cardCount <= 1) return 1;
+  const cap = Math.max(1, input.maxColumns ?? Number.POSITIVE_INFINITY);
+  if (cap < 2) return 1;
+  // Unmeasured: pair them rather than stack them.
+  if (!(input.availableWidth > 0)) return Math.min(2, cap);
+  const fit = Math.floor(
+    (input.availableWidth + SAVED_MACS_GRID_GAP) /
+      (SAVED_MACS_GRID_MIN_CARD_WIDTH + SAVED_MACS_GRID_GAP),
+  );
+  if (fit < 2) return 1;
+  const evenFit = fit - (fit % 2);
+  // An even row of cards, never more columns than there are cards to fill them.
+  const evenCards = input.cardCount - (input.cardCount % 2);
+  return Math.max(1, Math.min(evenFit, evenCards, cap));
+}
+
+/** One card's width in a grid of `columns`, or undefined before the width is known. */
+export function savedMacsCardWidth(availableWidth: number, columns: number): number | undefined {
+  if (!(availableWidth > 0)) return undefined;
+  if (columns <= 1) return Math.floor(availableWidth);
+  return Math.floor((availableWidth - SAVED_MACS_GRID_GAP * (columns - 1)) / columns);
+}
+
 /** One saved row may say Online now only when its own peer ID is in the live
  * set, never a name. No peer, a non-saved row or a cleared set shows nothing. */
 export function isOnlineNow(
@@ -78,6 +143,41 @@ export function isOnlineNow(
   online: ReadonlySet<string> | null,
 ): boolean {
   return row.state === "saved" && row.peer !== undefined && online !== null && online.has(row.peer);
+}
+
+/**
+ * The saved Mac a native refusal is about, when the list can name exactly one:
+ * a duplicate is an existing saved row, a re-pair is a retired one. An
+ * ambiguous list names none rather than guessing; the person still lands on
+ * Saved Macs.
+ */
+export function savedMacForRefusal(
+  code: "duplicate" | "re-pair-required",
+  rows: readonly Row[],
+): Row | null {
+  const state = code === "duplicate" ? "saved" : "re-pair-required";
+  const matching = rows.filter((row) => row.state === state);
+  return matching.length === 1 ? (matching[0] ?? null) : null;
+}
+
+/** A saved row a pairing error asks the list to reveal once it has read it. */
+export type SavedMacIntent = {
+  readonly kind: "show";
+  readonly macId: string;
+  readonly revision: string;
+};
+
+let pendingIntent: SavedMacIntent | null = null;
+
+export function beginSavedMacIntent(intent: SavedMacIntent): SavedMacIntent {
+  pendingIntent = intent;
+  return intent;
+}
+
+export function takeSavedMacIntent(): SavedMacIntent | null {
+  const current = pendingIntent;
+  pendingIntent = null;
+  return current;
 }
 
 // Navigation preserves the nested object. Restored parameters and links cannot recreate its identity.
@@ -88,6 +188,7 @@ export function beginView(row: Row, intent?: ViewIntent): HomeSelection {
   pending = Object.freeze({
     macId: row.macId,
     revision: row.revision,
+    macName: row.name,
     ...(intent === undefined ? {} : { intent }),
     press: ++presses,
   });

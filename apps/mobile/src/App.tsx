@@ -15,6 +15,9 @@ import {
   installAppearanceRuntime,
   useAppearancePreferences,
 } from "./features/settings/appearance/AppearancePreferencesProvider";
+import { PairLinkIngress } from "./features/connection/PairLinkIngress";
+import { AdaptiveWorkspaceProvider } from "./features/layout/AdaptiveWorkspaceLayout";
+import { useIncomingShareIntake } from "./features/sharing/useIncomingShareIntake";
 import { HomeTerminalHost } from "./features/terminal/HomeTerminalHost";
 import { I18nProvider } from "./i18n/I18nProvider";
 import {
@@ -50,6 +53,7 @@ export default function App() {
 
 function AppContent() {
   const { themeAppearance } = useAppearancePreferences();
+  useIncomingShareIntake();
   const navigationTheme = useMobileNavigationTheme();
   const navigation = useNavigationContainerRef<RootStackParamList>();
   const [orientation, setOrientation] = useState(INITIAL_ORIENTATION_STATE);
@@ -76,21 +80,24 @@ function AppContent() {
                 key: orientation.heldKey,
               })}
             />
-            {/* First sibling: the Terminal stays attached below every screen. */}
-            <HomeTerminalHost />
-            <NavigationContainer
-              ref={navigation}
-              theme={navigationTheme}
-              onReady={() => {
-                reconcileOrientation();
-                void SplashScreen.hideAsync().catch(() => {});
-              }}
-              onStateChange={() => reconcileOrientation()}
-            >
-              <RootNavigationHost>
-                <RootStack reconcileOrientation={reconcileOrientation} />
-              </RootNavigationHost>
-            </NavigationContainer>
+            <AdaptiveWorkspaceProvider>
+              {/* First sibling: the Terminal stays attached below every screen. */}
+              <HomeTerminalHost />
+              <NavigationContainer
+                ref={navigation}
+                theme={navigationTheme}
+                onReady={() => {
+                  reconcileOrientation();
+                  void SplashScreen.hideAsync().catch(() => {});
+                }}
+                onStateChange={() => reconcileOrientation()}
+              >
+                <RootNavigationHost>
+                  <RootStack reconcileOrientation={reconcileOrientation} />
+                </RootNavigationHost>
+              </NavigationContainer>
+            </AdaptiveWorkspaceProvider>
+            <PairLinkIngress />
           </NativeLayoutMetricsProvider>
           <Dialog.Host />
           <OverlayPortalHost />

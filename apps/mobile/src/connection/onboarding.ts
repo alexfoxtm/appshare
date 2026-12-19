@@ -31,6 +31,20 @@ export const reachesEnvironment = createRuntimeCommand(connectionAtomRuntime, {
     ),
 });
 
+export const registerPairing = createRuntimeCommand(connectionAtomRuntime, {
+  label: "mobile:connection:register-pairing",
+  scheduler: onboardingScheduler,
+  concurrency: {
+    mode: "singleFlight",
+    key: (input: ConnectionOnboarding.PairingConnectionInput) =>
+      input.pairingUrl ?? input.host ?? "",
+  },
+  execute: (input: ConnectionOnboarding.PairingConnectionInput) =>
+    ConnectionOnboarding.ConnectionOnboarding.pipe(
+      Effect.flatMap((onboarding) => onboarding.registerPairing(input)),
+    ),
+});
+
 export const pairRouteDirectly = createRuntimeCommand(connectionAtomRuntime, {
   label: "mobile:connection:pair-route-directly",
   scheduler: onboardingScheduler,

@@ -16,6 +16,12 @@ export type HomeTerminalHostState = Readonly<{
   fontSize: number;
   frame: HomeTerminalFrame;
   /**
+   * The readable margin the renderer keeps on its leading edge, in points.
+   * The wrapper already reserves the window's safe area; this is the text
+   * margin inside it, applied by the native surface itself.
+   */
+  contentInsetLeft: number;
+  /**
    * The route's rect is empty or split off this pane, or the native grid's minimum complete
    * rows do not fit. The frame stays the last usable one so native is untouched, but its cells
    * are covered and input, IME and accessibility are suspended until a fresh measurement.
@@ -98,6 +104,7 @@ export function HomeTerminalHost() {
           onStatus={current.onStatus}
           theme={current.theme}
           fontSize={current.fontSize}
+          contentInsetLeft={current.contentInsetLeft}
           style={{ flex: 1 }}
         />
         {current.masked ? (

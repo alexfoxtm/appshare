@@ -1,6 +1,7 @@
 /**
- * Home (Devices) on the iPhone Duo: every control is on the right-edge rail,
- * so an empty Devices list keeps its pairing steps but drops its own Add Mac.
+ * Home (Devices) on the iPhone Duo: the controls are the system bar's items and the
+ * tabs are the system tab bar, so an empty Devices list keeps its pairing steps but
+ * drops its own Add Mac.
  */
 
 import { act, type ReactNode } from "react";
@@ -30,7 +31,7 @@ const env = vi.hoisted(() => ({
   tab: "devices" as "favorites" | "devices" | "windows",
   layout: "grid" as "grid" | "list",
   keyboard: { isVisible: false, height: 216 },
-  insetKeyboardHeight: undefined as number | undefined,
+  screenOptions: null as null | Record<string, unknown>,
 }));
 
 vi.mock("react-native", async () => {
@@ -160,14 +161,26 @@ vi.mock("../../components/ui/Menu", () => ({
     </div>
   ),
 }));
-vi.mock("../../components/ui/DuoEdgeRail", () => ({
-  DUO_EDGE_RAIL_WIDTH: 56,
-  useDuoEdgeRail: () => env.duo,
-  // The shared core resolves one band: the design column or the right inset.
-  useDuoEdgeRailInset: (_bounds?: unknown, keyboardHeight?: number) => {
-    env.insetKeyboardHeight = keyboardHeight;
-    return env.duo ? Math.max(56, env.right) : 0;
+vi.mock("../../native/useSystemBars", () => ({ useSystemBars: () => env.duo }));
+vi.mock("../../native/StackHeader", () => ({
+  NativeStackScreenOptions: (props: { options?: Record<string, unknown> }) => {
+    env.screenOptions = props.options ?? null;
+    return null;
   },
+}));
+vi.mock("../../components/ui/Toolbar", () => ({
+  Toolbar: Object.assign(
+    ({ children }: { children?: ReactNode }) => <nav data-testid="system-bar">{children}</nav>,
+    {
+      Button: (props: { accessibilityLabel: string; onPress: () => void; disabled?: boolean }) => (
+        <button
+          aria-label={props.accessibilityLabel}
+          disabled={props.disabled}
+          onClick={props.onPress}
+        />
+      ),
+    },
+  ),
 }));
 vi.mock("../../connection/homePairing", () => ({
   home: { isHomePairingAvailable: () => env.homePairing },
@@ -203,22 +216,12 @@ vi.mock("./ConnectionScrollView", () => ({
     <main style={style}>{children}</main>
   ),
 }));
-vi.mock("./ConnectionsDuoRail", () => ({
-  ConnectionsDuoRail: (props: {
-    onAddMac: (() => void) | null;
-    searchOpen: boolean;
-    onToggleSearch: () => void;
-  }) => (
-    <nav data-testid="connections-duo-rail" data-search-open={String(props.searchOpen)}>
-      {props.onAddMac ? <button aria-label="Add Mac" onClick={props.onAddMac} /> : null}
-      <button
-        aria-label={props.searchOpen ? "Clear search" : "Search"}
-        onClick={props.onToggleSearch}
-      />
-    </nav>
+vi.mock("./DeviceNavigation", () => ({
+  ConnectionsTabBar: () => <nav data-tabbar="true" />,
+  ConnectionsSystemTabs: ({ tab, children }: { tab: string; children?: ReactNode }) => (
+    <div data-system-tabs={tab}>{children}</div>
   ),
 }));
-vi.mock("./DeviceNavigation", () => ({ ConnectionsTabBar: () => <nav data-tabbar="true" /> }));
 vi.mock("./LocalEnvironmentList", () => ({ LocalEnvironmentList: () => null }));
 vi.mock("./LinkedEnvironmentsSection", () => ({ LinkedEnvironmentsSection: () => null }));
 vi.mock("./LinkSeveralEnvironments", () => ({ LinkSeveralEnvironmentsAction: () => null }));
@@ -290,7 +293,7 @@ afterEach(() => {
   env.tab = "devices";
   env.layout = "grid";
   env.keyboard.isVisible = false;
-  env.insetKeyboardHeight = undefined;
+  env.screenOptions = null;
   env.tabSets.length = 0;
   vi.unstubAllGlobals();
 });
@@ -335,15 +338,17 @@ async function render(withNavigation = false) {
   };
 }
 
-test("on the Duo an empty Devices list keeps its pairing steps and leaves Add Mac to the rail", async () => {
+test("on the Duo an empty Devices list keeps its pairing steps and leaves Add Mac to the system bar", async () => {
   const ui = await render();
   try {
     const addMac = ui.container.querySelectorAll('button[aria-label="Add Mac"]');
     expect(addMac).toHaveLength(1);
-    expect(addMac[0]!.closest('[data-testid="connections-duo-rail"]')).not.toBeNull();
+    expect(addMac[0]!.closest('[data-testid="system-bar"]')).not.toBeNull();
     const empty = ui.container.querySelector('[data-testid="saved-macs"]')!;
     expect(empty.textContent).toContain("Pair Device");
-    const rail = ui.container.querySelector<HTMLElement>('[data-testid="connections-duo-rail"]')!;
+    const bar = ui.container.querySelector<HTMLElement>('[data-testid="system-bar"]')!;
+    const searchLabel = () =>
+      bar.querySelector('button[aria-label="Clear search"]') ? "Clear search" : "Search";
 
     // Repeated plus while the sheet is up keeps one host, not one per render.
     await act(async () => (addMac[0] as HTMLButtonElement).click());
@@ -360,12 +365,11 @@ test("on the Duo an empty Devices list keeps its pairing steps and leaves Add Ma
     expect(env.pairingMounted).toBe(0);
     expect(ui.container.querySelector('[data-sheet="pairing"]')).toBeNull();
 
-    // Search keeps its field and query under the sheet, while the dimmed rail
-    // shows its idle magnifier instead of Clear search.
+    // Search keeps its field and query under the sheet.
     await act(async () =>
-      rail.querySelector<HTMLButtonElement>('button[aria-label="Search"]')!.click(),
+      bar.querySelector<HTMLButtonElement>('button[aria-label="Search"]')!.click(),
     );
-    expect(rail.dataset.searchOpen).toBe("true");
+    expect(searchLabel()).toBe("Clear search");
     await act(async () => env.searchInput!.onChangeText!("Mac Studio"));
     const input = ui.container.querySelector("input")!;
     expect(input.value).toBe("Mac Studio");
@@ -374,7 +378,6 @@ test("on the Duo an empty Devices list keeps its pairing steps and leaves Add Ma
     await act(async () =>
       (ui.container.querySelector('button[aria-label="Add Mac"]') as HTMLButtonElement).click(),
     );
-    expect(rail.dataset.searchOpen).toBe("false");
     expect(document.activeElement).not.toBe(input);
     // Still mounted with its query: no autofocus when the sheet goes away.
     expect(ui.container.querySelector("input")).toBe(input);
@@ -383,7 +386,7 @@ test("on the Duo an empty Devices list keeps its pairing steps and leaves Add Ma
     // Dismissal restores the search control; the next open is a fresh mount.
     await act(async () => env.pairingClose!());
     expect(env.pairingMounted).toBe(0);
-    expect(rail.dataset.searchOpen).toBe("true");
+    expect(searchLabel()).toBe("Clear search");
     expect(ui.container.querySelector("input")).toBe(input);
     await act(async () =>
       (ui.container.querySelector('button[aria-label="Add Mac"]') as HTMLButtonElement).click(),
@@ -394,27 +397,9 @@ test("on the Duo an empty Devices list keeps its pairing steps and leaves Add Ma
     await act(async () => ui.container.querySelector<HTMLButtonElement>("aside button")!.click());
     await act(async () => env.pairingClose!());
     expect(ui.container.querySelector("input")).toBeNull();
-    expect(rail.dataset.searchOpen).toBe("false");
+    expect(searchLabel()).toBe("Search");
   } finally {
     await ui.dispose();
-  }
-});
-
-test("on the Duo the heading stops short of the rail, never the rail plus the inset", async () => {
-  for (const [right, reserved] of [
-    [0, 56],
-    [47, 56],
-    [84, 84],
-  ] as const) {
-    env.right = right;
-    const ui = await render();
-    try {
-      const heading = ui.container.querySelector("main")!.previousElementSibling as HTMLElement;
-      expect(heading.style.marginRight).toBe(`${reserved}px`);
-      expect(ui.container.querySelector("[data-tabbar]")).toBeNull();
-    } finally {
-      await ui.dispose();
-    }
   }
 });
 
@@ -428,7 +413,8 @@ test("off the Duo the empty list keeps one Add Mac in the header", async () => {
       "On your Mac, open AppShare → Pair Device… No account needed.",
     );
     expect(ui.container.querySelectorAll('button[aria-label="Add Mac"]')).toHaveLength(1);
-    expect(ui.container.querySelector('[data-testid="connections-duo-rail"]')).toBeNull();
+    expect(ui.container.querySelector('[data-testid="system-bar"]')).toBeNull();
+    expect(ui.container.querySelector("[data-system-tabs]")).toBeNull();
     expect(ui.container.querySelector("[data-tabbar]")).not.toBeNull();
   } finally {
     await ui.dispose();
@@ -452,37 +438,19 @@ test("with no pairing route the empty list offers no Add Mac or instruction", as
   }
 });
 
-test("the Duo list reserves the rail's resolved band, not the bare 56 pt column", async () => {
-  env.right = 84;
+test("on the Duo the system bar and the system tab bar own every control", async () => {
   const ui = await render();
   try {
-    expect((ui.container.querySelector("main") as HTMLElement).style.marginRight).toBe("84px");
-  } finally {
-    await ui.dispose();
-  }
-});
-
-test("the Duo content and rail resolve the same keyboard viewport in every search state", async () => {
-  const ui = await render();
-  try {
-    expect(env.insetKeyboardHeight).toBe(0);
-    env.keyboard.isVisible = true;
-    await act(async () =>
-      ui.container.querySelector<HTMLButtonElement>('button[aria-label="Search"]')!.click(),
+    // The title and the items are the system navigation bar's; nothing draws its own header.
+    expect(env.screenOptions).toMatchObject({ headerShown: true, title: "Devices" });
+    expect(ui.container.querySelector('[role="header"]')).toBeNull();
+    const items = [...ui.container.querySelectorAll('[data-testid="system-bar"] button')].map(
+      (button) => button.getAttribute("aria-label"),
     );
-    // Search owns the keyboard: the content reserves the same viewport as the rail.
-    expect(env.insetKeyboardHeight).toBe(216);
-    // The pairing sheet owns the foreground, so the rail drops the keyboard again.
-    await act(async () =>
-      ui.container.querySelector<HTMLButtonElement>('button[aria-label="Add Mac"]')!.click(),
-    );
-    expect(env.insetKeyboardHeight).toBe(0);
-    await act(async () => env.pairingClose!());
-    expect(env.insetKeyboardHeight).toBe(216);
-    await act(async () =>
-      ui.container.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]')!.click(),
-    );
-    expect(env.insetKeyboardHeight).toBe(0);
+    expect(items).toEqual(["Search", "Add Mac", "Show list view", "AppShare Network", "Settings"]);
+    // The tabs are the system tab bar with the list inside it, never the custom bar.
+    expect(ui.container.querySelector('[data-system-tabs="devices"] main')).not.toBeNull();
+    expect(ui.container.querySelector("[data-tabbar]")).toBeNull();
   } finally {
     await ui.dispose();
   }
@@ -510,8 +478,8 @@ test("one tab title, one target-state layout icon and one Add Mac owner per surf
     env.tab = tab;
     const ui = await render();
     try {
-      const heading = ui.container.querySelector("main")!.previousElementSibling as HTMLElement;
-      expect(heading.textContent).toBe(
+      // On the Duo the system bar carries the title.
+      expect(env.screenOptions?.title).toBe(
         tab === "favorites" ? "Favorites" : tab === "windows" ? "Windows" : "Devices",
       );
     } finally {
@@ -522,7 +490,7 @@ test("one tab title, one target-state layout icon and one Add Mac owner per surf
   env.hosted = false;
 
   // Standalone: the header switch names its target with a list/grid glyph, never
-  // the hamburger, and is the only Add Mac beside the Duo rail.
+  // the hamburger, and is the only Add Mac in the header.
   env.duo = false;
   for (const layout of ["grid", "list"] as const) {
     env.layout = layout;
@@ -567,7 +535,7 @@ test("one tab title, one target-state layout icon and one Add Mac owner per surf
     await ui.dispose();
   }
 
-  // Duo: the rail keeps the single Add Mac.
+  // Duo: the system bar keeps the single Add Mac.
   env.hosted = false;
   env.duo = true;
   ui = await render();

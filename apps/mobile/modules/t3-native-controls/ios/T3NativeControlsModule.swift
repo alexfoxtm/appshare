@@ -31,6 +31,7 @@ public final class T3NativeControlsModule: Module {
       Events("onSelectionChange")
       Prop("labels") { (view: T3SegmentedControlView, value: [String]) in view.labels = value }
       Prop("selectedIndex") { (view: T3SegmentedControlView, value: Int) in view.selectedIndex = value }
+      Prop("disabledIndices") { (view: T3SegmentedControlView, value: [Int]) in view.disabledIndices = value }
       Prop("trackColor") { (view: T3SegmentedControlView, value: UIColor) in view.trackColor = value }
       Prop("selectedColor") { (view: T3SegmentedControlView, value: UIColor) in view.selectedColor = value }
       Prop("textColor") { (view: T3SegmentedControlView, value: UIColor) in view.textColor = value }
@@ -223,6 +224,8 @@ public final class T3NativeControlsModule: Module {
   func applyShowcaseOrientation(orientation: String) async {
     let mask: UIInterfaceOrientationMask = orientation == "landscape" ? .landscapeRight : .portrait
     for case let windowScene as UIWindowScene in UIApplication.shared.connectedScenes {
+      // A Duo pose owns the window shape. Asking UIKit to rotate would fight it.
+      guard !windowScene.windows.contains(where: { T3WorkspaceOrientationSubscriber.followsHinge($0) }) else { continue }
       windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
         NSLog("T3NativeControls applyShowcaseOrientation(\(orientation)) failed: \(error)")
       }

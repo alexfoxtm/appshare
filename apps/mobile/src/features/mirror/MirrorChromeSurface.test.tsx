@@ -8,6 +8,12 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vite-plus/test";
 
+// The native menu is a view the platform draws; its JS module is not a web
+// dependency, so tests stand in a passthrough that keeps its trigger.
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: ({ children }: { children?: ReactNode }) => <>{children}</>,
+}));
+
 const platform = process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios";
 
 const native = vi.hoisted(() => ({
@@ -275,17 +281,25 @@ vi.mock("../../components/ui/GlassSurface", () => ({
     children,
     style,
     className,
+    fallbackClassName,
+    accessibilityRole,
+    accessibilityLabel,
     testID,
   }: {
     children?: ReactNode;
     style?: unknown;
     className?: string;
+    fallbackClassName?: string;
+    accessibilityRole?: string;
+    accessibilityLabel?: string;
     testID?: string;
   }) => (
     <div
       data-glass=""
       data-testid={testID}
-      data-class={className}
+      role={accessibilityRole}
+      aria-label={accessibilityLabel}
+      data-class={[fallbackClassName, className].filter(Boolean).join(" ")}
       data-style={JSON.stringify(style ?? null)}
     >
       {children}
@@ -294,28 +308,20 @@ vi.mock("../../components/ui/GlassSurface", () => ({
 }));
 
 import { deriveMirrorChrome } from "./mirrorChrome.ts";
-import { themeColorContrastRatio } from "../../lib/mobileTheme";
 import {
   MirrorCornerButtons,
-  MirrorDuoRail,
   MirrorHelpPopover,
   MirrorKeyStrip,
-  MirrorMenuChoiceRow,
-  MirrorMenuPanel,
-  MirrorMenuRow,
   MirrorTopBar,
   helpPanelMinimums,
 } from "./MirrorChromeSurface";
 import {
   MIRROR_CHROME_BODY,
-  MIRROR_CHROME_CHOICE,
-  MIRROR_CHROME_MENU,
+  MIRROR_CHROME_KEY_ROW,
   MIRROR_CHROME_PANEL,
   MIRROR_CHROME_ROUND,
-  MIRROR_CHROME_SELECTED_ROW,
   MIRROR_CHROME_TITLE,
 } from "./mirrorChromeTokens";
-import { resolveDuoRail } from "../../lib/duoRail";
 import {
   MICROPHONE_ARM,
   MICROPHONE_IDLE,
@@ -324,20 +330,32 @@ import {
   microphoneSession,
 } from "./MicrophoneControl";
 
-const iconSize = platform === "android" ? 22 : 18;
-const destructiveTint = platform === "ios" ? "accent-[#FF6961]" : "accent-[#FF8A8D]";
-const activeFill = platform === "ios" ? "bg-[#0A84FF]" : "bg-primary";
-const disabledTint = platform === "ios" ? "accent-[#8E8E93]" : "accent-[#818181]";
+const isAndroid = platform === "android";
+const iconSize = isAndroid ? 22 : 18;
+const destructiveTint = isAndroid ? "accent-danger-foreground" : "accent-[#FF6961]";
+const destructiveFill = isAndroid ? "bg-danger" : "bg-[#FF6961]/[0.16]";
+const destructivePress = isAndroid ? "active:opacity-70" : "active:bg-[#FF6961]/[0.28]";
+const activeFill = isAndroid ? "bg-primary" : "bg-[#0A84FF]";
+const disabledTint = isAndroid ? "accent-foreground-muted" : "accent-[#8E8E93]";
 const barInset = platform === "ios" ? "px-4" : "px-3";
-const menuIconSize = platform === "android" ? 20 : 16;
 
-// The fixed chrome pairs: the same foregrounds in every appearance, because
-// these surfaces stay dark in both.
-const fixedTitleText = `text-[${MIRROR_CHROME_TITLE}]`;
-const fixedBodyText = `text-[${MIRROR_CHROME_BODY}]`;
-const fixedTitleTint = `accent-[${MIRROR_CHROME_TITLE}]`;
-const fixedBodyTint = `accent-[${MIRROR_CHROME_BODY}]`;
-const choiceFill = `bg-[${MIRROR_CHROME_CHOICE}]`;
+// Android follows the Material roles; iOS keeps the fixed dark platter pairs,
+// which stay the same foregrounds in every appearance.
+const titleText = isAndroid ? "text-foreground" : `text-[${MIRROR_CHROME_TITLE}]`;
+const bodyText = isAndroid ? "text-foreground-muted" : `text-[${MIRROR_CHROME_BODY}]`;
+const titleTint = isAndroid ? "accent-foreground" : `accent-[${MIRROR_CHROME_TITLE}]`;
+const bodyTint = isAndroid ? "accent-foreground-muted" : `accent-[${MIRROR_CHROME_BODY}]`;
+const roundSurface = isAndroid ? "bg-card" : `bg-[${MIRROR_CHROME_ROUND}]`;
+const helpSurface = isAndroid ? "bg-card" : `bg-[${MIRROR_CHROME_PANEL}]`;
+const keyRowSurface = isAndroid ? "bg-card" : `bg-[${MIRROR_CHROME_KEY_ROW}]`;
+const chromeBorder = isAndroid ? "border-border" : "border-white/[0.08]";
+const pillPress = isAndroid ? "active:bg-row-hover" : "active:bg-[#1F2024]";
+const avatarSurface = isAndroid ? "bg-card-alt" : "bg-[#282A2E]";
+const rowPress = isAndroid ? "active:bg-subtle-strong" : "active:bg-white/10";
+const choiceFill = isAndroid ? "bg-secondary" : "bg-white/[0.16]";
+const choiceLabel = isAndroid ? "text-secondary-foreground" : "text-white";
+const choiceOffLabel = isAndroid ? "text-foreground" : bodyText;
+const disabledWash = isAndroid ? "" : "opacity-[0.38]";
 
 /** The text node under a class-bearing AppText mock, by its full copy. */
 function textNode(container: ParentNode, text: string): Element {
@@ -346,33 +364,6 @@ function textNode(container: ParentNode, text: string): Element {
   );
   if (!found) throw new Error(`Missing text "${text}"`);
   return found;
-}
-
-/** The product of every opacity utility on the element and its ancestors. */
-function effectiveOpacity(element: Element): number {
-  let opacity = 1;
-  for (let node: Element | null = element; node; node = node.parentElement) {
-    const classes = node.getAttribute("data-class") ?? "";
-    for (const match of classes.matchAll(/opacity-\[(\d+(?:\.\d+)?)\]/g)) {
-      opacity *= Number(match[1]);
-    }
-  }
-  return opacity;
-}
-
-/** A foreground drawn over its surface at an opacity, measured like the eye sees it. */
-function compositedContrast(foreground: string, surface: string, opacity: number): number {
-  const channels = (hex: string) =>
-    [1, 3, 5].map((index) => Number.parseInt(hex.slice(index, index + 2), 16));
-  const [fg, bg] = [channels(foreground), channels(surface)];
-  const blended = `#${fg
-    .map((value, index) =>
-      Math.round(value * opacity + (bg[index] ?? 0) * (1 - opacity))
-        .toString(16)
-        .padStart(2, "0"),
-    )
-    .join("")}`;
-  return themeColorContrastRatio(blended, surface);
 }
 
 function setup() {
@@ -440,12 +431,15 @@ test("the top bar pins one line of tonal round targets with the exact chrome tok
     // X: secondary-destructive tonal rose, never a solid red slab.
     const exit = screen.button("Disconnect");
     expect(screen.cls(exit)).toContain("rounded-full");
-    expect(screen.cls(exit)).toContain("bg-[#222326]");
+    expect(screen.cls(exit)).toContain(roundSurface);
     expect(screen.cls(exit)).toContain("size-11");
     expect(screen.cls(exit)).toContain("android:size-12");
-    expect(screen.cls(exit)).toContain("bg-[#FF6961]/[0.16]");
-    expect(screen.cls(exit)).toContain("active:bg-[#FF6961]/[0.28]");
-    expect(screen.cls(exit)).not.toContain("bg-danger");
+    expect(screen.cls(exit)).toContain(destructiveFill);
+    expect(screen.cls(exit)).toContain(destructivePress);
+    // Android's destructive surface is the Material error container (tonal,
+    // never solid red); iOS keeps the rose overlay instead.
+    if (isAndroid) expect(screen.cls(exit)).toContain("bg-danger");
+    else expect(screen.cls(exit)).not.toContain("bg-danger");
     expect(screen.cls(exit)).not.toContain("bg-secondary");
     const exitIcon = exit.querySelector("[data-symbol]")!;
     expect(exitIcon.getAttribute("data-size")).toBe(String(iconSize));
@@ -455,42 +449,40 @@ test("the top bar pins one line of tonal round targets with the exact chrome tok
     if (platform === "android") {
       expect(screen.cls(title)).toContain("android:size-12");
       expect(screen.cls(title)).toContain("rounded-full");
-      expect(screen.cls(title)).toContain(`bg-[${MIRROR_CHROME_ROUND}]`);
+      expect(screen.cls(title)).toContain(roundSurface);
       expect(title.textContent).toBe("");
       expect(title.getAttribute("aria-valuetext")).toBe(actions.displayName);
       const icon = title.querySelector('[data-symbol="desktopcomputer"]')!;
       expect(icon.getAttribute("data-size")).toBe(String(iconSize));
-      expect(icon.getAttribute("data-tint")).toBe(fixedBodyTint);
+      expect(icon.getAttribute("data-tint")).toBe(bodyTint);
     } else {
-      expect(screen.cls(title)).toContain("active:bg-[#1F2024]");
+      expect(screen.cls(title)).toContain(pillPress);
       expect(screen.cls(title)).not.toMatch(/(^| )bg-secondary( |$)/);
       expect(title.textContent).toContain("Studio Display (2)");
       const avatar = title.querySelector("[data-class]")!;
       expect(screen.cls(avatar)).toContain("size-7");
-      expect(screen.cls(avatar)).toContain("bg-[#282A2E]");
+      expect(screen.cls(avatar)).toContain(avatarSurface);
       // The chip is a fixed dark surface: its avatar glyph, name and chevron use
       // the fixed pairs, never the light theme's near-black foreground.
-      expect(avatar.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(fixedBodyTint);
-      expect(textNode(title, "Studio Display (2)").getAttribute("data-class")).toContain(
-        fixedTitleText,
-      );
+      expect(avatar.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(bodyTint);
+      expect(textNode(title, "Studio Display (2)").getAttribute("data-class")).toContain(titleText);
       expect(title.querySelector('[data-symbol="chevron.down"]')!.getAttribute("data-tint")).toBe(
-        fixedBodyTint,
+        bodyTint,
       );
     }
 
     // Rest overflow: the same tonal circle and the fixed body glyph.
     const overflow = screen.button("More options");
     expect(screen.cls(overflow)).toContain("rounded-full");
-    expect(screen.cls(overflow)).toContain("bg-[#222326]");
+    expect(screen.cls(overflow)).toContain(roundSurface);
     const overflowIcon = overflow.querySelector("[data-symbol]")!;
     expect(overflowIcon.getAttribute("data-size")).toBe(String(iconSize));
-    expect(overflowIcon.getAttribute("data-tint")).toBe(fixedBodyTint);
+    expect(overflowIcon.getAttribute("data-tint")).toBe(bodyTint);
 
     // The keyboard control beside it is a fixed dark target too, checked or not.
     expect(
       screen.button("Show keyboard").querySelector("[data-symbol]")!.getAttribute("data-tint"),
-    ).toBe(fixedBodyTint);
+    ).toBe(bodyTint);
 
     // Every enabled button morphs and tints on press; the 0.96 shrink is an
     // Animated 120 ms ease-out now (a class-based active: carries no
@@ -687,7 +679,10 @@ test("a disabled chrome button washes out with no press feedback", async () => {
     );
     const keyboard = screen.button("Show keyboard");
     expect(keyboard.getAttribute("aria-disabled")).toBe("true");
-    expect(screen.cls(keyboard)).toContain("opacity-[0.38]");
+    // iOS washes the whole target; Android disables by the muted role alone,
+    // because no pair reaches 3:1 under the 0.38 wash.
+    if (disabledWash === "") expect(screen.cls(keyboard)).not.toContain("opacity-[0.38]");
+    else expect(screen.cls(keyboard)).toContain(disabledWash);
     expect(screen.cls(keyboard)).not.toContain("active:");
     expect(keyboard.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(disabledTint);
   } finally {
@@ -761,106 +756,6 @@ test("the horizontal top bar holds the full item set: a missing grant disables, 
   }
 });
 
-test("the Duo rail is a flush full-height edge panel, in rail order", async () => {
-  const layout = resolveDuoRail({
-    metrics: {
-      width: 900,
-      height: 1350,
-      safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
-    },
-    targetSize: 44,
-    footerSize: 44,
-  });
-  const screen = setup();
-  try {
-    await screen.mount(
-      <MirrorDuoRail
-        {...actions}
-        layout={layout}
-        keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
-      />,
-    );
-    const rail = screen.container.querySelector('[data-testid="mirror-chrome"]')!;
-    expect(rail.hasAttribute("data-glass")).toBe(true);
-    expect(screen.styleOf(rail)).toMatchObject({
-      position: "absolute",
-      left: 844,
-      top: 0,
-      width: 56,
-      height: 1350,
-      borderRadius: 0,
-      // Safe top and safe floor, less GlassSurface's 1 pt border.
-      paddingTop: 31,
-      paddingBottom: 19,
-      paddingRight: 0,
-    });
-    expect(screen.cls(rail)).toContain("border-l");
-    const labels = [...rail.querySelectorAll("button")].map((button) =>
-      button.getAttribute("aria-label"),
-    );
-    expect(labels).toEqual([
-      "Disconnect",
-      "Open display options",
-      "Gestures and help",
-      "More options",
-      "Show keyboard",
-    ]);
-    const exit = rail.querySelector('button[aria-label="Disconnect"]')!;
-    expect(screen.cls(exit)).toContain("bg-[#FF6961]/[0.16]");
-    expect(exit.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(destructiveTint);
-
-    // The native bar can clamp the confirmed lane off the band's axis. The
-    // column must follow it in either direction, in the scroller and the foot.
-    const laneCases = [
-      // The bar spans [903, 951]: the whole hit lane sits right of the 909 axis.
-      { left: 903, right: 0, center: 927, padding: [36, 0] },
-      // The bar ends at 915: the hit lane is clamped left of the 909 axis.
-      { left: 0, right: 36, center: 891, padding: [0, 36] },
-    ] as const;
-    for (const laneCase of laneCases) {
-      await screen.mount(
-        <MirrorDuoRail
-          {...actions}
-          layout={resolveDuoRail({
-            metrics: {
-              width: 951,
-              height: 669,
-              safeArea: { top: 60, bottom: 34, left: 0, right: 84 },
-              rightBarInsets: {
-                top: 60,
-                bottom: 0,
-                left: laneCase.left,
-                right: laneCase.right,
-              },
-            },
-            targetSize: 44,
-            footerSize: 44,
-          })}
-          keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
-        />,
-      );
-      const band = screen.container.querySelector('[data-testid="mirror-chrome"]')!;
-      // The 84 pt band is kept; only the column moves inside it.
-      expect(screen.styleOf(band)).toMatchObject({ left: 867, width: 84 });
-      const scroll = band.querySelector("[data-scroll]")!;
-      expect(scroll.getAttribute("data-pad-left")).toBe(String(laneCase.padding[0]));
-      expect(scroll.getAttribute("data-pad-right")).toBe(String(laneCase.padding[1]));
-      const foot = screen.styleOf(band.querySelector('[data-testid="mirror-rail-bottom"]'));
-      expect([foot.paddingLeft, foot.paddingRight]).toEqual(laneCase.padding);
-      // The centered content box lands on the confirmed center, not the axis.
-      const innerWidth = 84 - 2;
-      const contentCenter =
-        867 +
-        1 +
-        laneCase.padding[0] +
-        (innerWidth - laneCase.padding[0] - laneCase.padding[1]) / 2;
-      expect(contentCenter).toBe(laneCase.center);
-    }
-  } finally {
-    await screen.dispose();
-  }
-});
-
 test("corner buttons draw keyboard only until a clipboard capability exists", async () => {
   const screen = setup();
   try {
@@ -873,142 +768,8 @@ test("corner buttons draw keyboard only until a clipboard capability exists", as
     );
     const keyboard = screen.button("Show keyboard");
     expect(screen.styleOf(keyboard.parentElement!)).toMatchObject({ left: 334, top: 740 });
-    expect(screen.cls(keyboard)).toContain("bg-[#222326]");
+    expect(screen.cls(keyboard)).toContain(roundSurface);
     expect(screen.container.querySelector('button[aria-label="Send clipboard"]')).toBeNull();
-  } finally {
-    await screen.dispose();
-  }
-});
-
-test("the overflow panel is the dark M3 surface with a 48 back header", async () => {
-  const screen = setup();
-  try {
-    await screen.mount(
-      <MirrorMenuPanel
-        rect={{ x: 98, y: 92, width: 280, height: 300 }}
-        title="Scaling"
-        onBack={() => {}}
-        onClose={() => {}}
-      >
-        <MirrorMenuRow icon="keyboard" title="Keys" value="On" checked onPress={() => {}} />
-      </MirrorMenuPanel>,
-    );
-    const panel = screen.container.querySelector('[role="menu"]')!;
-    expect(screen.cls(panel)).toContain("rounded-2xl");
-    expect(screen.cls(panel)).toContain(`bg-[${MIRROR_CHROME_MENU}]`);
-    expect(screen.cls(panel)).toContain("border-white/[0.08]");
-    expect(screen.styleOf(panel).elevation).toBe(6);
-    const back = screen.button("Back");
-    expect(screen.cls(back)).toContain("min-h-[48px]");
-    // The menu is a fixed dark platter in both appearances: the header's
-    // title, Back chevron and Close x are fixed pairs, not theme roles.
-    expect(back.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(fixedBodyTint);
-    expect(textNode(panel, "Scaling").getAttribute("data-class")).toContain(fixedTitleText);
-    expect(screen.button("Close").querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(
-      fixedBodyTint,
-    );
-  } finally {
-    await screen.dispose();
-  }
-});
-
-test("the menu panel is a named modal with a labeled Close and an escape route", async () => {
-  const screen = setup();
-  const onClose = vi.fn();
-  const onEscape = vi.fn();
-  try {
-    await screen.mount(
-      <MirrorMenuPanel
-        rect={{ x: 98, y: 92, width: 280, height: 300 }}
-        onClose={onClose}
-        onEscape={onEscape}
-      >
-        <MirrorMenuRow icon="keyboard" title="Keys" onPress={() => {}} />
-      </MirrorMenuPanel>,
-    );
-    const panel = screen.container.querySelector('[role="menu"]')!;
-    expect(panel.getAttribute("aria-label")).toBe("More options");
-    // VoiceOver is held inside the panel, so it must own both ways out.
-    expect(panel.getAttribute("data-view-is-modal")).toBe("true");
-    await act(async () => {
-      panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    expect(onEscape).toHaveBeenCalledOnce();
-    // The root has no Back; the labeled Close is the visible way out.
-    expect(screen.container.querySelector('button[aria-label="Back"]')).toBeNull();
-    await act(async () => (screen.button("Close") as HTMLElement).click());
-    expect(onClose).toHaveBeenCalledOnce();
-  } finally {
-    await screen.dispose();
-  }
-});
-
-test("overflow rows paint rest, selected and disabled per the state matrix", async () => {
-  const screen = setup();
-  try {
-    await screen.mount(
-      <MirrorMenuPanel rect={{ x: 98, y: 92, width: 280, height: 300 }}>
-        <MirrorMenuRow
-          icon="desktopcomputer"
-          title="Display"
-          value="Studio"
-          chevron
-          onPress={() => {}}
-        />
-        <MirrorMenuRow icon="keyboard" title="Keys" value="On" checked onPress={() => {}} />
-        <MirrorMenuRow icon="keyboard" title="Locked" disabled onPress={() => {}} />
-        <MirrorMenuRow icon="minus" title="Remove" destructive onPress={() => {}} />
-      </MirrorMenuPanel>,
-    );
-    const rest = screen.button("Display");
-    expect(screen.cls(rest)).toContain("min-h-[48px]");
-    expect(screen.cls(rest)).not.toContain(`bg-[${MIRROR_CHROME_SELECTED_ROW}]`);
-    expect(rest.querySelector("[data-symbol]")!.getAttribute("data-size")).toBe(
-      String(menuIconSize),
-    );
-    // The fixed platter owns every rest role: icon and chevron body, the
-    // title bright and the trailing value muted but still fixed.
-    expect(rest.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(fixedBodyTint);
-    expect(textNode(rest, "Display").getAttribute("data-class")).toContain(fixedTitleText);
-    expect(textNode(rest, "Studio").getAttribute("data-class")).toContain(fixedBodyText);
-    expect(rest.querySelector('[data-symbol="chevron.right"]')!.getAttribute("data-tint")).toBe(
-      fixedBodyTint,
-    );
-
-    // Selected: tonal row fill plus the fixed bright checkmark, never a red slab.
-    const selected = screen.button("Keys");
-    expect(selected.getAttribute("aria-checked")).toBe("true");
-    expect(screen.cls(selected)).toContain(`bg-[${MIRROR_CHROME_SELECTED_ROW}]`);
-    expect(screen.cls(selected)).toContain("rounded-xl");
-    const checks = [...selected.querySelectorAll("[data-symbol]")].map((icon) =>
-      icon.getAttribute("data-tint"),
-    );
-    expect(checks).toContain(fixedTitleTint);
-    expect(textNode(selected, "Keys").getAttribute("data-class")).toContain(fixedTitleText);
-
-    // Disabled: the 0.38 wash with no press feedback.
-    const locked = screen.button("Locked");
-    expect(locked.getAttribute("aria-disabled")).toBe("true");
-    expect(screen.cls(locked)).toContain("opacity-[0.38]");
-    expect(screen.cls(locked)).not.toContain("active:");
-
-    // Destructive keeps its rose meaning on the fixed platter; it never
-    // collapses into the body tone or the light theme's unreadable red.
-    const destructive = screen.button("Remove");
-    expect(destructive.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(
-      destructiveTint,
-    );
-
-    // No enabled control on the fixed platter may fall back to a theme
-    // foreground role: those are the light theme's near-black values.
-    for (const symbol of screen.container.querySelectorAll("[data-symbol]")) {
-      expect(symbol.getAttribute("data-tint")).not.toMatch(
-        /accent-(foreground|secondary-foreground|primary-text)/,
-      );
-    }
-    for (const span of screen.container.querySelectorAll("span[data-class]")) {
-      expect(span.getAttribute("data-class")).not.toMatch(/text-(foreground|secondary-foreground)/);
-    }
   } finally {
     await screen.dispose();
   }
@@ -1028,9 +789,11 @@ test("the key strip is one dark row of 36-high keys with the hide pinned", async
       />,
     );
     const strip = screen.container.querySelector('[aria-label="Key row"]')!;
+    // The row rides native glass, not a hand-drawn dark bar.
+    expect(strip.hasAttribute("data-glass")).toBe(true);
     expect(screen.styleOf(strip)).toMatchObject({ top: 748, height: 48 });
-    expect(screen.cls(strip)).toContain("bg-[#141517]");
-    expect(screen.cls(strip)).toContain("border-white/[0.08]");
+    expect(screen.cls(strip)).toContain(keyRowSurface);
+    expect(screen.cls(strip)).toContain(chromeBorder);
     const keys = [...strip.querySelectorAll('button[aria-label$="key"]')];
     expect(keys.length).toBeGreaterThanOrEqual(7);
     for (const key of keys) {
@@ -1042,8 +805,8 @@ test("the key strip is one dark row of 36-high keys with the hide pinned", async
     // fixed body glyph of every round chrome target.
     const hide = screen.button("Hide keyboard");
     expect(strip.contains(hide)).toBe(true);
-    expect(screen.cls(hide)).toContain("bg-[#222326]");
-    expect(hide.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(fixedBodyTint);
+    expect(screen.cls(hide)).toContain(roundSurface);
+    expect(hide.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(bodyTint);
     // The command keys keep their themed fill and themed label pair.
     for (const key of keys) {
       expect(key.querySelector("span")!.getAttribute("data-class")).toContain(
@@ -1095,7 +858,7 @@ test("the help popover is the compact anchored platter with five gesture rows", 
     const width = (screen.styleOf(popover).width ?? 0) as number;
     expect(width).toBeLessThanOrEqual(272);
     expect(screen.cls(popover)).toContain("rounded-2xl");
-    expect(screen.cls(popover)).toContain(`bg-[${MIRROR_CHROME_PANEL}]`);
+    expect(screen.cls(popover)).toContain(helpSurface);
     expect(screen.container.textContent).toContain("Direct Touch gestures");
     // Fit is the supported reset the zoom switch offers; no double-tap
     // recognizer exists on the picture, so the sheet never promises one.
@@ -1105,11 +868,15 @@ test("the help popover is the compact anchored platter with five gesture rows", 
     // the fixed chrome pairs, never the theme's foreground roles.
     const spans = [...popover.querySelectorAll("span")];
     const title = spans.find((span) => span.textContent === "Direct Touch gestures")!;
-    expect(title.getAttribute("data-class")).toContain(`text-[${MIRROR_CHROME_TITLE}]`);
+    expect(title.getAttribute("data-class")).toContain(titleText);
     const row = spans.find((span) => span.textContent === "Pinch = local zoom (Fit resets)")!;
-    expect(row.getAttribute("data-class")).toContain(`text-[${MIRROR_CHROME_BODY}]`);
-    for (const span of spans.filter((candidate) => candidate.getAttribute("data-class") !== null)) {
-      expect(span.getAttribute("data-class")).not.toContain("text-foreground");
+    expect(row.getAttribute("data-class")).toContain(bodyText);
+    if (!isAndroid) {
+      for (const span of spans.filter(
+        (candidate) => candidate.getAttribute("data-class") !== null,
+      )) {
+        expect(span.getAttribute("data-class")).not.toContain("text-foreground");
+      }
     }
   } finally {
     await screen.dispose();
@@ -1146,36 +913,9 @@ test("a cramped help sheet keeps its floor and asks the IME to drop", async () =
   }
 });
 
-test("the display item reads the current display as its value; open surfaces report expanded", async () => {
+test("the display item reads the current display as its value; an open surface reports expanded", async () => {
   const screen = setup();
   try {
-    await screen.mount(
-      <MirrorDuoRail
-        {...actions}
-        layout={resolveDuoRail({
-          metrics: {
-            width: 900,
-            height: 1350,
-            safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
-          },
-          targetSize: 44,
-        })}
-        keyboard={null}
-        displayOpen
-        overflowOpen
-      />,
-    );
-    expect(screen.button("Open display options").getAttribute("aria-valuetext")).toBe(
-      "Studio Display (2)",
-    );
-    expect(screen.button("Open display options").getAttribute("aria-expanded")).toBe("true");
-    expect(screen.button("More options").getAttribute("aria-expanded")).toBe("true");
-    expect(screen.button("Gestures and help").getAttribute("aria-expanded")).toBe("false");
-    // Every rail item is a 44 pt target.
-    for (const item of screen.container.querySelectorAll("button")) {
-      expect(item.getAttribute("data-class")).toContain("min-h-[44px]");
-    }
-
     await screen.mount(
       <MirrorTopBar
         {...actions}
@@ -1190,161 +930,6 @@ test("the display item reads the current display as its value; open surfaces rep
     expect(screen.button("Open display options").getAttribute("aria-expanded")).toBe("false");
     expect(screen.button("Gestures and help").getAttribute("aria-expanded")).toBe("true");
     expect(screen.button("More options").getAttribute("aria-expanded")).toBe("false");
-  } finally {
-    await screen.dispose();
-  }
-});
-
-test("menu rows read title and value, hint at submenus, and keep text uncapped", async () => {
-  const screen = setup();
-  try {
-    await screen.mount(
-      <MirrorMenuPanel rect={{ x: 98, y: 92, width: 280, height: 300 }}>
-        <MirrorMenuRow
-          icon="desktopcomputer"
-          title="Display"
-          value="Studio"
-          chevron
-          onPress={() => {}}
-        />
-        <MirrorMenuRow
-          icon="slider.horizontal.3"
-          title="Quality"
-          value="Auto"
-          submenu
-          chevron
-          onPress={() => {}}
-        />
-        <MirrorMenuRow icon="keyboard" title="Keys" value="On" checked onPress={() => {}} />
-        <MirrorMenuChoiceRow
-          icon="timer"
-          title="Frame rate"
-          choices={[
-            { value: "auto", label: "Auto" },
-            { value: "60", label: "60 fps" },
-          ]}
-          selected="auto"
-          note="Screen shares only."
-          onSelect={() => {}}
-        />
-      </MirrorMenuPanel>,
-    );
-    // The panel owns the reading order under a name.
-    expect(screen.container.querySelector('[role="menu"]')!.getAttribute("aria-label")).toBe(
-      "More options",
-    );
-    const display = screen.button("Display");
-    expect(display.getAttribute("role")).toBe("menuitem");
-    expect(display.getAttribute("aria-valuetext")).toBe("Studio");
-    // Display closes the menu and opens its own surface: not a submenu.
-    expect(display.getAttribute("aria-description")).toBeNull();
-    // A row that swaps the panel for a submenu page says so.
-    expect(screen.button("Quality").getAttribute("aria-description")).toBe("Opens submenu");
-    expect(screen.button("Keys").getAttribute("aria-checked")).toBe("true");
-    // Dynamic Type: no text is capped to one line; rows wrap and grow instead.
-    for (const text of screen.container.querySelectorAll("span")) {
-      expect(text.getAttribute("data-number-of-lines")).toBeNull();
-    }
-    // The choice row's leading icon repeats the title: decorative, hidden.
-    const group = screen.container.querySelector('[role="radiogroup"]')!;
-    const icon = group.querySelector("[data-symbol]")!;
-    expect(icon.parentElement!.getAttribute("data-a11y-hidden")).toBe("true");
-    expect(icon.parentElement!.getAttribute("data-important")).toBe("no-hide-descendants");
-    // The choice pill is on the fixed platter: unselected labels use the fixed
-    // body pair, the selected one sits on the darker fill that holds white
-    // 13 pt labels at 5.65:1 (the iOS blue only reached 3.65:1).
-    const segments = [...group.querySelectorAll('button[role="radio"]')];
-    const picked = segments.find((segment) => segment.getAttribute("aria-checked") === "true")!;
-    const unpicked = segments.find((segment) => segment.getAttribute("aria-checked") === "false")!;
-    expect(screen.cls(picked)).toContain(choiceFill);
-    expect(textNode(picked, "Auto").getAttribute("data-class")).toContain("text-white");
-    expect(textNode(unpicked, "60 fps").getAttribute("data-class")).toContain(fixedBodyText);
-    expect(textNode(group, "Frame rate").getAttribute("data-class")).toContain(fixedTitleText);
-    expect(textNode(group, "Screen shares only.").getAttribute("data-class")).toContain(
-      fixedBodyText,
-    );
-  } finally {
-    await screen.dispose();
-  }
-});
-
-test("a disabled choice dims the control but keeps its reason readable", async () => {
-  const screen = setup();
-  const onSelect = vi.fn();
-  try {
-    await screen.mount(
-      <MirrorMenuPanel rect={{ x: 98, y: 92, width: 280, height: 300 }}>
-        <MirrorMenuChoiceRow
-          icon="timer"
-          title="Frame rate"
-          choices={[
-            { value: "auto", label: "Auto" },
-            { value: "60", label: "60 fps" },
-          ]}
-          selected="auto"
-          disabled
-          note="Screen shares only."
-          onSelect={onSelect}
-        />
-      </MirrorMenuPanel>,
-    );
-    const group = screen.container.querySelector('[role="radiogroup"]')!;
-    const note = textNode(group, "Screen shares only.");
-    // The note is the reason the control cannot act, so the disabled wash must
-    // not cover it: the body pair stays 9.45:1 on the menu, while washed it fell
-    // to 2.51:1.
-    const noteOpacity = effectiveOpacity(note);
-    expect(
-      compositedContrast(MIRROR_CHROME_BODY, MIRROR_CHROME_MENU, noteOpacity),
-    ).toBeGreaterThanOrEqual(4.5);
-    expect(noteOpacity).toBe(1);
-    // The control itself still reads as disabled: same wash, no action.
-    expect(effectiveOpacity(textNode(group, "Frame rate"))).toBeCloseTo(0.38);
-    for (const segment of group.querySelectorAll('button[role="radio"]')) {
-      expect((segment as HTMLButtonElement).disabled).toBe(true);
-      expect(segment.getAttribute("aria-disabled")).toBe("true");
-      (segment as HTMLButtonElement).click();
-    }
-    expect(onSelect).not.toHaveBeenCalled();
-  } finally {
-    await screen.dispose();
-  }
-});
-
-test("a short window keeps every root row reachable in a bounded scroll with Back pinned", async () => {
-  // A 360 pt window with zero insets leaves a 280 pt panel bound while six
-  // 48 pt root rows already need 288 before padding: the rows must scroll
-  // under a pinned Back header instead of clipping.
-  const screen = setup();
-  const rows = ["Display", "Quality", "Keys", "Clipboard", "Gestures & help", "Reset view"];
-  try {
-    await screen.mount(
-      <MirrorMenuPanel
-        rect={{ x: 8, y: 72, width: 280, height: 280 }}
-        title="Options"
-        onBack={() => {}}
-      >
-        {rows.map((title) => (
-          <MirrorMenuRow key={title} icon="keyboard" title={title} onPress={() => {}} />
-        ))}
-      </MirrorMenuPanel>,
-    );
-    const panel = screen.container.querySelector('[role="menu"]')!;
-    // The panel is bounded instead of growing with its rows.
-    expect(screen.styleOf(panel).maxHeight).toBe(280);
-    expect(screen.cls(panel)).toContain("overflow-hidden");
-    const scroller = panel.querySelector("[data-scroll]");
-    expect(scroller).not.toBeNull();
-    // The Back header stays pinned outside the scroller.
-    const back = screen.button("Back");
-    expect(panel.contains(back)).toBe(true);
-    expect(scroller!.contains(back)).toBe(false);
-    expect(screen.cls(back)).toContain("min-h-[48px]");
-    // Every root row rides the scroller, so all six stay reachable.
-    for (const title of rows) {
-      const row = screen.button(title);
-      expect(scroller!.contains(row)).toBe(true);
-    }
   } finally {
     await screen.dispose();
   }
@@ -1379,13 +964,13 @@ test("the session microphone keeps one icon at any phone width and announces eac
 
     // Each Mac fallback is announced once, and a held notice is not repeated.
     const notices = [
-      ["needsTrust", "Allow microphone access on the Mac"],
+      ["needsTrust", "The Mac needs microphone permission"],
       ["denied", "Microphone access was denied"],
       ["stopped", "Phone microphone stopped"],
       ["replaced", "Another phone took the microphone"],
     ] as const;
     for (const [notice, copy] of notices) {
-      state = { ...state, phase: "off", notice };
+      state = Object.assign({}, state, { phase: "off" as const, notice });
       await mountAt(390);
       expect(motion.announced.at(-1)).toBe(copy);
       const count = motion.announced.length;

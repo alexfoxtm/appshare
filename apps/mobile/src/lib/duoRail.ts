@@ -8,7 +8,6 @@
 /** The Duo's design column: 56 iOS points. */
 export const DUO_RAIL_COLUMN_WIDTH = 56;
 export const DUO_RAIL_BUTTON_SIZE = 44;
-export const DUO_RAIL_TERMINAL_BUTTON_SIZE = 48;
 export const DUO_RAIL_GAP = 4;
 export const DUO_RAIL_DIVIDER_WIDTH = 24;
 export const DUO_RAIL_DIVIDER_HEIGHT = 1;
@@ -213,6 +212,67 @@ export function duoRailAxisX(width: number, safeRight: number): number {
  */
 export function duoRailCapsuleFloor(safeRight: number): number {
   return clampNonNegative(safeRight) > DUO_RAIL_COLUMN_WIDTH ? DUO_RAIL_CAPSULE_FLOOR : 0;
+}
+
+/**
+ * The system status block - the Wi-Fi/status pill - in the owner's points. Its
+ * height is the deepest of the top safe inset, the native bar's own top limit
+ * and every active occlusion that meets the rail's band near the top; its
+ * horizontal span is the reported pill when there is one, else the rail band.
+ * One source for the rail's top offset and for the layout tests that hold the
+ * rail clear of the pill: the rail never reconstructs the pill from a constant.
+ */
+export function duoStatusPillFrame(input: {
+  readonly width: number;
+  readonly height: number;
+  readonly safeArea: DuoRailInsets;
+  readonly rightBarInsets?: DuoRailInsets | undefined;
+  readonly reservedRegions?: ReadonlyArray<DuoRailRegion> | undefined;
+  readonly edge?: DuoRailEdge;
+}): DuoRailRect {
+  const width = clampNonNegative(input.width);
+  const height = clampNonNegative(input.height);
+  const safeArea = normalizeInsets(input.safeArea) ?? ZERO_INSETS;
+  const barInsets = normalizeInsets(input.rightBarInsets);
+  const edge = input.edge ?? "right";
+  const leadingInset = edge === "left" ? safeArea.left : safeArea.right;
+  const bandWidth = Math.min(width, duoRailWidth(leadingInset));
+  const bandX = edge === "left" ? 0 : width - bandWidth;
+  let bottom = Math.max(safeArea.top, barInsets?.top ?? 0);
+  // The pill is what the native bar's own top limit accounts for: a block
+  // starting below that limit is content, not the status area.
+  const topLimit = bottom;
+  let pill: DuoRailRegion | null = null;
+  for (const region of input.reservedRegions ?? []) {
+    if (region.kind !== "occlusion") continue;
+    if (region.y > topLimit) continue;
+    // A band reaching most of the height is a side panel or the full glass,
+    // not the status pill: it never moves the rail's top.
+    if (region.height >= height / 2) continue;
+    // Only what shares the rail's band can push the rail. A block on the far
+    // side is the other surface's status area.
+    if (region.x >= bandX + bandWidth || region.x + region.width <= bandX) continue;
+    bottom = Math.max(bottom, region.y + region.height);
+    if (pill === null || region.y + region.height > pill.y + pill.height) pill = region;
+  }
+  return {
+    x: pill?.x ?? bandX,
+    y: 0,
+    width: pill?.width ?? bandWidth,
+    height: Math.min(height, bottom),
+  };
+}
+
+/** The pill's lower edge: the rail's top offset, from the one shared frame. */
+export function duoStatusBottom(input: {
+  readonly width: number;
+  readonly height: number;
+  readonly safeArea: DuoRailInsets;
+  readonly rightBarInsets?: DuoRailInsets | undefined;
+  readonly reservedRegions?: ReadonlyArray<DuoRailRegion> | undefined;
+  readonly edge?: DuoRailEdge;
+}): number {
+  return duoStatusPillFrame(input).height;
 }
 
 /**
@@ -508,15 +568,16 @@ export function resolveDuoRail(input: DuoRailInput): DuoRailLayout {
   const hitLeft = Math.min(barLeft, barRight);
   const hitRight = barRight;
 
+  // UIKit's own bar limit and the top safe inset bound the lane; the pill is a
+  // per-lane exclusion below, so a target relocated out of its band keeps the top.
   const nativeTop = Math.min(height, Math.max(safeArea.top, barInsets?.top ?? 0));
   const statusTop = (center: number): number => {
     const half = laneSize / 2 + hitSlop;
     const laneStart = center - half;
     const laneEnd = center + half;
     const laneOutsideBand = edge === "left" ? laneStart >= bandX + bandWidth : laneEnd <= bandX;
-    if (!innerPosture || laneOutsideBand) return nativeTop;
 
-    // Only an occlusion touching the top inset can measure the capsule.
+    // Only an occlusion touching the top inset can measure the pill.
     // Divisions and detached obstacles leave usable intervals above them.
     const measured = regions.reduce(
       (top, region) =>
@@ -528,7 +589,12 @@ export function resolveDuoRail(input: DuoRailInput): DuoRailLayout {
           : top,
       nativeTop,
     );
-    return measured < DUO_RAIL_SHORT_CAPSULE ? DUO_RAIL_CAPSULE_FLOOR : measured;
+    // The floor is the inner-landscape estimate for a capsule whose state is
+    // unknown; a lane beside the band, a cover, a sheet or a book page uses
+    // exactly what it measured.
+    return innerPosture && !laneOutsideBand && measured < DUO_RAIL_SHORT_CAPSULE
+      ? DUO_RAIL_CAPSULE_FLOOR
+      : measured;
   };
   const topLimit = statusTop(bandAxis);
   const bottomLimit = Math.max(

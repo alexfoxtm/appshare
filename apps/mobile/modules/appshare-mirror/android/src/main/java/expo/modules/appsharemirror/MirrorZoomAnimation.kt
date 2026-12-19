@@ -70,6 +70,15 @@ internal class MirrorZoomAnimation(
       options?.get("animated") as? Boolean ?: true
 
     /**
+     * Whether a command moves in frames. A change of base applies whole: the
+     * mode change re-lays out the picture slot in the same breath, and a resize
+     * or touch between two frames would strand the drawing between the bases -
+     * a Fit from Fill stuck at 1.4x. A same-base zoom, such as Fit while
+     * already Fit, still animates.
+     */
+    fun animates(animated: Boolean, baseChanged: Boolean): Boolean = animated && !baseChanged
+
+    /**
      * The frame sequence for one command, or null when the target is applied
      * once: an explicit false, or a target the drawing already has.
      */

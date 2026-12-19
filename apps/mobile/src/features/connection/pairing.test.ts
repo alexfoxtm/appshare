@@ -1,7 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import { appSharePairingErrorText, isPairingPathToggleDisabled } from "./pairing";
+import { m } from "../../i18n/messages";
+import {
+  appSharePairingErrorText,
+  isPairingPathToggleDisabled,
+  savedMacPairingAction,
+  savedMacPairingMessages,
+} from "./pairing";
 
 const generic = "Pairing didn't finish. Try again.";
 
@@ -24,16 +30,22 @@ describe("appSharePairingErrorText", () => {
   });
 
   it.effect("names the saved Mac, the old pairing, and the Mac after a lost answer", () => {
-    expect(appSharePairingErrorText("duplicate")).toBe(
-      "This Mac is already paired. Open it from Devices.",
-    );
+    // Both paths read this one wording, so the test reads it from its source.
+    expect(appSharePairingErrorText("duplicate")).toBe(m(savedMacPairingMessages.duplicate));
     expect(appSharePairingErrorText("re-pair-required")).toBe(
-      "Forget the old pairing on this device before pairing again.",
+      m(savedMacPairingMessages["re-pair-required"]),
     );
     expect(appSharePairingErrorText("unconfirmed")).toBe(
       "Check your Mac: pairing wasn’t confirmed here. Remove this device on the Mac before trying a new code.",
     );
     expect(appSharePairingErrorText("unavailable")).toContain("forget a Mac you don't use");
+    return Effect.void;
+  });
+
+  it.effect("offers an action only for a saved or stale Mac", () => {
+    expect(savedMacPairingAction("duplicate")).toBe("show-saved");
+    expect(savedMacPairingAction("re-pair-required")).toBe("forget-old");
+    expect(savedMacPairingAction("timeout")).toBeNull();
     return Effect.void;
   });
 

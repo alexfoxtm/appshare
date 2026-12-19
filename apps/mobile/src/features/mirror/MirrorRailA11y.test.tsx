@@ -9,6 +9,12 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, test, vi } from "vite-plus/test";
 
+// The native menu is a view the platform draws; its JS module is not a web
+// dependency, so tests stand in a passthrough that keeps its trigger.
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: ({ children }: { children?: ReactNode }) => <>{children}</>,
+}));
+
 const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
 
 const native = vi.hoisted(() => ({
@@ -193,7 +199,6 @@ vi.mock("../../components/ui/RowPressable", () => ({
 }));
 
 import { MirrorTopBar } from "./MirrorChromeSurface";
-import { MirrorOverflowMenu } from "./MirrorOverflowMenu";
 
 const noop = () => {};
 
@@ -317,7 +322,6 @@ test("the rail states selected, disabled and expanded for every item", async () 
       inputMode: { mode: "touchpad" as const, disabled: true, onSelect: noop },
       displayOpen: true,
       helpOpen: false,
-      overflowOpen: true,
     }),
   );
   try {
@@ -335,14 +339,14 @@ test("the rail states selected, disabled and expanded for every item", async () 
     expect(input.getAttribute("aria-disabled")).toBe("true");
     // Help and More read the panels they own.
     expect(view.button("Gestures and help").getAttribute("aria-expanded")).toBe("false");
-    expect(view.button("More options").getAttribute("aria-expanded")).toBe("true");
+    expect(view.button("More options").getAttribute("aria-expanded")).toBe("false");
   } finally {
     await view.dispose();
   }
 });
 
 test("collapsed triggers read collapsed, not missing", async () => {
-  const view = await render(topBar({ displayOpen: false, helpOpen: false, overflowOpen: false }));
+  const view = await render(topBar({ displayOpen: false, helpOpen: false }));
   try {
     expect(view.button("Open display options").getAttribute("aria-expanded")).toBe("false");
     expect(view.button("More options").getAttribute("aria-expanded")).toBe("false");
@@ -363,98 +367,6 @@ it.skipIf(!isAndroid)("every rail target is at least 48 dp on Android", async ()
         cls.includes("android:h-12") ||
         (cls.includes("android:min-h-[48px]") && cls.includes("android:min-w-[48px]"));
       expect(meets, label).toBe(true);
-    }
-  } finally {
-    await view.dispose();
-  }
-});
-
-test("the anchored menu rows announce title plus current value", async () => {
-  const view = await render(
-    <MirrorOverflowMenu
-      rect={{ x: 98, y: 120, width: 280, height: 440 }}
-      page="root"
-      onPage={noop}
-      onClose={noop}
-      onEscape={noop}
-      input={{ mode: "directTouch", enabled: true, onChange: noop }}
-      scaling={{
-        mode: "fit",
-        fitLabel: "Fit screen",
-        fillDisabled: false,
-        enabled: true,
-        onSelect: noop,
-      }}
-      quality={null}
-      frameRate={null}
-      keys={{ open: false, available: true, onToggle: noop }}
-      spaces={null}
-      split={{ value: true, onChange: noop }}
-      help={noop}
-    />,
-  );
-  try {
-    const value = (label: string) =>
-      view.container
-        .querySelector(`button[role="menuitem"][aria-label="${label}"]`)
-        ?.getAttribute("aria-valuetext");
-    expect(
-      view.container
-        .querySelector('[role="radiogroup"][aria-label="Scaling"] [aria-checked="true"]')
-        ?.getAttribute("aria-label"),
-    ).toBe("Fit screen");
-    expect(value("Keys")).toBe("Off");
-    expect(value("Split at fold")).toBe("On");
-    // The Input choice pledges its pick inside the group, not on a row.
-    const group = view.container.querySelector('[role="radiogroup"][aria-label="Input"]');
-    expect(group).not.toBeNull();
-    const picked = [...group!.querySelectorAll('button[role="radio"]')]
-      .filter((segment) => segment.getAttribute("aria-checked") === "true")
-      .map((segment) => segment.getAttribute("aria-label"));
-    expect(picked).toEqual(["Direct Touch"]);
-    // Every row keeps the 48 target on both platforms.
-    for (const row of view.container.querySelectorAll('[role="menuitem"]')) {
-      expect(row.getAttribute("data-class") ?? "").toContain("min-h-[48px]");
-    }
-  } finally {
-    await view.dispose();
-  }
-});
-
-test("decorative rail and menu icons stay out of the accessibility tree", async () => {
-  const view = await render(
-    <>
-      {topBar()}
-      <MirrorOverflowMenu
-        rect={{ x: 98, y: 120, width: 280, height: 440 }}
-        page="root"
-        onPage={noop}
-        onClose={noop}
-        onEscape={noop}
-        input={{ mode: "directTouch", enabled: true, onChange: noop }}
-        scaling={{
-          mode: "fit",
-          fitLabel: "Fit screen",
-          fillDisabled: false,
-          enabled: true,
-          onSelect: noop,
-        }}
-        quality={null}
-        frameRate={null}
-        keys={{ open: true, available: true, onToggle: noop }}
-        spaces={null}
-        split={{ value: false, onChange: noop }}
-        help={noop}
-      />
-    </>,
-  );
-  try {
-    const icons = [...view.container.querySelectorAll("[data-symbol]")];
-    // The rail and menu draw several glyphs; each must hide
-    // behind its owning label instead of becoming a TalkBack stop.
-    expect(icons.length).toBeGreaterThan(5);
-    for (const icon of icons) {
-      expect(icon.closest('[data-a11y-hidden="true"]')).not.toBeNull();
     }
   } finally {
     await view.dispose();

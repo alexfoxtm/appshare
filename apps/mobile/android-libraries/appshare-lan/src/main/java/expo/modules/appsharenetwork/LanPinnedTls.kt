@@ -20,7 +20,7 @@ import javax.net.ssl.X509ExtendedTrustManager
 
 /** TLS over the already checked LAN TCP socket, using the existing device key. */
 internal object LanPinnedTls {
-  fun handshake(raw: Socket, identity: DeviceIdentity, pin: ByteArray, pairing: Boolean = false): SSLSocket {
+  fun handshake(raw: Socket, identity: DeviceIdentity, pin: ByteArray?, pairing: Boolean = false): SSLSocket {
     val alpn = if (pairing) LanTlsConstants.PAIRING_ALPN else LanTlsConstants.SESSION_ALPN
     val trust = PinTrust(pin)
     // An attempt gets its own context, so it cannot resume another attempt's TLS session.
@@ -66,7 +66,7 @@ internal object LanPinnedTls {
     override fun getPrivateKey(alias: String?): PrivateKey = identity.privateKey
   }
 
-  private class PinTrust(private val pin: ByteArray) : X509ExtendedTrustManager() {
+  private class PinTrust(private val pin: ByteArray?) : X509ExtendedTrustManager() {
     @Volatile var matched = false
       private set
     @Volatile var refused = false
@@ -77,8 +77,11 @@ internal object LanPinnedTls {
         try { Spki.fromCertificate(leaf.encoded) } catch (_: Exception) { null }
       }
       val prefix = Spki.P256_PREFIX
-      matched = spki != null && spki.size == prefix.size + 65 && spki[prefix.size] == 4.toByte() &&
-        spki.copyOfRange(0, prefix.size).contentEquals(prefix) && Crypto.equal(Spki.fingerprint(spki), pin)
+      val valid = spki != null && spki.size == prefix.size + 65 && spki[prefix.size] == 4.toByte() &&
+        spki.copyOfRange(0, prefix.size).contentEquals(prefix)
+      // A typed code dials with no pin: the PAKE binds this key and the six
+      // digits are what the person trusts. Every other path pins exactly.
+      matched = valid && (pin == null || Crypto.equal(Spki.fingerprint(spki!!), pin))
       if (!matched) {
         refused = true
         throw CertificateException("pin refused")

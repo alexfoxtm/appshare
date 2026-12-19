@@ -1,7 +1,8 @@
 /**
- * The Mirror chrome surfaces from the Neon rail spec §4: top bar, corner
- * buttons, the Duo's floating or edge controls and the help sheet. `deriveMirrorChrome`
- * decides placement; these components only draw the rects and report presses.
+ * The Mirror chrome surfaces from the Neon rail spec §4: top bar, corner buttons, menus, the key
+ * strip and the help sheet. Where UIKit stands its bars on an edge the system bar draws the
+ * session controls instead (MirrorSystemBar). `deriveMirrorChrome` decides placement; these
+ * components only draw the rects and report presses.
  */
 
 import { useGT } from "gt-react-native";
@@ -20,26 +21,21 @@ import {
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
-import { DuoRailSurface } from "../../components/ui/DuoRailSurface";
-import {
-  DUO_RAIL_BUTTON_SIZE,
-  DUO_RAIL_DIVIDER_HEIGHT,
-  DUO_RAIL_DIVIDER_WIDTH,
-  DUO_RAIL_GAP,
-  type DuoRailLayout,
-} from "../../lib/duoRail";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import {
   galaxyTopBarSlots,
   mirrorTopBarFit,
   MIRROR_BAR_NAME_MIN,
   MIRROR_BAR_PILL_FIXED,
+  type MirrorKeyRowClearance,
 } from "./mirrorChrome.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { useReduceMotion } from "./mirrorReduceMotion.ts";
 import { MirrorCommandStrip } from "./MirrorCommandStrip";
 import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
 import { MirrorMicButton } from "./MirrorMicButton";
+import { MirrorMenu } from "./MirrorOverflowMenu";
+import type { DuoRailMenuAction } from "../../components/ui/DuoRail";
 import type { MicrophoneNotice, MicrophoneState } from "./MicrophoneControl.ts";
 
 const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
@@ -53,8 +49,44 @@ const ROUND_ICON_SIZE = Platform.OS === "android" ? 22 : 18;
 /** Neon spec §5.2: overflow row leading icon — 20 dp Android, 16 pt iOS. */
 const MENU_ICON_SIZE = Platform.OS === "android" ? 20 : 16;
 
+/**
+ * The chrome's color layer. Android follows the Material palette's roles
+ * (`--color-*` in materialYouTheme.android.ts); iOS keeps the Neon spec's fixed
+ * dark platter. The Android pairs are held to WCAG AA in mirrorHelpContrast.test.ts.
+ */
+const android = Platform.OS === "android";
+
+/** The tonal circle both grammars rest on: `#222326` on iOS, surfaceContainer on Android. */
+const CHROME_BAR = android ? "bg-card" : "bg-[#222326]";
+/** The anchored menu and help platters. */
+const CHROME_MENU = android ? "bg-card" : "bg-[#1C1C1E]";
+const CHROME_HELP = android ? "bg-card" : "bg-[#1C1D20]";
+/** The key accessory strip behind the command keys. */
+const CHROME_KEY_ROW = android ? "bg-card" : "bg-[#141517]";
+/** The display chip's avatar. */
+const CHROME_AVATAR = android ? "bg-card-alt" : "bg-[#282A2E]";
+
+const CHROME_TITLE_TEXT = android ? "text-foreground" : "text-[#F5F5F5]";
+const CHROME_BODY_TEXT = android ? "text-foreground-muted" : "text-[#BFC1C7]";
+const CHROME_TITLE_TINT = android ? "accent-foreground" : "accent-[#F5F5F5]";
+const CHROME_BODY_TINT = android ? "accent-foreground-muted" : "accent-[#BFC1C7]";
+
+/** The hairline around the platters. */
+const CHROME_BORDER = android ? "border-border" : "border-white/[0.08]";
+/** Row and header press tint inside a platter. */
+const CHROME_ROW_PRESS = android ? "active:bg-subtle-strong" : "active:bg-white/10";
+/** The display pill's press tint. */
+const CHROME_PILL_PRESS = android ? "active:bg-row-hover" : "active:bg-[#1F2024]";
+/** The 2 pt focus ring for hardware keyboards and switch control. */
+const CHROME_FOCUS = `focus:border-2 ${android ? "focus:border-primary" : "focus:border-[#0A84FF]"}`;
+
 /** Neon spec §6.1: secondary-destructive X icon — rose tint, never solid red. */
-const DESTRUCTIVE_ICON_TINT = Platform.OS === "ios" ? "accent-[#FF6961]" : "accent-[#FF8A8D]";
+const DESTRUCTIVE_ICON_TINT = android ? "accent-danger-foreground" : "accent-[#FF6961]";
+/** The destructive target's tonal fill; Android uses the error container itself. */
+const DESTRUCTIVE_FILL = android ? "bg-danger" : "bg-[#FF6961]/[0.16] active:bg-[#FF6961]/[0.28]";
+/** The selected menu row's tonal fill and the lifted action's fill. */
+const SELECTED_ROW_FILL = android ? "bg-secondary" : "bg-[#232B3D]";
+const FILLED_ROW_FILL = android ? "bg-card-alt" : "bg-[#2C2C2E]";
 
 /**
  * A decorative chrome glyph: never its own TalkBack stop. The owning
@@ -72,25 +104,18 @@ function HiddenIcon(props: { readonly children: ReactNode }) {
 /** Neon spec §6.2: active toggle fill — M3 primary Android, iOS blue. */
 const ACTIVE_FILL = Platform.OS === "ios" ? "bg-[#0A84FF]" : "bg-primary";
 
+/** Neon spec §6.2: the disabled icon's dimmed tint. */
+const DISABLED_ICON_TINT = android ? "accent-foreground-muted" : "accent-[#8E8E93]";
 /**
- * The fixed foregrounds of the always-dark chrome, the same pairs as the help
- * sheet. These surfaces stay dark in every appearance, so they cannot ride
- * the theme's `foreground` roles: in the light theme those measure ~1.05:1 on
- * the round button and ~1.14:1 on the menu.
+ * The 0.38 wash is an iOS treatment: at that opacity no pair reaches 3:1 on
+ * any surface, and the issue keeps disabled Android icons at 3:1. Android
+ * disables with the muted roles, as T3's Button does, and no press feedback.
  */
-const CHROME_TITLE_TEXT = "text-[#F5F5F5]";
-const CHROME_BODY_TEXT = "text-[#BFC1C7]";
-const CHROME_TITLE_TINT = "accent-[#F5F5F5]";
-const CHROME_BODY_TINT = "accent-[#BFC1C7]";
-
-/**
- * The selected choice pill: white 13 pt labels need 4.5:1, which the iOS blue
- * (3.65:1) does not hold. The darker fill does (5.65:1) on both platforms.
- */
-const CHOICE_SELECTED_FILL = "bg-[#0064CE]";
-
-/** Neon spec §6.2: disabled icon past the 0.38 wash. */
-const DISABLED_ICON_TINT = Platform.OS === "ios" ? "accent-[#8E8E93]" : "accent-[#818181]";
+const DISABLED_WASH = android ? "" : "opacity-[0.38]";
+const DISABLED_TEXT = android ? "text-foreground-muted" : "";
+/** A checked row's own pair on its tonal fill, matching the segmented control. */
+const SELECTED_ROW_TEXT = android ? "text-secondary-foreground" : CHROME_TITLE_TEXT;
+const SELECTED_ROW_TINT = android ? "accent-secondary-foreground" : CHROME_TITLE_TINT;
 
 /** Neon spec §3.1: bar edge inset — 12 dp Android, 16 pt iPad. */
 const BAR_INSET = Platform.OS === "ios" ? "px-4" : "px-3";
@@ -100,10 +125,7 @@ const BAR_GAP = 4;
 const BAR_ROUND = Platform.OS === "android" ? 48 : 44;
 const BAR_EDGE = Platform.OS === "android" ? 12 : 16;
 
-/**
- * Neon spec §6.1: the tonal circle both grammars rest on
- * (`#222326` surfaceContainerHigh, no heavy border).
- */
+/** Neon spec §6.1: the round target's shape; CHROME_BAR draws its surface. */
 const ROUND_BUTTON = `${HIT_TARGET} ${ROUND_SIZE} items-center justify-center rounded-full`;
 
 /** Neon spec §6.1: the press shrink for the round chrome buttons. */
@@ -132,12 +154,12 @@ export type MirrorChromeActions = {
   readonly onOpenDisplay: () => void;
   readonly onDisconnect: () => void;
   readonly onHelp: () => void;
-  readonly onOverflow: () => void;
   readonly helpVisible: boolean;
+  /** The ⋯ rows, already resolved by the stage. */
+  readonly menu?: ReadonlyArray<DuoRailMenuAction>;
   /** The anchored surfaces those items open, so each one reports expanded. */
   readonly displayOpen?: boolean;
   readonly helpOpen?: boolean;
-  readonly overflowOpen?: boolean;
   /**
    * The session microphone, in the same place in every grammar. Absent while
    * the session offers no microphone; the button itself decides its enabled
@@ -183,7 +205,7 @@ function SessionMicControl(props: { readonly control: MirrorMicrophoneControl })
     if (notice === null) return;
     AccessibilityInfo.announceForAccessibility(
       notice === "needsTrust"
-        ? gt`Allow microphone access on the Mac`
+        ? gt`The Mac needs microphone permission`
         : notice === "denied"
           ? gt`Microphone access was denied`
           : notice === "stopped"
@@ -266,15 +288,16 @@ function RoundButton(props: {
       style={{ transform: [{ scale }] }}
       className={[
         ROUND_BUTTON,
-        props.floating ? "" : "bg-[#222326]",
+        props.floating ? "" : CHROME_BAR,
         // M3 Expressive selected shape: the circle morphs to a squircle.
         props.active ? `rounded-2xl ${ACTIVE_FILL}` : "",
-        // Secondary-destructive tonal rose; a press deepens it, never to red.
-        props.destructive ? "bg-[#FF6961]/[0.16] active:bg-[#FF6961]/[0.28]" : "",
+        // Secondary-destructive, never a solid red slab: the rose overlay on
+        // iOS, the Material error container on Android.
+        props.destructive ? DESTRUCTIVE_FILL : "",
         // The 2 pt focus ring for hardware keyboards and switch control.
-        "focus:border-2 focus:border-[#0A84FF]",
-        // Disabled washes to 0.38 with no press feedback at all.
-        props.disabled ? "opacity-[0.38]" : "active:rounded-2xl active:opacity-70",
+        CHROME_FOCUS,
+        // Disabled washes out with no press feedback at all.
+        props.disabled ? DISABLED_WASH : "active:rounded-2xl active:opacity-70",
       ].join(" ")}
     >
       <HiddenIcon>
@@ -339,12 +362,12 @@ function DisplayButton(
         HIT_TARGET,
         "h-11 shrink flex-row items-center rounded-full",
         props.compact === true ? "gap-1 px-1.5" : "gap-1.5 px-2",
-        props.displayDisabled ? "opacity-[0.38]" : "active:bg-[#1F2024]",
+        props.displayDisabled ? DISABLED_WASH : CHROME_PILL_PRESS,
       ].join(" ")}
     >
       <HiddenIcon>
         <View
-          className={`${props.compact === true ? "size-6" : "size-7"} items-center justify-center rounded-full bg-[#282A2E]`}
+          className={`${props.compact === true ? "size-6" : "size-7"} items-center justify-center rounded-full ${CHROME_AVATAR}`}
         >
           <SymbolView name="desktopcomputer" size={16} tintColorClassName={CHROME_BODY_TINT} />
         </View>
@@ -355,7 +378,7 @@ function DisplayButton(
         <AppText
           numberOfLines={1}
           ellipsizeMode="middle"
-          className={`max-w-[240px] min-w-0 shrink text-[15px] font-t3-medium ${CHROME_TITLE_TEXT}`}
+          className={`max-w-[240px] min-w-0 shrink text-[15px] font-t3-medium ${CHROME_TITLE_TEXT} ${props.displayDisabled ? DISABLED_TEXT : ""}`}
         >
           {props.displayName}
         </AppText>
@@ -377,6 +400,9 @@ export function MirrorTopBar(
   },
 ) {
   const gt = useGT();
+  // The native menu owns its presentation; it reports it so the trigger's
+  // expanded state follows.
+  const [moreOpen, setMoreOpen] = useState(false);
   const slots =
     3 +
     (props.microphone ? 1 : 0) +
@@ -429,7 +455,13 @@ export function MirrorTopBar(
       {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
       {props.keyboard !== null ? (
         <RoundButton
-          label={props.keyboard.checked ? gt`Hide keyboard` : gt`Show keyboard`}
+          label={
+            props.keyboard.keysOnly === true
+              ? gt`Close keys`
+              : props.keyboard.checked
+                ? gt`Hide keyboard`
+                : gt`Show keyboard`
+          }
           icon={
             props.keyboard.checked
               ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
@@ -449,13 +481,15 @@ export function MirrorTopBar(
           expanded={props.helpOpen === true}
         />
       ) : null}
-      <RoundButton
-        buttonRef={props.overflowButtonRef}
-        label={gt`More options`}
-        icon={"ellipsis"}
-        onPress={props.onOverflow}
-        expanded={props.overflowOpen === true}
-      />
+      <MirrorMenu actions={props.menu ?? []} onOpenChange={setMoreOpen}>
+        <RoundButton
+          buttonRef={props.overflowButtonRef}
+          label={gt`More options`}
+          icon={"ellipsis"}
+          onPress={() => {}}
+          expanded={moreOpen}
+        />
+      </MirrorMenu>
     </>
   );
   return (
@@ -481,264 +515,6 @@ export function MirrorTopBar(
         buttons
       )}
     </View>
-  );
-}
-
-const FLOATING_GROUP_GAP = 2 * DUO_RAIL_GAP;
-const FLOATING_GROUP_HEIGHT = DUO_RAIL_BUTTON_SIZE + 2 * DUO_RAIL_GAP;
-
-export function floatingDuoWidth(options: {
-  readonly inputMode: boolean;
-  readonly help: boolean;
-  readonly keyboard: boolean;
-  readonly microphone?: boolean;
-  readonly handle?: boolean;
-}) {
-  const middleCount =
-    2 +
-    (options.microphone ? 1 : 0) +
-    (options.inputMode ? 1 : 0) +
-    (options.help ? 1 : 0) +
-    (options.handle ? 1 : 0);
-  const middleWidth = middleCount * (DUO_RAIL_BUTTON_SIZE + DUO_RAIL_GAP) + DUO_RAIL_GAP;
-  return middleWidth + (options.keyboard ? 2 : 1) * (FLOATING_GROUP_HEIGHT + FLOATING_GROUP_GAP);
-}
-
-function FloatingDuoGroup(props: { readonly children: ReactNode; readonly side: boolean }) {
-  return (
-    <GlassSurface
-      chrome="none"
-      tintColor="rgba(20, 21, 23, 0.68)"
-      fallbackColor="rgba(20, 21, 23, 0.76)"
-      style={{
-        flexDirection: props.side ? "column" : "row",
-        alignItems: "center",
-        gap: DUO_RAIL_GAP,
-        padding: DUO_RAIL_GAP,
-        borderRadius: FLOATING_GROUP_HEIGHT / 2,
-      }}
-    >
-      {props.children}
-    </GlassSurface>
-  );
-}
-
-const AnimatedToolbar = Animated.createAnimatedComponent(View);
-
-function FloatingDuoToolbar(props: {
-  readonly panel: MirrorRect;
-  readonly side: boolean;
-  readonly onDockChange: ((side: boolean) => void) | undefined;
-  readonly disconnect: ReactNode;
-  readonly children: ReactNode;
-  readonly keyboard: ReactNode;
-}) {
-  const gt = useGT();
-  const { panel, side, onDockChange } = props;
-  const [translateX] = useState(() => new Animated.Value(0));
-  const [translateY] = useState(() => new Animated.Value(0));
-  const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
-  const reset = () => {
-    drag.current = null;
-    translateX.setValue(0);
-    translateY.setValue(0);
-  };
-  return (
-    <AnimatedToolbar
-      testID="mirror-chrome"
-      accessibilityRole="toolbar"
-      accessibilityLabel={gt`Toolbar`}
-      collapsable={false}
-      style={{
-        position: "absolute",
-        left: panel.x,
-        top: panel.y,
-        width: panel.width,
-        height: panel.height,
-        flexDirection: side ? "column" : "row",
-        alignItems: "center",
-        gap: FLOATING_GROUP_GAP,
-        transform: [{ translateX }, { translateY }],
-      }}
-    >
-      <FloatingDuoGroup side={side}>{props.disconnect}</FloatingDuoGroup>
-      <FloatingDuoGroup side={side}>
-        {props.children}
-        {onDockChange ? (
-          <View
-            testID="mirror-dock-handle"
-            accessible
-            accessibilityRole="button"
-            accessibilityLabel={
-              side ? gt`Move controls to the bottom` : gt`Move controls to the right`
-            }
-            onAccessibilityTap={() => onDockChange(!side)}
-            className="size-11 items-center justify-center rounded-full focus:border-2 focus:border-[#0A84FF] android:size-12"
-            onStartShouldSetResponder={() => true}
-            onResponderTerminationRequest={() => false}
-            onResponderGrant={({ nativeEvent }) => {
-              drag.current = { x: nativeEvent.pageX, y: nativeEvent.pageY, moved: false };
-            }}
-            onResponderStart={({ nativeEvent }) => {
-              if (nativeEvent.touches.length > 1) reset();
-            }}
-            onResponderMove={({ nativeEvent }) => {
-              const start = drag.current;
-              if (!start) return;
-              const dx = nativeEvent.pageX - start.x;
-              const dy = nativeEvent.pageY - start.y;
-              if (!start.moved && Math.hypot(dx, dy) < 8) return;
-              start.moved = true;
-              translateX.setValue(dx);
-              translateY.setValue(dy);
-            }}
-            onResponderTerminate={reset}
-            onResponderRelease={({ nativeEvent }) => {
-              const start = drag.current;
-              reset();
-              if (!start) return;
-              const dx = nativeEvent.pageX - start.x;
-              const dy = nativeEvent.pageY - start.y;
-              const tap = !start.moved && Math.hypot(dx, dy) < 8;
-              const towardDock = side ? dy - dx : dx - dy;
-              if (tap || towardDock >= DUO_RAIL_BUTTON_SIZE) onDockChange(!side);
-            }}
-          >
-            <HiddenIcon>
-              <SymbolView
-                name={{ ios: "arrow.up.and.down.and.arrow.left.and.right", android: "touch_app" }}
-                size={ROUND_ICON_SIZE}
-                tintColorClassName={CHROME_BODY_TINT}
-              />
-            </HiddenIcon>
-          </View>
-        ) : null}
-      </FloatingDuoGroup>
-      {props.keyboard !== null ? (
-        <FloatingDuoGroup side={side}>{props.keyboard}</FloatingDuoGroup>
-      ) : null}
-    </AnimatedToolbar>
-  );
-}
-
-export function MirrorDuoRail(
-  props: MirrorChromeActions & {
-    /** The shared resolution: panel, viewport, scroller, first and footer. */
-    readonly layout: DuoRailLayout;
-    readonly floating?: boolean;
-    readonly floatingSide?: boolean;
-    readonly onDockChange?: (side: boolean) => void;
-    readonly keyboard: MirrorKeyboardControl | null;
-    readonly inputMode?: MirrorInputModeToggle | null;
-    /** How far the column is scrolled, so menus anchor to what is drawn. */
-    readonly onScrollOffset?: (offset: number) => void;
-  },
-) {
-  const gt = useGT();
-  const onScrollOffset = props.onScrollOffset;
-  const keyboard = props.keyboard;
-  const layout = props.layout;
-  const floating = props.floating === true;
-  const keyboardButton =
-    keyboard === null ? null : (
-      <RoundButton
-        floating={floating}
-        label={
-          keyboard.keysOnly === true
-            ? gt`Close keys`
-            : keyboard.checked
-              ? gt`Hide keyboard`
-              : gt`Show keyboard`
-        }
-        icon={
-          keyboard.keysOnly === true
-            ? { ios: "xmark", android: "close" }
-            : keyboard.checked
-              ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
-              : { ios: "keyboard", android: "keyboard" }
-        }
-        onPress={keyboard.onToggle}
-        disabled={keyboard.disabled}
-        active={keyboard.checked}
-      />
-    );
-  const disconnectButton = (
-    <RoundButton
-      floating={floating}
-      label={gt`Disconnect`}
-      icon={{ ios: "xmark", android: "close" }}
-      onPress={props.onDisconnect}
-      destructive
-    />
-  );
-  const middleButtons = (
-    <>
-      <DisplayButton {...props} iconOnly />
-      {props.microphone ? <SessionMicControl control={props.microphone} /> : null}
-      {props.inputMode ? <InputModeButton control={props.inputMode} floating={floating} /> : null}
-      {props.helpVisible ? (
-        <RoundButton
-          floating={floating}
-          buttonRef={props.helpButtonRef}
-          label={gt`Gestures and help`}
-          icon={"questionmark.bubble"}
-          onPress={props.onHelp}
-          expanded={props.helpOpen === true}
-        />
-      ) : null}
-      <RoundButton
-        floating={floating}
-        buttonRef={props.overflowButtonRef}
-        label={gt`More options`}
-        icon={"ellipsis"}
-        onPress={props.onOverflow}
-        expanded={props.overflowOpen === true}
-      />
-    </>
-  );
-  if (floating) {
-    return (
-      <FloatingDuoToolbar
-        key={props.onDockChange ? "dockable" : "fixed"}
-        panel={layout.panel}
-        side={props.floatingSide === true}
-        onDockChange={props.onDockChange}
-        disconnect={disconnectButton}
-        keyboard={keyboardButton}
-      >
-        {middleButtons}
-      </FloatingDuoToolbar>
-    );
-  }
-  const divider = (
-    <View
-      accessibilityElementsHidden
-      importantForAccessibility="no-hide-descendants"
-      className="self-center bg-border"
-      style={{
-        width: DUO_RAIL_DIVIDER_WIDTH,
-        height: DUO_RAIL_DIVIDER_HEIGHT,
-        // The line overlays the gap: it never consumes layout space.
-        marginTop: -DUO_RAIL_DIVIDER_HEIGHT / 2,
-        marginBottom: -DUO_RAIL_DIVIDER_HEIGHT / 2,
-      }}
-    />
-  );
-  // The same shell every other Duo screen draws: the panel, the confirmed lane
-  // and the pinned foot come from the shared resolution, not from Mirror.
-  return (
-    <DuoRailSurface
-      layout={props.layout}
-      testID="mirror-chrome"
-      accessibilityLabel={gt`Toolbar`}
-      bottom={keyboardButton}
-      bottomTestID="mirror-rail-bottom"
-      {...(onScrollOffset ? { onScrollOffset } : {})}
-    >
-      {disconnectButton}
-      {divider}
-      {middleButtons}
-    </DuoRailSurface>
   );
 }
 
@@ -819,6 +595,8 @@ export function MirrorCornerButtons(props: {
 export function MirrorDismissLayer(props: {
   readonly onDismiss: () => void;
   readonly testID?: string;
+  /** The surface behind is out of reach: dim it, so it never reads as tappable. */
+  readonly dim?: boolean;
 }) {
   return (
     <View
@@ -828,256 +606,15 @@ export function MirrorDismissLayer(props: {
       // Claim the responder before any view underneath can.
       onStartShouldSetResponder={() => true}
       onResponderRelease={props.onDismiss}
-      style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
-    />
-  );
-}
-
-/**
- * One anchored menu panel: a dark M3 surface with an optional header. The
- * panel is accessibility-modal, so it owns the whole reading order while it is
- * open: the header's labeled Close and the VoiceOver escape gesture are the
- * ways out that never require choosing an action.
- */
-export function MirrorMenuPanel(props: {
-  readonly rect: MirrorRect & { readonly bottom?: number };
-  readonly title?: string;
-  readonly onBack?: () => void;
-  /** The labeled close button; drawn in the header whenever it is given. */
-  readonly onClose?: () => void;
-  /** The accessibility escape gesture: pops a submenu before it closes. */
-  readonly onEscape?: () => void;
-  readonly children: ReactNode;
-}) {
-  const gt = useGT();
-  return (
-    <View
-      accessibilityRole="menu"
-      accessibilityLabel={props.title || gt`More options`}
-      accessibilityViewIsModal
-      onAccessibilityEscape={props.onEscape}
       style={{
         position: "absolute",
-        left: props.rect.x,
-        ...(props.rect.bottom === undefined
-          ? { top: props.rect.y }
-          : { bottom: props.rect.bottom }),
-        width: props.rect.width,
-        maxHeight: props.rect.height,
-        elevation: 6,
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0,
+        ...(props.dim === true ? { backgroundColor: "rgba(0,0,0,0.45)" } : {}),
       }}
-      className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#1C1C1E] py-1"
-    >
-      {props.onBack !== undefined || props.onClose !== undefined ? (
-        <View className="flex-row items-center">
-          {props.onBack !== undefined ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt`Back`}
-              onPress={props.onBack}
-              className="min-h-[48px] flex-1 flex-row items-center gap-2 pl-4 active:bg-white/10"
-            >
-              <HiddenIcon>
-                <SymbolView name="chevron.left" size={16} tintColorClassName={CHROME_BODY_TINT} />
-              </HiddenIcon>
-              <AppText className={`shrink text-sm font-t3-bold ${CHROME_TITLE_TEXT}`}>
-                {props.title}
-              </AppText>
-            </Pressable>
-          ) : (
-            <AppText className={`flex-1 pl-4 text-[16px] font-t3-bold ${CHROME_TITLE_TEXT}`}>
-              {props.title}
-            </AppText>
-          )}
-          {props.onClose !== undefined ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt`Close`}
-              onPress={props.onClose}
-              className="min-h-[48px] min-w-[48px] items-center justify-center active:bg-white/10"
-            >
-              <HiddenIcon>
-                <SymbolView name="xmark" size={16} tintColorClassName={CHROME_BODY_TINT} />
-              </HiddenIcon>
-            </Pressable>
-          ) : null}
-        </View>
-      ) : null}
-      {/* The panel is bounded, so its rows scroll: every action stays
-          reachable at any height. flexGrow 0 keeps a short page hugging its
-          rows instead of stretching to the bound and leaving empty space. */}
-      <ScrollView
-        bounces={false}
-        showsVerticalScrollIndicator
-        style={{ flexShrink: 1, flexGrow: 0 }}
-        contentContainerStyle={{ paddingBottom: 4 }}
-      >
-        {props.children}
-      </ScrollView>
-    </View>
-  );
-}
-
-/** One menu row: leading icon, wrapping title, trailing value/check/chevron. */
-export function MirrorMenuRow(props: {
-  readonly icon: AppSymbolName;
-  readonly title: string;
-  readonly value?: string;
-  readonly checked?: boolean;
-  /** Navigates to a submenu page in place; other chevron rows open a surface. */
-  readonly submenu?: boolean;
-  readonly chevron?: boolean;
-  readonly disabled?: boolean;
-  readonly destructive?: boolean;
-  /** Lifts an action off the platter with the graphite fill that spans the menu. */
-  readonly filled?: boolean;
-  readonly onPress: () => void;
-}) {
-  const gt = useGT();
-  return (
-    <Pressable
-      accessibilityRole="menuitem"
-      accessibilityLabel={props.title}
-      accessibilityValue={props.value ? { text: props.value } : undefined}
-      accessibilityHint={props.submenu === true ? gt`Opens submenu` : undefined}
-      accessibilityState={{ disabled: props.disabled === true, checked: props.checked }}
-      disabled={props.disabled}
-      onPress={props.onPress}
-      className={[
-        "min-h-[48px] flex-row items-center gap-3 px-4 py-1",
-        // The row fill spans the menu width; the platter stays the darker base.
-        props.filled === true ? "bg-[#2C2C2E]" : "",
-        // The selected radio/toggle row carries its subtle tonal fill.
-        props.checked === true ? "bg-[#232B3D] rounded-xl" : "",
-        props.disabled ? (props.value ? "" : "opacity-[0.38]") : "active:bg-white/10",
-      ].join(" ")}
-    >
-      <HiddenIcon>
-        <SymbolView
-          name={props.icon}
-          size={MENU_ICON_SIZE}
-          tintColorClassName={props.destructive ? DESTRUCTIVE_ICON_TINT : CHROME_BODY_TINT}
-        />
-      </HiddenIcon>
-      <AppText
-        className={`shrink flex-1 text-[15px] font-t3-medium ${CHROME_TITLE_TEXT} ${props.disabled && props.value ? "opacity-[0.38]" : ""}`}
-      >
-        {props.title}
-      </AppText>
-      {props.value ? (
-        // No line cap: at accessibility type sizes the value wraps and the row
-        // grows instead of clipping it.
-        <AppText className={`max-w-[40%] shrink text-sm ${CHROME_BODY_TEXT}`}>
-          {props.value}
-        </AppText>
-      ) : null}
-      {props.checked === true ? (
-        <HiddenIcon>
-          <SymbolView name="checkmark" size={16} tintColorClassName={CHROME_TITLE_TINT} />
-        </HiddenIcon>
-      ) : null}
-      {props.chevron === true ? (
-        <HiddenIcon>
-          <SymbolView name="chevron.right" size={14} tintColorClassName={CHROME_BODY_TINT} />
-        </HiddenIcon>
-      ) : null}
-    </Pressable>
-  );
-}
-
-export type MirrorMenuChoice<T extends string | number> = {
-  readonly value: T;
-  readonly label: string;
-  readonly disabled?: boolean;
-};
-
-/**
- * A root menu row that sets its value in place: the title over a pill of
- * choices, so Input or Frame rate is one tap with no submenu. The
- * same pill on Galaxy and iPhone; only the selected fill follows the platform.
- */
-export function MirrorMenuChoiceRow<T extends string | number>(props: {
-  readonly icon: AppSymbolName;
-  readonly title: string;
-  readonly choices: readonly MirrorMenuChoice<T>[];
-  readonly columns?: number;
-  readonly selected: T;
-  readonly disabled?: boolean;
-  readonly note?: string | null;
-  readonly onSelect: (value: T) => void;
-}) {
-  const columns = props.columns ?? props.choices.length;
-  const wraps = columns < props.choices.length;
-  return (
-    <View
-      accessibilityRole="radiogroup"
-      accessibilityLabel={props.title}
-      className="gap-2 px-4 py-2"
-    >
-      {/* The disabled wash dims the control, never the reason it cannot act. */}
-      <View className={["gap-2", props.disabled ? "opacity-[0.38]" : ""].join(" ")}>
-        <View className="flex-row items-center gap-3">
-          <HiddenIcon>
-            <SymbolView
-              name={props.icon}
-              size={MENU_ICON_SIZE}
-              tintColorClassName={CHROME_BODY_TINT}
-            />
-          </HiddenIcon>
-          <AppText className={`shrink flex-1 text-[15px] font-t3-medium ${CHROME_TITLE_TEXT}`}>
-            {props.title}
-          </AppText>
-        </View>
-        <View
-          className={
-            wraps
-              ? "flex-row flex-wrap gap-1 rounded-3xl bg-white/[0.06] p-1"
-              : "flex-row gap-1 rounded-full bg-white/[0.06] p-1"
-          }
-        >
-          {props.choices.map((choice) => {
-            const on = choice.value === props.selected;
-            const disabled = props.disabled === true || choice.disabled === true;
-            return (
-              <Pressable
-                key={String(choice.value)}
-                accessibilityRole="radio"
-                accessibilityLabel={choice.label}
-                accessibilityState={{ disabled, checked: on }}
-                disabled={disabled}
-                onPress={() => {
-                  if (!disabled && !on) props.onSelect(choice.value);
-                }}
-                className={[
-                  "min-h-[44px] items-center justify-center rounded-full px-2 py-1 android:min-h-[48px]",
-                  !wraps
-                    ? "flex-1"
-                    : columns === 1
-                      ? "basis-full"
-                      : columns === 2
-                        ? "basis-[45%] grow"
-                        : "basis-[30%] grow",
-                  on ? CHOICE_SELECTED_FILL : disabled ? "" : "active:bg-white/10",
-                  choice.disabled && !props.disabled ? "opacity-[0.38]" : "",
-                ].join(" ")}
-              >
-                <AppText
-                  className={[
-                    "text-center text-[13px] font-t3-medium",
-                    on ? "text-white" : CHROME_BODY_TEXT,
-                  ].join(" ")}
-                >
-                  {choice.label}
-                </AppText>
-              </Pressable>
-            );
-          })}
-        </View>
-      </View>
-      {props.note ? (
-        <AppText className={`text-xs ${CHROME_BODY_TEXT}`}>{props.note}</AppText>
-      ) : null}
-    </View>
+    />
   );
 }
 
@@ -1103,7 +640,7 @@ export function helpPanelMinimums(fontScale: number) {
   return { readable: HELP_PANEL_PADDING * 2 + header + HELP_GAP + row };
 }
 
-/** The anchored gesture cheat sheet, opened by `?` (left of the Duo rail). */
+/** The anchored gesture cheat sheet, opened by `?` (left of the vertical side bar). */
 export function MirrorHelpPopover(props: {
   readonly anchor: MirrorRect;
   readonly mode: "directTouch" | "touchpad";
@@ -1191,14 +728,14 @@ export function MirrorHelpPopover(props: {
         // the Close button is the explicit, always-visible way out.
         onAccessibilityEscape={props.onClose}
         style={{ position: "absolute", left, top, width, maxHeight: panelHeight }}
-        className="gap-1 rounded-2xl border border-white/[0.08] bg-[#1C1D20] p-3"
+        className={`gap-1 rounded-2xl border ${CHROME_BORDER} ${CHROME_HELP} p-3`}
       >
         <View className="flex-row items-center justify-between gap-2">
           <AppText
             accessibilityRole="header"
             numberOfLines={1}
             adjustsFontSizeToFit
-            className="shrink text-sm font-t3-bold text-[#F5F5F5]"
+            className={`shrink text-sm font-t3-bold ${CHROME_TITLE_TEXT}`}
           >
             {props.mode === "touchpad" ? gt`Trackpad gestures` : gt`Direct Touch gestures`}
           </AppText>
@@ -1206,13 +743,13 @@ export function MirrorHelpPopover(props: {
             accessibilityRole="button"
             accessibilityLabel={gt`Close help`}
             onPress={props.onClose}
-            className={`items-center justify-center rounded-full active:bg-white/10 focus:border-2 focus:border-[#0A84FF] ${HIT_TARGET}`}
+            className={`items-center justify-center rounded-full ${CHROME_ROW_PRESS} ${CHROME_FOCUS} ${HIT_TARGET}`}
           >
             <HiddenIcon>
               <SymbolView
                 name={{ ios: "xmark", android: "close" }}
                 size={MENU_ICON_SIZE}
-                tintColorClassName="accent-[#BFC1C7]"
+                tintColorClassName={CHROME_BODY_TINT}
               />
             </HiddenIcon>
           </Pressable>
@@ -1221,7 +758,7 @@ export function MirrorHelpPopover(props: {
             is at its floor: the last row stays reachable, never clipped. */}
         <ScrollView bounces={false} showsVerticalScrollIndicator style={{ flexShrink: 1 }}>
           {rows.map((row) => (
-            <AppText key={row} accessible className="py-0.5 text-sm text-[#BFC1C7]">
+            <AppText key={row} accessible className={`py-0.5 text-sm ${CHROME_BODY_TEXT}`}>
               {row}
             </AppText>
           ))}
@@ -1248,24 +785,30 @@ export function MirrorKeyStrip(props: {
   readonly onHide?: (() => void) | undefined;
   readonly hideLabel?: string;
   readonly hideIcon?: AppSymbolName;
-  /** Only when a text sender exists; absent leaves paste disabled. */
+  /** Only when a text sender exists; absent leaves paste out of the row. */
   readonly onPasteText?: ((text: string) => void) | undefined;
   /** A screen reader keeps the key row one press at a time: no hold repeats. */
   readonly screenReader?: boolean;
+  /** Room the floating rail takes on its side, so its keys stay reachable. */
+  readonly railClearance?: MirrorKeyRowClearance;
 }) {
   const gt = useGT();
   return (
-    <View
+    <GlassSurface
       accessibilityRole="toolbar"
       accessibilityLabel={gt`Key row`}
+      chrome="none"
+      glassEffectStyle="regular"
+      fallbackClassName={CHROME_KEY_ROW}
       style={{
         position: "absolute",
         left: props.rect.x,
         top: props.rect.y,
         width: props.rect.width,
         height: props.rect.height,
+        borderRadius: 0,
       }}
-      className="flex-row items-center gap-1 border-t border-white/[0.08] bg-[#141517] px-2"
+      className={`flex-row items-center gap-1 border-t ${CHROME_BORDER} px-2`}
     >
       {/* One command strip owns the single scrolling row: modifiers, the
           compact keys, F1-F12 and paste. The base-key map lives there, not
@@ -1276,6 +819,7 @@ export function MirrorKeyStrip(props: {
           onPress={props.onPress}
           onPasteText={props.onPasteText}
           screenReader={props.screenReader}
+          contentInset={props.railClearance}
         />
       </View>
       {props.onHide !== undefined &&
@@ -1285,6 +829,6 @@ export function MirrorKeyStrip(props: {
           <RoundButton label={props.hideLabel} icon={props.hideIcon} onPress={props.onHide} />
         </View>
       ) : null}
-    </View>
+    </GlassSurface>
   );
 }

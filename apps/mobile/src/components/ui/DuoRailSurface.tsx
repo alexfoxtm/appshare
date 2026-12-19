@@ -7,6 +7,7 @@
 
 import type { ReactNode } from "react";
 import { ScrollView, View } from "react-native";
+import { GlassContainer } from "expo-glass-effect";
 
 import {
   DUO_RAIL_CLASS_NAME,
@@ -20,6 +21,7 @@ import {
   type DuoRailInsets,
   type DuoRailLayout,
 } from "../../lib/duoRail";
+import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { GlassSurface } from "./GlassSurface";
 
 /**
@@ -104,6 +106,42 @@ export function DuoRailSurface(props: {
   // than an interactive column the resolver refused to place.
   const hasLane = layout === null || layout.first.height > 0;
   const onScrollOffset = props.onScrollOffset;
+  const lane = (
+    <>
+      <ScrollView
+        automaticallyAdjustContentInsets={false}
+        contentInsetAdjustmentBehavior="never"
+        bounces={false}
+        showsVerticalScrollIndicator={false}
+        style={{ flex: 1 }}
+        contentContainerStyle={{
+          alignItems: "center",
+          gap: DUO_RAIL_GAP,
+          paddingTop: DUO_RAIL_HIT_SLOP,
+          paddingBottom: DUO_RAIL_HIT_SLOP,
+          ...lanePadding,
+        }}
+        {...(onScrollOffset === undefined
+          ? {}
+          : {
+              scrollEventThrottle: 16,
+              onScroll: (event) => onScrollOffset(event.nativeEvent.contentOffset.y),
+            })}
+      >
+        {hasLane ? props.children : null}
+        {hasLane && layout?.footerInScroll && props.bottom ? (
+          <DuoEdgeRailFoot testID={props.bottomInlineTestID ?? "duo-edge-rail-bottom-inline"}>
+            {props.bottom}
+          </DuoEdgeRailFoot>
+        ) : null}
+      </ScrollView>
+      {hasLane && props.bottom && !layout?.footerInScroll ? (
+        <DuoEdgeRailFoot testID={props.bottomTestID ?? "duo-edge-rail-bottom"} lane={lanePadding}>
+          {props.bottom}
+        </DuoEdgeRailFoot>
+      ) : null}
+    </>
+  );
   return (
     <GlassSurface
       testID={props.testID ?? "duo-edge-rail"}
@@ -120,38 +158,15 @@ export function DuoRailSurface(props: {
         importantForAccessibility={props.hidden ? "no-hide-descendants" : "auto"}
         style={{ flex: 1 }}
       >
-        <ScrollView
-          automaticallyAdjustContentInsets={false}
-          contentInsetAdjustmentBehavior="never"
-          bounces={false}
-          showsVerticalScrollIndicator={false}
-          style={{ flex: 1 }}
-          contentContainerStyle={{
-            alignItems: "center",
-            gap: DUO_RAIL_GAP,
-            paddingTop: DUO_RAIL_HIT_SLOP,
-            paddingBottom: DUO_RAIL_HIT_SLOP,
-            ...lanePadding,
-          }}
-          {...(onScrollOffset === undefined
-            ? {}
-            : {
-                scrollEventThrottle: 16,
-                onScroll: (event) => onScrollOffset(event.nativeEvent.contentOffset.y),
-              })}
-        >
-          {hasLane ? props.children : null}
-          {hasLane && layout?.footerInScroll && props.bottom ? (
-            <DuoEdgeRailFoot testID={props.bottomInlineTestID ?? "duo-edge-rail-bottom-inline"}>
-              {props.bottom}
-            </DuoEdgeRailFoot>
-          ) : null}
-        </ScrollView>
-        {hasLane && props.bottom && !layout?.footerInScroll ? (
-          <DuoEdgeRailFoot testID={props.bottomTestID ?? "duo-edge-rail-bottom"} lane={lanePadding}>
-            {props.bottom}
-          </DuoEdgeRailFoot>
-        ) : null}
+        {NATIVE_LIQUID_GLASS_SUPPORTED ? (
+          // One container for the whole rail: the scrolling group and the
+          // pinned foot merge, morph and respond as one glass body.
+          <GlassContainer spacing={DUO_RAIL_GAP} style={{ flex: 1 }}>
+            {lane}
+          </GlassContainer>
+        ) : (
+          lane
+        )}
       </View>
     </GlassSurface>
   );

@@ -23,6 +23,13 @@ public final class AppShareMirrorModule: Module {
   private static let homeReader = OSAllocatedUnfairLock<HomeReader?>(initialState: nil)
   private let ownerID = UUID()
   private let routeFocus = OSAllocatedUnfairLock<MirrorRouteFocus?>(initialState: nil)
+  /// The one pending background settlement and when it began, so a quick
+  /// return can cancel it and a lasting one still runs.
+  private struct BackgroundHold: Sendable {
+    let began: ContinuousClock.Instant
+    let task: Task<Void, Never>
+  }
+  private let backgroundHold = OSAllocatedUnfairLock<BackgroundHold?>(initialState: nil)
   private let keyRepeat = OSAllocatedUnfairLock<String?>(initialState: nil)
   // One default-path monitor per module instance: a coalesced path change is
   // one fast retry, and the session's floor holds a storm.
@@ -30,10 +37,11 @@ public final class AppShareMirrorModule: Module {
   private var pathMonitor: NWPathMonitor?
   @MainActor private var session: MirrorSession { MirrorSessionStore.shared.session }
 
+  /// The live view's own window is the screen being shared; before it mounts,
+  /// the key window is the screen the person acted on. Never the first of
+  /// Stage Manager's unordered foreground-active scenes (#209).
   @MainActor private var displayFPS: Int {
-    if let screen = session.liveViewHost?.window?.screen { return screen.maximumFramesPerSecond }
-    let scene = UIApplication.shared.connectedScenes.first { $0.activationState == .foregroundActive }
-    return (scene as? UIWindowScene)?.screen.maximumFramesPerSecond ?? 60
+    MirrorScreenRate.maximum(of: session.liveViewHost?.window)
   }
 
   @MainActor private var ownsSession: Bool {
@@ -140,7 +148,7 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
-    AsyncFunction("connectRoute") { (macId: String, attempt: String, promise: Promise) in
+    AsyncFunction("connectRoute") { (macId: String, attempt: String, macName: String?, promise: Promise) in
       let requested = Self.lifecycle.admission(for: self.ownerID)
       Task { @MainActor in
         do {
@@ -151,7 +159,8 @@ public final class AppShareMirrorModule: Module {
               reader = HomeReader(owner: self.ownerID, session: session, admission: admission)
             }
           }
-          let result = try await session.connectRoute(macId: macId, attempt: attempt, admission: admission)
+          let result = try await session.connectRoute(
+            macId: macId, attempt: attempt, macName: macName, admission: admission)
           promise.resolve(result)
         } catch {
           let failure = MirrorModuleError.connectFailure(error)
@@ -623,6 +632,25 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    AsyncFunction("sendRouteText") {
+      (owner: String, focusId: String, text: String, revision: String, promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          try await self.session.sendText(
+            owner: owner, focus: focus, text: text, revision: revision)
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
     AsyncFunction("setRouteInputMode") {
       (owner: String, focusId: String, mode: String, revision: String, promise: Promise) in
       let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
@@ -666,7 +694,9 @@ public final class AppShareMirrorModule: Module {
 
     View(AppShareMirrorView.self) {
       ViewName("Mirror")
-      Events("onViewportChange", "onPictureReady", "onTakeControl", "onNotice", "onTextSelectionChange")
+      Events(
+        "onViewportChange", "onPictureReady", "onTakeControl", "onNotice",
+        "onTextSelectionChange", "onDropFiles")
       Prop("startAt") { (view: AppShareMirrorView, value: String?) in
         view.startAt = value ?? "fit"
       }
@@ -817,6 +847,9 @@ public final class AppShareMirrorModule: Module {
       Prop("terminalStyle") { (view: HomeTerminalView, value: [String: Any]?) in
         view.terminalStyle = value
       }
+      Prop("contentInsetLeft") { (view: HomeTerminalView, value: Double) in
+        view.contentInsetLeft = value
+      }
       Prop("viewerActive") { (view: HomeTerminalView, value: Bool) in
         view.viewerActive = value
       }
@@ -858,11 +891,14 @@ public final class AppShareMirrorModule: Module {
 
     AsyncFunction("pickHomeFiles") { (owner: Double, kind: String, promise: Promise) in
       Task { @MainActor in
-        guard let number = Self.ownerNumber(owner),
-          kind == "photos" || kind == "files",
-          let presenter = HomeFilesPicker.presenter()
-        else {
-          promise.resolve(["added": 0, "refused": 0])
+        guard let number = Self.ownerNumber(owner), kind == "photos" || kind == "files" else {
+          let failure = MirrorModuleError.notOffered
+          promise.reject(failure.code, failure.message)
+          return
+        }
+        guard let presenter = HomeFilesPicker.presenter() else {
+          let failure = MirrorModuleError.busy
+          promise.reject(failure.code, failure.message)
           return
         }
         let presented = HomeFileCenter.shared.pick(
@@ -870,7 +906,12 @@ public final class AppShareMirrorModule: Module {
         ) { outcome in
           promise.resolve(["added": outcome.added, "refused": outcome.refused])
         }
-        if !presented { promise.resolve(["added": 0, "refused": 0]) }
+        if !presented {
+          // Already open, or no room left: nothing was shown, so say so
+          // instead of answering as if a pick had run and taken nothing.
+          let failure = MirrorModuleError.busy
+          promise.reject(failure.code, failure.message)
+        }
       }
     }
 
@@ -936,6 +977,8 @@ public final class AppShareMirrorModule: Module {
 
     OnDestroy {
       self.stopPathWatch()
+      // The module is going away: a held background must not settle after it.
+      self.endBackgroundHold(force: true)
       self.setRouteFocus(nil)
       let owner = self.ownerID
       Self.homeReader.withLock { reader in
@@ -957,22 +1000,20 @@ public final class AppShareMirrorModule: Module {
     }
 
     OnAppEntersBackground {
-      self.setRouteFocus(nil)
-      let owner = self.ownerID
-      Self.homeReader.withLock { reader in
-        if reader?.owner == owner { reader = nil }
-        Self.lifecycle.enterBackground(owner)
-      }
+      // A posture change can hand the scene over and report a background for
+      // a moment. Hold it for the same grace the JS route uses before ending
+      // the admission and the route connection; a lasting background still
+      // ends both. The route owns the focus lifetime either way.
+      self.holdBackground(self.ownerID)
       let retired = Self.retireTerminal()
       Task { @MainActor in
         HomeTerminalView.cancel(owners: retired)
         HomeFileCenter.shared.background()
-        let store = MirrorSessionStore.shared
-        if store.home != nil { store.session.retireEndedAdmission() }
       }
     }
 
     OnAppEntersForeground {
+      self.endBackgroundHold()
       Self.lifecycle.enterForeground(self.ownerID)
       Task { @MainActor in
         // A retry that survived a brief inactive period dials at once on return.
@@ -984,6 +1025,7 @@ public final class AppShareMirrorModule: Module {
     // first step refuses a background app, and iOS has not changed the state
     // yet at that earlier event.
     OnAppBecomesActive {
+      self.endBackgroundHold()
       let owner = self.ownerID
       Task { @MainActor in
         // The same for the files screen: renew its admission and reconnect,
@@ -992,6 +1034,66 @@ public final class AppShareMirrorModule: Module {
           HomeFileCenter.shared.appReturnedToForeground(admission: admission)
         }
       }
+    }
+  }
+
+  /**
+   * How long a reported background is held before it ends the admission and
+   * the route connection. Matches MIRROR_BACKGROUND_GRACE_MS in
+   * apps/mobile/src/features/mirror/mirrorPresence.ts: the JS route keeps the
+   * stage for the same time, so a posture handoff is a re-layout on both
+   * sides and a lasting background still leaves on both.
+   */
+  private static let backgroundGrace = Duration.milliseconds(1_500)
+
+  /**
+   * Holds a reported background for the posture grace. A quick return
+   * cancels it in `endBackgroundHold`; otherwise the admission ends and an
+   * ended admission retires the route connection exactly as before.
+   */
+  private func holdBackground(_ owner: UUID) {
+    let began = ContinuousClock.now
+    let grace = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: Self.backgroundGrace)
+      guard !Task.isCancelled, let self else { return }
+      // Only the hold that is still current may settle: a newer background
+      // owns the slot now.
+      let owns = self.backgroundHold.withLock { current -> Bool in
+        guard let held = current, held.began == began else { return false }
+        current = nil
+        return true
+      }
+      guard owns else { return }
+      Self.homeReader.withLock { reader in
+        if reader?.owner == owner { reader = nil }
+        Self.lifecycle.enterBackground(owner)
+      }
+      let store = MirrorSessionStore.shared
+      if store.home != nil { store.session.retireEndedAdmission() }
+    }
+    backgroundHold.withLock { current in
+      if let held = current {
+        // A hold past the grace is already settling: leave it, or its leave
+        // would be lost when a later quick return cancels this newer one.
+        guard ContinuousClock.now - held.began < Self.backgroundGrace else {
+          grace.cancel()
+          return
+        }
+        held.task.cancel()
+      }
+      current = BackgroundHold(began: began, task: grace)
+    }
+  }
+
+  /// Drops the hold only while it is still inside the grace. Past it the
+  /// clock decides, as in the route: a frozen process never ran its timer, and
+  /// that background still left. `force` is for a module that is going away.
+  private func endBackgroundHold(force: Bool = false) {
+    backgroundHold.withLock { current in
+      guard let held = current else { return }
+      if !force, ContinuousClock.now - held.began >= Self.backgroundGrace { return }
+      held.task.cancel()
+      current = nil
     }
   }
 
@@ -1179,6 +1281,9 @@ public final class AppShareMirrorModule: Module {
       ] as [String: Any]
     }
     if sources.devicePicker { window["devicePicker"] = true }
+    // Why the shared window's picture waits. Absent from a Mac that
+    // never sends it, so an older host keeps today's picture.
+    if let wait = sources.windowWait { window["wait"] = wait.rawValue }
     var payload: [String: Any] = [
       "screen": screen,
       "window": window,

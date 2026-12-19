@@ -9,6 +9,8 @@ type Action = Pick<ButtonProps, "label" | "onPress" | "accessibilityLabel" | "di
 export interface SendFilesViewProps {
   readonly title: string;
   readonly stateLine?: string;
+  /** One line about a pick that could not take everything, or the file cap. */
+  readonly notice?: { readonly text: string; readonly tone: "warning" | "error" };
   readonly guidance: readonly string[];
   readonly progress?: { readonly label: string; readonly percent: number };
   /** `quiet` for a way out (Cancel, Stop, Back): only a step forward is filled. */
@@ -31,6 +33,7 @@ export interface SendFilesViewProps {
 export function SendFilesView({
   title,
   stateLine,
+  notice,
   guidance,
   progress,
   primary,
@@ -58,11 +61,22 @@ export function SendFilesView({
         <AppText accessibilityRole="header" textRole="largeTitle" className="font-t3-bold">
           {title}
         </AppText>
-        {stateLine || guidance.length > 0 || progress ? (
+        {stateLine || notice || guidance.length > 0 || progress ? (
           <View className="gap-2">
             {stateLine ? (
               <AppText textRole="headline" className="font-t3-medium">
                 {stateLine}
+              </AppText>
+            ) : null}
+            {notice ? (
+              <AppText
+                accessibilityLiveRegion="polite"
+                textRole="body"
+                className={
+                  notice.tone === "error" ? "text-danger-foreground" : "text-foreground-muted"
+                }
+              >
+                {notice.text}
               </AppText>
             ) : null}
             {progress ? (
