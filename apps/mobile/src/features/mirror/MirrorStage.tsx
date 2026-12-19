@@ -41,6 +41,7 @@ import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { mirrorFrameRateCap } from "../../lib/mirrorFrameRate";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
+import { useScreenReaderEnabled } from "../../lib/useScreenReaderEnabled";
 import { isDevelopmentBuild } from "../../dev-mode";
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -201,28 +202,6 @@ const MIRROR_MENU_IME_RECOVERY_MS = 500;
 const MATCH_DISPLAY_ID = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
 /** One item of the system's vertical bar, for anchoring a card beside it. */
 const BAR_SLOT = 44;
-
-function useScreenReaderEnabled() {
-  const [enabled, setEnabled] = useState<boolean | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the system screen reader state and follows its change event
-  useEffect(() => {
-    let alive = true;
-    void AccessibilityInfo.isScreenReaderEnabled().then(
-      (value) => {
-        if (alive) setEnabled((current) => current ?? value);
-      },
-      () => {
-        if (alive) setEnabled((current) => current ?? false);
-      },
-    );
-    const subscription = AccessibilityInfo.addEventListener("screenReaderChanged", setEnabled);
-    return () => {
-      alive = false;
-      subscription.remove();
-    };
-  }, []);
-  return enabled;
-}
 
 /**
  * The device's Local Network answer, read from the existing native getter and

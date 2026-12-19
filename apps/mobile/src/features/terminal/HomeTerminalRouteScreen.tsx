@@ -49,7 +49,6 @@ import {
 import {
   TerminalAccessory,
   TERMINAL_ACCESSORY_HEIGHT,
-  type TerminalToolbarAction,
   useTerminalFontMenu,
 } from "./TerminalAccessory";
 import {
@@ -1257,10 +1256,6 @@ function HomeTerminalSession({
             ? null
             : describePhase(phase);
 
-  function keyLabel(key: TerminalToolbarAction["key"]) {
-    return key === "clear" ? gt`Clear` : undefined;
-  }
-
   const leave = () => {
     // A ready session is guarded by beforeRemove: this only starts the
     // dismissal, and the dialog decides whether it ends the Terminal.
@@ -1428,7 +1423,6 @@ function HomeTerminalSession({
               if (key !== "alt") sendKey(key);
             }}
             onPaste={() => sendKey("paste")}
-            keyLabel={keyLabel}
             insets={{
               left: accessoryLeft,
               right: accessoryRight,
