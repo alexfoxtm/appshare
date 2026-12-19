@@ -19,16 +19,18 @@ const state = vi.hoisted(() => ({
   navigate: vi.fn(),
 }));
 
-vi.mock("@react-navigation/native", () => ({
-  useIsFocused: () => true,
-  useNavigation: () => ({
+vi.mock("@react-navigation/native", () => {
+  // One navigation object for the screen's life, as the real hook returns:
+  // a fresh object per render would re-run every effect keyed on it.
+  const navigation = {
     isFocused: () => true,
     canGoBack: () => state.canGoBack,
     goBack: state.goBack,
     navigate: state.navigate,
     addListener: () => () => {},
-  }),
-}));
+  };
+  return { useIsFocused: () => true, useNavigation: () => navigation };
+});
 
 vi.mock("react-native", () => ({
   View: ({
