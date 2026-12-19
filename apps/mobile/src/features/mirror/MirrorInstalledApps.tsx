@@ -115,6 +115,12 @@ export function MirrorInstalledApps(props: {
 
   const notedApp = note === null ? undefined : apps.find((app) => app.id === note.choiceId);
   const noteText = note === null || notedApp === undefined ? null : noteFor(notedApp, note.result);
+  const catalogLine =
+    phase === "empty"
+      ? gt`No apps are available to open on your Mac.`
+      : phase === "failed"
+        ? gt`Couldn't load the app list. Tap Open an app to try again.`
+        : null;
 
   return (
     <MirrorRegion region="apps" pointerEvents="auto" style={{ gap: 8 }}>
@@ -129,6 +135,11 @@ export function MirrorInstalledApps(props: {
         <AppText className="text-base font-t3-medium text-white">{gt`Open an app`}</AppText>
         {phase === "loading" ? <ActivityIndicator color="white" /> : null}
       </Pressable>
+      {catalogLine === null ? null : (
+        <AppText accessibilityLiveRegion="polite" className="px-1 text-sm text-white/70">
+          {catalogLine}
+        </AppText>
+      )}
       {shown.length > 0 ? (
         <View className="flex-row flex-wrap" style={{ gap: WINDOW_CHOOSER_GAP }}>
           {shown.map((app) => {

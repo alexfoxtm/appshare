@@ -1,8 +1,9 @@
 /**
  * The window chooser's installed-app section: it draws nothing without a live
  * offer, when hidden, or on a native build without the catalog; two taps in one
- * frame send one ask or one open; search narrows case-insensitively; and an
- * empty or failed catalog keeps the header mounted so the person can ask again.
+ * frame send one ask or one open; search narrows case-insensitively; an empty
+ * or failed catalog keeps the header mounted and shows its one live line so
+ * the person can ask again; and a ready list shows rows with no line.
  */
 
 import { act, type ReactNode } from "react";
@@ -99,8 +100,13 @@ function setup() {
   const button = (label: string) =>
     container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
   return {
+    container,
     button,
     text: () => container.textContent ?? "",
+    liveLines: () =>
+      [...container.querySelectorAll<HTMLElement>("[aria-live='polite']")].map(
+        (line) => line.textContent ?? "",
+      ),
     async render(overrides: Partial<Parameters<typeof MirrorInstalledApps>[0]> = {}) {
       await act(async () => {
         root.render(
@@ -110,6 +116,7 @@ function setup() {
             fontScale={1}
             rowWidth={300}
             hidden={false}
+            onOpened={() => {}}
             {...overrides}
           />,
         );
@@ -178,6 +185,94 @@ it("asks the Mac once for two header taps in one frame", async () => {
     // The guard clears with the answer: a later tap asks again.
     await ui.press("Open an app");
     expect(harness.installedAsks).toEqual([{ offerId: "offer-a" }, { offerId: "offer-a" }]);
+  } finally {
+    await ui.dispose();
+  }
+});
+
+const EMPTY_LINE = "No apps are available to open on your Mac.";
+const FAILED_LINE = "Couldn't load the app list. Tap Open an app to try again.";
+
+it("shows the empty line for an empty catalog while the header can ask again", async () => {
+  const ui = setup();
+  try {
+    await ui.render();
+    expect(ui.liveLines()).toEqual([]);
+    await ui.press("Open an app");
+    expect(ui.liveLines()).toEqual([EMPTY_LINE]);
+    expect(ui.text()).toContain(EMPTY_LINE);
+    expect(ui.button("Open an app")?.disabled).toBe(false);
+    // A re-render keeps the one live line mounted, so a reader is not asked
+    // to announce it again.
+    const line = ui.container.querySelector("[aria-live='polite']");
+    await ui.render();
+    expect(ui.liveLines()).toEqual([EMPTY_LINE]);
+    expect(ui.container.querySelector("[aria-live='polite']")).toBe(line);
+
+    // The next tap clears the line while asking and reaches the Mac again.
+    let release: ((list: InstalledApp[]) => void) | undefined;
+    harness.request = (opts) => {
+      harness.installedAsks.push(opts);
+      return new Promise<InstalledApp[]>((resolve) => {
+        release = resolve;
+      });
+    };
+    await ui.press("Open an app");
+    expect(ui.liveLines()).toEqual([]);
+    expect(ui.text()).not.toContain(EMPTY_LINE);
+    expect(harness.installedAsks).toEqual([{ offerId: "offer-a" }, { offerId: "offer-a" }]);
+    await act(async () => release?.([]));
+    expect(ui.liveLines()).toEqual([EMPTY_LINE]);
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("shows the failed line for a rejected ask and clears it on retry", async () => {
+  harness.request = async (opts) => {
+    harness.installedAsks.push(opts);
+    throw new Error("no answer");
+  };
+  const ui = setup();
+  try {
+    await ui.render();
+    await ui.press("Open an app");
+    expect(harness.installedAsks).toEqual([{ offerId: "offer-a" }]);
+    expect(ui.liveLines()).toEqual([FAILED_LINE]);
+    expect(ui.button("Open an app")?.disabled).toBe(false);
+
+    let release: ((list: InstalledApp[]) => void) | undefined;
+    harness.request = (opts) => {
+      harness.installedAsks.push(opts);
+      return new Promise<InstalledApp[]>((resolve) => {
+        release = resolve;
+      });
+    };
+    await ui.press("Open an app");
+    expect(ui.liveLines()).toEqual([]);
+    expect(ui.text()).not.toContain(FAILED_LINE);
+    expect(harness.installedAsks).toEqual([{ offerId: "offer-a" }, { offerId: "offer-a" }]);
+    await act(async () => release?.([{ id: "c1", app: "Safari" }]));
+    expect(ui.liveLines()).toEqual([]);
+    expect(ui.button("Safari, no open window. Opens on your Mac.")).not.toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("shows rows and no catalog line for a ready list", async () => {
+  harness.request = async (opts) => {
+    harness.installedAsks.push(opts);
+    return [{ id: "c1", app: "Safari" }];
+  };
+  const ui = setup();
+  try {
+    await ui.render();
+    await ui.press("Open an app");
+    expect(ui.button("Safari, no open window. Opens on your Mac.")).not.toBeNull();
+    expect(ui.liveLines()).toEqual([]);
+    expect(ui.text()).not.toContain(EMPTY_LINE);
+    expect(ui.text()).not.toContain(FAILED_LINE);
   } finally {
     await ui.dispose();
   }
