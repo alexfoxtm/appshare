@@ -43,9 +43,16 @@ describe("appSharePairingErrorText", () => {
   });
 
   it.effect("offers an action only for a saved or stale Mac", () => {
-    expect(savedMacPairingAction("duplicate")).toBe("show-saved");
-    expect(savedMacPairingAction("re-pair-required")).toBe("forget-old");
-    expect(savedMacPairingAction("timeout")).toBeNull();
+    const cases = [
+      ["duplicate", "show-saved"],
+      ["re-pair-required", "forget-old"],
+      ["refused", null],
+      ["something-native", null],
+      ["timeout", null],
+    ] as const;
+    for (const [code, action] of cases) {
+      expect(savedMacPairingAction(code), code).toBe(action);
+    }
     return Effect.void;
   });
 
