@@ -1295,6 +1295,10 @@ function HomeTerminalSession({
   // Clear every bottom obstruction once: the IME while it is up (even if input
   // is momentarily suspended), otherwise the home indicator; plus the key row.
   const bottom = keyboardInset + (showAccessory ? TERMINAL_ACCESSORY_HEIGHT : 0);
+  // The iOS viewport draws its first cell at x = 0; Android's canvas already
+  // keeps 8 dp clear on every edge. Give both the same readable margin inside
+  // the safe area (#413).
+  const edgeMargin = Platform.OS === "ios" ? TERMINAL_NATIVE_EDGE_INSET : 0;
   // In book posture the key row stays on the same page as the grid: a crease
   // through the middle of a key run is not a usable control. A tabletop pane
   // spans the width, so it leaves these insets alone.
@@ -1360,9 +1364,9 @@ function HomeTerminalSession({
           style={{
             flex: 1,
             paddingBottom: bottom,
-            // The grid runs to the screen edge: a gutter here is a gray band
-            // beside the Terminal, since this route stays transparent over it.
-            marginLeft: insets.left,
+            // The background still runs to the edge, so the margin shows no
+            // gray band; only the first text column moves in.
+            marginLeft: insets.left + edgeMargin,
             marginRight: railRight,
           }}
         >

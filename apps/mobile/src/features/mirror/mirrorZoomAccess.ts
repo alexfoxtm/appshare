@@ -381,6 +381,25 @@ export function useMirrorZoomAccess({
   const available = owned && !busy && viewport !== null;
   const fitAvailable = available && viewport.fitAvailable;
   const fillAvailable = available && viewport.coverZoom > 1;
+  /**
+   * The Flex control surface's samples: the one mounted view keeps the
+   * pointer, the grant and the button bookkeeping, so the surface only hands
+   * it the stroke. A build without the bridge stays inert.
+   */
+  const trackpadEvent = useCallback(
+    (
+      phase: "begin" | "move" | "end" | "cancel",
+      time: number,
+      width: number,
+      x: number,
+      y: number,
+    ) => {
+      const view = live.current?.view;
+      if (view == null || typeof view.trackpadEvent !== "function") return;
+      void view.trackpadEvent(phase, time, width, x, y).catch(() => {});
+    },
+    [],
+  );
   return {
     key: JSON.stringify([macId, owner, generation, focus]),
     mounted: owned,
@@ -411,5 +430,6 @@ export function useMirrorZoomAccess({
       : undefined,
     record,
     run,
+    trackpadEvent,
   };
 }
