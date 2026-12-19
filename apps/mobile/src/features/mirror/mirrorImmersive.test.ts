@@ -533,6 +533,14 @@ test("beside the top strip Fill takes the side glass; a vertical bar keeps its r
   expect(mirrorPictureRect({ ...base, topStrip: false })).toEqual({ ...picture, height: 330 });
 });
 
+test("without a hold the window's insets pass through, keyboard edge included", () => {
+  expect(heldMirrorInsets(null, shown, false)).toEqual(shown);
+  expect(heldMirrorInsets(null, { ...hidden, bottom: 300 }, true)).toEqual({
+    ...hidden,
+    bottom: 300,
+  });
+});
+
 test("the hold names the bar away only while it keeps room the window lost", () => {
   const hold = observeInsetHold(null, {
     geometry: "390x844",
