@@ -26,6 +26,14 @@ it("gives each press its own owner", () => {
   expect(second.owner).not.toBe(first.owner);
 });
 
+it("adopts the owner a drop already staged instead of minting another", () => {
+  const staged = beginSend(row, 42);
+  expect(staged.owner).toBe(42);
+  expect(consumeSend(staged)).toBe(true);
+  // An ordinary press after it still mints its own owner.
+  expect(beginSend(row).owner).not.toBe(42);
+});
+
 it("carries a dropped file set only when one was staged", () => {
   expect(beginSend(row).dropToken).toBeUndefined();
   expect(beginSend({ ...row, dropToken: "drop-1" }).dropToken).toBe("drop-1");

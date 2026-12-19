@@ -259,6 +259,9 @@ function makeApi() {
         _revision: string,
       ) => {},
     ),
+    sendRouteText: vi.fn(
+      async (_owner: string, _focus: string, _text: string, _revision: string) => {},
+    ),
     setMirrorAudio: vi.fn(
       async (
         _owner: string,
@@ -1854,6 +1857,33 @@ it("hides the key row when this native build has no key path", async () => {
   delete (harness.api as { sendRouteKey?: unknown }).sendRouteKey;
   await reachActiveControl(harness, controlRevisionOf(1));
   expect(harness.latest().control.keys).toBeNull();
+  await harness.dispose();
+});
+
+it("hides paste when this native build has no text path", async () => {
+  const harness = setup();
+  // An older bridge without the text method: Paste is absent, never grey.
+  delete (harness.api as { sendRouteText?: unknown }).sendRouteText;
+  await reachActiveControl(harness, controlRevisionOf(1));
+  expect(harness.latest().control.pasteText).toBeNull();
+  await harness.dispose();
+});
+
+it("sends paste text through the native text path under the active grant", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  const paste = harness.latest().control.pasteText;
+  if (!paste) throw new Error("paste was not offered on an active grant");
+  await act(async () => {
+    expect(await paste("hello")).toBeNull();
+  });
+  expect(harness.api.sendRouteText).toHaveBeenCalledExactlyOnceWith(
+    "attempt-a",
+    "focus-1",
+    "hello",
+    controlRevisionOf(1),
+  );
+  expect(harness.api.sendRouteKey).not.toHaveBeenCalled();
   await harness.dispose();
 });
 
