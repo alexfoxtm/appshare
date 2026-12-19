@@ -204,6 +204,13 @@ export type AppShareMirrorModule = {
     repeat?: AbortSignal,
   ) => Promise<void>;
   /**
+   * Send committed clipboard text (a paste) on the exact active grant. The
+   * native side paces it like the keyboard's committed text and rechecks the
+   * lease at every write; it never asks the Mac for control. Absent from
+   * native builds without the text path.
+   */
+  sendRouteText?: (owner: string, focus: string, text: string, revision: string) => Promise<void>;
+  /**
    * Select the input mode for this exact owner, focus and revision. Never
    * grants control: the resolved snapshot says what is effective. Absent
    * from native builds without the capability.
@@ -445,6 +452,8 @@ export function getAppShareMirror(): AppShareMirrorModule {
         cancel();
       }
     },
+    sendRouteText: (owner, focus, text, revision) =>
+      invoke("sendRouteText", [owner, focus, text, revision]),
     setRouteInputMode: (owner, focus, mode, revision) =>
       invoke("setRouteInputMode", [owner, focus, mode, revision]),
     selectSpace: (owner, focus, ownership, revision, space) =>
@@ -639,6 +648,18 @@ export function isMirrorKeyRowAvailable(): boolean {
 }
 
 /**
+ * Whether this native build can send committed text (the key strip's Paste);
+ * false leaves Paste out entirely. The live control grant is a separate gate.
+ */
+export function isMirrorTextSenderAvailable(): boolean {
+  try {
+    return typeof optionalNativeModule()?.sendRouteText === "function";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether Select text can be offered: iOS, with the native still and
  * VisionKit's analyzer both present. False on Android and older native
  * builds, so the menu row is not drawn at all.
@@ -666,6 +687,15 @@ export function beginMirrorTextSelection(): Promise<boolean> {
   return call(() => native.beginTextSelection!()).catch(() => false);
 }
 
+/**
+ * One file drop's outcome, in the platform's own shape: the iPad's staged send
+ * run, or the Galaxy's staged drop token (or its failure).
+ */
+export type MirrorDropEvent =
+  | { owner: number; added: number; refused: number }
+  | { readonly token: string }
+  | { readonly failed: true };
+
 export type AppShareMirrorViewProps = ViewProps & {
   ref?: Ref<AppShareMirrorViewHandle>;
   /**
@@ -691,16 +721,14 @@ export type AppShareMirrorViewProps = ViewProps & {
   onNotice?: (event: NativeSyntheticEvent<{ message: string }>) => void;
   /** The Select text still opened or closed: true takes Mac input away. */
   onTextSelectionChange?: (event: NativeSyntheticEvent<{ selecting: boolean }>) => void;
+  /**
+   * A file drop, in the platform's shape: the iPad's staged send run (`owner`,
+   * `added`, `refused`) or the Galaxy's staged token (or `failed`). Dragged
+   * text never arrives.
+   */
+  onDropFiles?: (event: NativeSyntheticEvent<MirrorDropEvent>) => void;
   /** First frame drawn; `nativeEvent: { picture: Size }`. */
   onPictureReady?: (event: NativeSyntheticEvent<{ picture: Size }>) => void;
-  /**
-   * Android only: a file drop's outcome. `token` names the files staged on the
-   * native side; `failed` means the drag carried files but none could be
-   * opened, so the Mirror has nothing to hand to a send run.
-   */
-  onDropFiles?: (
-    event: NativeSyntheticEvent<{ readonly token: string } | { readonly failed: true }>,
-  ) => void;
 };
 
 /**

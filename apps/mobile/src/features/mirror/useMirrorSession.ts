@@ -18,6 +18,7 @@ import {
   isMirrorError,
   isMirrorInputModeAvailable,
   isMirrorKeyRowAvailable,
+  isMirrorTextSenderAvailable,
   isRouteControlAvailable,
   type ConnectionState,
   type ControlState,
@@ -168,6 +169,12 @@ export type MirrorControlSnapshot = {
       repeat?: AbortSignal,
     ) => Promise<string | null>;
   } | null;
+  /**
+   * The key strip's text sender, or null when it must not exist: no active
+   * control grant, no native text path, or no presentation to bind to. Paste
+   * is then left out, never drawn as a dead key.
+   */
+  readonly pasteText: ((text: string) => Promise<string | null>) | null;
   /**
    * The Spaces switch under the exact ownership the row displayed, or null
    * without an active control presentation. The native owner admits it: the
@@ -2916,6 +2923,33 @@ export function useMirrorSession(
     [isControlTargetCurrent],
   );
 
+  /**
+   * Send committed clipboard text under the exact active grant. The drawn
+   * presentation, the text and the stop owner are re-checked here; this never
+   * asks the Mac for control.
+   */
+  const sendControlText = useCallback(
+    async (presentation: ControlPresentation, text: string): Promise<string | null> => {
+      if (controlAttemptRef.current?.kind === "stop") return null;
+      if (presentation.consent !== "active") return null;
+      if (!isControlRevision(presentation.revision)) return null;
+      if (text.length === 0) return null;
+      if (!isControlTargetCurrent(presentation, false)) return null;
+      try {
+        await getAppShareMirror().sendRouteText?.(
+          presentation.owner,
+          presentation.focus,
+          text,
+          presentation.revision,
+        );
+        return null;
+      } catch (value) {
+        return toMessage(value);
+      }
+    },
+    [isControlTargetCurrent],
+  );
+
   const renderedFocus = routeFocusRef.current;
   const shownSources = snapshot.sources;
   const controlConsent = shownSources?.screen.controlState;
@@ -3548,6 +3582,10 @@ export function useMirrorSession(
               send: (usage: number, modifiers?: MirrorModifierBits, repeat?: AbortSignal) =>
                 sendControlKey(controlPresentation, usage, modifiers, repeat),
             },
+      pasteText:
+        keyRow === null || controlPresentation === null || !isMirrorTextSenderAvailable()
+          ? null
+          : (text) => sendControlText(controlPresentation, text),
       spaces:
         controlPresentation === null
           ? null

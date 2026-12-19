@@ -986,7 +986,7 @@ export function MirrorKeyStrip(props: {
   readonly onHide?: (() => void) | undefined;
   readonly hideLabel?: string;
   readonly hideIcon?: AppSymbolName;
-  /** Only when a text sender exists; absent leaves paste disabled. */
+  /** Only when a text sender exists; absent leaves paste out of the row. */
   readonly onPasteText?: ((text: string) => void) | undefined;
   /** A screen reader keeps the key row one press at a time: no hold repeats. */
   readonly screenReader?: boolean;

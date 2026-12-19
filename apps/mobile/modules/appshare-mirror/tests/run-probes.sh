@@ -242,6 +242,9 @@ probe_sources() {
     MirrorScreenRateProbe)
       printf '%s\n' MirrorScreenRate.swift
       ;;
+    MirrorDropProbe)
+      printf '%s\n' MirrorDrop.swift
+      ;;
     MirrorZoomProbe)
       printf '%s\n' MirrorGeometry.swift MirrorZoomAnimation.swift
       ;;
