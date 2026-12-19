@@ -1332,17 +1332,17 @@ it("puts Back, the text size control, End and Keyboard on the Duo's one system r
     }
     expect(screen.container.textContent).not.toContain("Terminal");
     // The shared slot order: Back leads, the screen's actions follow, and
-    // Keyboard is last at the foot. The text size control may be one native
-    // menu or two buttons; either way it sits between Back and End.
+    // Keyboard is last at the foot. The text size control is one native
+    // menu, on Android too, between Back and End.
     const order = [...rail!.querySelectorAll("button, [data-menu]")].map((item) =>
       item.getAttribute("aria-label"),
     );
     expect(order[0]).toBe("Back");
     expect(order[order.length - 1]).toBe("Show keyboard");
     expect(order.indexOf("End terminal")).toBeGreaterThan(1);
-    expect(order.some((label) => label === "Terminal options" || label === "Smaller text")).toBe(
-      true,
-    );
+    expect(order).toContain("Terminal options");
+    expect(order).not.toContain("Smaller text");
+    expect(order).not.toContain("Larger text");
     await screen.press("Show keyboard");
     expect(mocks.sendKey).toHaveBeenCalledOnce();
     await screen.press("End terminal");
@@ -1543,18 +1543,16 @@ it("keeps two complete rows and one Dismiss above the IME on a short Galaxy wind
     expect(screen.container.querySelector('[aria-label="Dismiss keyboard"]')).toBeNull();
 
     await act(async () => ime.set({ isVisible: true, height: 224 }));
-    // The key row gives way to the two-row grid; Dismiss, Back, both text size
-    // controls and End stay reachable, and the corner control does not double
+    // The key row gives way to the two-row grid; Dismiss, Back, the one text
+    // size menu and End stay reachable, and the corner control does not double
     // the Hide target.
     expect(screen.container.querySelector('[aria-label="Dismiss keyboard"]')).not.toBeNull();
     expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
-    for (const label of [
-      "Back",
-      ...(isAndroid ? ["Smaller text", "Larger text"] : ["Terminal options"]),
-      "End terminal",
-    ]) {
+    for (const label of ["Back", "Terminal options", "End terminal"]) {
       expect(screen.container.querySelectorAll(`[aria-label="${label}"]`), label).toHaveLength(1);
     }
+    expect(screen.container.querySelector('[aria-label="Smaller text"]')).toBeNull();
+    expect(screen.container.querySelector('[aria-label="Larger text"]')).toBeNull();
     // One native attachment, still admitted, and no second reservation.
     expect(screen.container.querySelectorAll("[data-terminal-surface]")).toHaveLength(1);
     expect(mocks.reserve).toHaveBeenCalledTimes(1);
