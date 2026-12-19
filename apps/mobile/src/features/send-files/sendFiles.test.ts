@@ -416,10 +416,13 @@ describe("what the screen shows", () => {
     [999_600, "1 MB"],
     [0, "0 KB"],
     [9_950_000, "10 MB"],
+    [999_400_000, "999 MB"],
+    [999_500_000, "1 GB"],
     [999_999_999, "1 GB"],
     [1_000_000_000, "1 GB"],
     [1_500_000_000, "1.5 GB"],
     [4_000_000_000, "4 GB"],
+    [12_400_000_000, "12 GB"],
   ])("a total of %i bytes reads %s", (bytes, label) => {
     const model = receive(
       createSendFilesModel(OWNER),
@@ -484,9 +487,13 @@ describe("what the screen shows", () => {
   });
 
   test.each<[number, number | null, string]>([
+    [0, 1_000, "Sending 1 of 1 · a.mov · 0%"],
+    [500, -1, "Sending 1 of 1 · a.mov"],
     [995, 1_000, "Sending 1 of 1 · a.mov · 99%"],
     [999_999, 1_000_000, "Sending 1 of 1 · a.mov · 99%"],
     [1_000, 1_000, "Sending 1 of 1 · a.mov · 100%"],
+    [1_500, 1_000, "Sending 1 of 1 · a.mov · 100%"],
+    [-100, 1_000, "Sending 1 of 1 · a.mov · 0%"],
     [500, 0, "Sending 1 of 1 · a.mov"],
     [500, null, "Sending 1 of 1 · a.mov"],
   ])("sending %i of %s bytes reads %s", (sentBytes, bytes, sentence) => {
