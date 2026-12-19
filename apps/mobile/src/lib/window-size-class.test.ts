@@ -54,3 +54,27 @@ it("follows the window: fold, split screen and rotation change the class", () =>
     height: "compact",
   });
 });
+
+it("classifies the Galaxy reference windows", () => {
+  // Cover screen, split-screen half, tablet landscape, Fold inner 4:3 and 1:1.
+  expect(deriveWindowSizeClass({ width: 360, height: 800 })).toEqual({
+    width: "compact",
+    height: "medium",
+  });
+  expect(deriveWindowSizeClass({ width: 600, height: 800 })).toEqual({
+    width: "medium",
+    height: "medium",
+  });
+  expect(deriveWindowSizeClass({ width: 840, height: 700 })).toEqual({
+    width: "expanded",
+    height: "medium",
+  });
+  expect(deriveWindowSizeClass({ width: 1024, height: 768 })).toEqual({
+    width: "expanded",
+    height: "medium",
+  });
+  expect(deriveWindowSizeClass({ width: 802, height: 802 })).toEqual({
+    width: "medium",
+    height: "medium",
+  });
+});
