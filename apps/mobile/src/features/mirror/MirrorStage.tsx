@@ -51,9 +51,16 @@ import {
   getOptionalAppShareMirrorView,
   isMirrorTextSelectionAvailable,
 } from "../../../modules/appshare-mirror/src/index.ts";
-import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
+import type {
+  MirrorDropEvent,
+  MirrorInputMode,
+} from "../../../modules/appshare-mirror/src/index.ts";
 import type { ViewIntent } from "../connection/savedMacs";
-import { discardHomeFileDrop, isSendFilesAvailable } from "../send-files/sendFilesNative";
+import {
+  closeHomeFiles,
+  discardHomeFileDrop,
+  isSendFilesAvailable,
+} from "../send-files/sendFilesNative";
 import { beginSend } from "../send-files/sendFilesSelection";
 import { readLocalNetworkAccess } from "../../connection/homePairing";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -165,6 +172,7 @@ import {
 } from "./popoverDismiss.ts";
 import { FoldFadeView, useFoldTransition } from "./useFoldTransition";
 import { useMirrorPosture } from "./useMirrorPosture";
+import { MirrorTouchpad } from "./MirrorTouchpad";
 import { useMirrorZoomAccess } from "./mirrorZoomAccess.ts";
 import { MirrorSystemBar } from "./MirrorSystemBar";
 import { MirrorCropMap } from "./MirrorCropMap";
@@ -891,6 +899,8 @@ export function MirrorStage(props: {
   const railChrome = chromeTucked
     ? deriveMirrorChrome({ ...chromeInput, tucked: true })
     : reservedChrome;
+  // The Flex control surface's touchpad: the lower page above the action row.
+  const flexTouchpad = railChrome.fold?.posture === "flex" ? railChrome.fold.touchpad : null;
   // The system bar folds items into its own overflow; it never drops Help.
   // The Duo's system bar draws Help no more: it belongs in More there.
   const helpButtonVisible = railChrome.vertical ? false : railChrome.topBarHelp;
@@ -1513,18 +1523,75 @@ export function MirrorStage(props: {
       },
     });
   };
+  // A file dropped on the Mirror. Native already copied it into a fresh send
+  // run (its owner arrives with the event); one Home route means Mirror must
+  // leave before that run can open, so the hand-off asks to disconnect exactly
+  // like Send File, and a cancelled or failed one discards the copied files.
+  const sendDroppedFiles = (drop: { owner: number; added: number; refused: number }) => {
+    const discard = () => {
+      try {
+        closeHomeFiles(drop.owner);
+      } catch {
+        // A build without the module has nothing to close.
+      }
+    };
+    if (drop.added === 0 || macName === null || !isSendFilesAvailable()) {
+      discard();
+      if (drop.added === 0 && macName !== null) setNotice(gt`Those files can’t be sent.`);
+      return;
+    }
+    const token = session.captureToken();
+    const owner = ++routeConfirmOwner.current;
+    const hold = (on: boolean) =>
+      dispatchChrome({
+        event: { type: "hold", key: "routeConfirm", on, owner },
+        env: chromeEnvRef.current,
+        now: Date.now(),
+      });
+    hold(true);
+    Dialog.confirm({
+      title: gt`Send files to ${{ name: macName.name }}?`,
+      message: gt`Mirror stops on this device. The files open on the next screen.`,
+      confirmText: gt`Send Files`,
+      cancelText: gt`Cancel`,
+      onCancel: () => {
+        hold(false);
+        discard();
+      },
+      onConfirm: () => {
+        void session
+          .stopAndDisconnect(token)
+          .then((message) => {
+            if (message !== null) {
+              setNotice(message);
+              discard();
+              return;
+            }
+            leavingRef.current = true;
+            const selection = beginSend(
+              { macId: props.macId, revision: props.revision, name: macName.name },
+              drop.owner,
+            );
+            setOverflowOpen(false);
+            navigation.dispatch(StackActions.replace("SendFiles", { selection }));
+          })
+          .finally(() => hold(false));
+      },
+    });
+  };
 
   /**
    * A file dropped on the Mirror is a send: the send run shares the one Home
    * route, so Mirror leaves first, without a question - the drop was the
    * intent. The staged drop is adopted and sent by the send screen.
    */
-  const onDropFiles = (event: NativeSyntheticEvent<{ token: string } | { failed: true }>) => {
+  const onDropFiles = (event: NativeSyntheticEvent<MirrorDropEvent>) => {
     const drop = event.nativeEvent;
     if ("failed" in drop) {
       Dialog.alert(gt`Files not sent`, gt`The dropped files could not be opened.`);
       return;
     }
+    if (!("token" in drop)) return;
     const { token } = drop;
     if (dropInFlightRef.current) {
       discardHomeFileDrop(token);
@@ -2379,6 +2446,14 @@ export function MirrorStage(props: {
           accessibilityElementsHidden={dropdownOpen}
           importantForAccessibility={dropdownOpen ? "no-hide-descendants" : "auto"}
         >
+          {flexTouchpad !== null && showPicture ? (
+            <MirrorTouchpad
+              rect={flexTouchpad}
+              forward={zoom.trackpadEvent}
+              disabled={dropdownOpen}
+            />
+          ) : null}
+
           {showChrome ? (
             <MirrorRegion region="toolbar">
               <FoldFadeView
@@ -2869,6 +2944,14 @@ export function MirrorStage(props: {
                 {...(Platform.OS === "android" ? { onDropFiles } : {})}
                 onNotice={(event) => setNotice(event.nativeEvent.message)}
                 onTextSelectionChange={(event) => setTextSelecting(event.nativeEvent.selecting)}
+                {...(Platform.OS === "ios"
+                  ? {
+                      onDropFiles: (event) => {
+                        const drop = event.nativeEvent;
+                        if ("owner" in drop) sendDroppedFiles(drop);
+                      },
+                    }
+                  : {})}
                 onViewportChange={(event) => zoom.record(event.nativeEvent)}
                 style={{ flex: 1 }}
               />
